@@ -1,0 +1,203 @@
+//! Secrets in files, which can change while slopfarm runs.
+
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::config::ConfigError;
+
+/// How often files are checked for changes.
+const CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// A value made from the contents of files. When a file changes, the value is made
+/// again, so rotated keys take effect within a second. If a file is unreadable or the
+/// value cannot be made, the previous value stays.
+pub(crate) struct Watched<T> {
+    files: Vec<PathBuf>,
+    make: Make<T>,
+    state: Mutex<State<T>>,
+}
+
+/// Makes the value from the files' contents.
+type Make<T> = Box<dyn Fn(&[String]) -> Result<T, ConfigError> + Send + Sync>;
+
+struct State<T> {
+    value: Arc<T>,
+    stamps: Vec<Stamp>,
+    checked: Instant,
+}
+
+/// What tells that a file changed.
+type Stamp = Option<(SystemTime, u64)>;
+
+impl<T> Watched<T> {
+    pub(crate) fn new(
+        files: Vec<PathBuf>,
+        make: impl Fn(&[String]) -> Result<T, ConfigError> + Send + Sync + 'static,
+    ) -> Result<Self, ConfigError> {
+        let stamps = files.iter().map(|path| stamp(path)).collect();
+        let value = make(&read_all(&files)?)?;
+        Ok(Self {
+            files,
+            make: Box::new(make),
+            state: Mutex::new(State {
+                value: Arc::new(value),
+                stamps,
+                checked: Instant::now(),
+            }),
+        })
+    }
+
+    /// The current value.
+    pub(crate) fn get(&self) -> Arc<T> {
+        self.refresh(false).0
+    }
+
+    /// Checks the files now; true if the value changed.
+    pub(crate) fn reload(&self) -> bool {
+        self.refresh(true).1
+    }
+
+    fn refresh(&self, now: bool) -> (Arc<T>, bool) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !now && state.checked.elapsed() < CHECK_INTERVAL {
+            return (state.value.clone(), false);
+        }
+        state.checked = Instant::now();
+        let stamps: Vec<_> = self.files.iter().map(|path| stamp(path)).collect();
+        if stamps == state.stamps {
+            return (state.value.clone(), false);
+        }
+        match read_all(&self.files).and_then(|texts| (self.make)(&texts)) {
+            Ok(value) => {
+                tracing::info!(files = ?self.files, "secrets changed");
+                state.value = Arc::new(value);
+                state.stamps = stamps;
+                (state.value.clone(), true)
+            }
+            Err(error) => {
+                // A writer may be in the middle of replacing the file; try again later.
+                tracing::warn!(%error, "keeping the previous secrets");
+                (state.value.clone(), false)
+            }
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for Watched<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watched")
+            .field("files", &self.files)
+            .finish_non_exhaustive()
+    }
+}
+
+fn stamp(path: &Path) -> Stamp {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+fn read_all(files: &[PathBuf]) -> Result<Vec<String>, ConfigError> {
+    files.iter().map(|path| read_secret(path)).collect()
+}
+
+/// Reads a secret from a file, without surrounding whitespace.
+fn read_secret(path: &Path) -> Result<String, ConfigError> {
+    let secret = fs::read_to_string(path).map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let secret = secret.trim();
+    if secret.is_empty() {
+        return Err(ConfigError::Invalid(format!("{} is empty", path.display())));
+    }
+    Ok(secret.to_owned())
+}
+
+/// Creates the file with a new random key if it does not exist; only the owner can
+/// read it. True if it created the file.
+pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
+    if path.exists() {
+        return Ok(false);
+    }
+    let failed = |source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(failed)?;
+    }
+    let mut random = [0u8; 24];
+    getrandom::fill(&mut random).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
+    let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(failed)?;
+    writeln!(file, "sf-{key}").map_err(failed)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("slopfarm-secret-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn changes_take_effect_and_bad_contents_keep_the_old_value() {
+        let dir = temp("watch");
+        let file = dir.join("key");
+        fs::write(&file, "one\n").unwrap();
+        let watched = Watched::new(vec![file.clone()], |texts| Ok(texts.join(","))).unwrap();
+        assert_eq!(*watched.get(), "one");
+
+        fs::write(&file, "second").unwrap();
+        assert!(watched.reload());
+        assert_eq!(*watched.get(), "second");
+        assert!(!watched.reload(), "nothing changed");
+
+        fs::write(&file, "  \n").unwrap();
+        assert!(!watched.reload());
+        assert_eq!(*watched.get(), "second");
+        fs::remove_file(&file).unwrap();
+        assert!(!watched.reload());
+        assert_eq!(*watched.get(), "second");
+
+        fs::write(&file, "third").unwrap();
+        assert!(watched.reload());
+        assert_eq!(*watched.get(), "third");
+    }
+
+    #[test]
+    fn new_keys_are_random_and_private() {
+        let dir = temp("create");
+        let path = dir.join("keys/alice");
+        assert!(create_key(&path).unwrap());
+        assert!(!create_key(&path).unwrap(), "an existing key stays");
+        let key = read_secret(&path).unwrap();
+        assert!(key.starts_with("sf-") && key.len() == 51, "{key}");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(dir.join("keys")).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        create_key(&dir.join("bob")).unwrap();
+        assert_ne!(read_secret(&dir.join("bob")).unwrap(), key);
+    }
+}

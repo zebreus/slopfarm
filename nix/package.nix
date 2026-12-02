@@ -1,0 +1,100 @@
+# Builds slopfarm with `dx bundle`: the native server binary plus the `public/`
+# directory holding the WASM dashboard. Returns { package; clippy; tests; devShell; }.
+{
+  pkgs,
+  fenix,
+  crane,
+  src,
+}:
+let
+  inherit (pkgs) lib;
+  fenixPkgs = fenix.packages.${pkgs.stdenv.hostPlatform.system};
+  toolchain = fenixPkgs.combine [
+    fenixPkgs.stable.rustc
+    fenixPkgs.stable.cargo
+    fenixPkgs.stable.clippy
+    fenixPkgs.stable.rustfmt
+    fenixPkgs.stable.rust-src
+    fenixPkgs.targets.wasm32-unknown-unknown.stable.rust-std
+  ];
+  craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+
+  commonArgs = {
+    src = lib.fileset.toSource {
+      root = src;
+      fileset = lib.fileset.unions [
+        (src + "/Cargo.toml")
+        (src + "/Cargo.lock")
+        (src + "/crates")
+      ];
+    };
+    pname = "slopfarm";
+    version = "0.1.0";
+    strictDeps = true;
+  };
+
+  cargoArtifacts = craneLib.buildDepsOnly (
+    commonArgs
+    // {
+      cargoExtraArgs = "--workspace --features slopfarm/server";
+      doCheck = false;
+    }
+  );
+
+  package = craneLib.mkCargoDerivation (
+    commonArgs
+    // {
+      inherit cargoArtifacts;
+      doInstallCargoArtifacts = false;
+      nativeBuildInputs = [
+        pkgs.dioxus-cli
+        pkgs.binaryen
+      ];
+      # dx builds the WASM client and the server, then lays out `server` and `public/`.
+      buildPhaseCargoCommand = ''
+        export HOME=$TMPDIR DIOXUS_LOG=error
+        mkdir bundle
+        dx bundle --package slopfarm --platform web --release --offline --out-dir "$PWD/bundle"
+      '';
+      installPhaseCommand = ''
+        mkdir -p $out/bin
+        cp -r bundle/public $out/public
+        cp bundle/server $out/bin/slopfarm
+        # The server looks for public/ next to its executable.
+        ln -s ../public $out/bin/public
+      '';
+      meta = {
+        description = "OpenAI-compatible LLM gateway";
+        mainProgram = "slopfarm";
+        platforms = lib.platforms.linux;
+      };
+    }
+  );
+
+  clippy = craneLib.cargoClippy (
+    commonArgs
+    // {
+      inherit cargoArtifacts;
+      cargoClippyExtraArgs = "--workspace --all-targets --features slopfarm/server -- -D warnings";
+    }
+  );
+
+  tests = craneLib.cargoTest (
+    commonArgs
+    // {
+      inherit cargoArtifacts;
+      cargoTestExtraArgs = "--workspace --features slopfarm/server";
+    }
+  );
+in
+{
+  inherit package clippy tests;
+
+  devShell = pkgs.mkShell {
+    packages = [
+      toolchain
+      pkgs.dioxus-cli
+      pkgs.binaryen
+    ];
+  };
+}

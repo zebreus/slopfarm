@@ -1,0 +1,5 @@
+[application]
+name = "slopfarm"
+
+[web.app]
+title = "slopfarm"

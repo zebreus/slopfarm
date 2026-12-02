@@ -1,0 +1,296 @@
+//! The router against a fake service.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use futures_util::StreamExt;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use slopfarm_downstream::{Answer, Error, Reply, Service, Stored, router};
+use slopfarm_types::{ChatCompletionChunk, ChatRequest, CompletionRequest, Endpoint, Model, ModelList};
+use tower::ServiceExt;
+
+/// Answers with the request's `model` as the content of each chunk.
+struct Echo;
+
+impl Service for Echo {
+    type Caller = String;
+
+    fn authenticate(&self, api_key: Option<&str>) -> Result<String, Error> {
+        match api_key {
+            Some(key @ ("alice" | "bob")) => Ok(key.to_owned()),
+            _ => Err(Error::unauthorized("who are you?")),
+        }
+    }
+
+    async fn chat(&self, caller: String, request: ChatRequest) -> Result<Reply<ChatRequest>, Error> {
+        self.answer(caller, request).await
+    }
+
+    async fn completion(&self, caller: String, request: CompletionRequest) -> Result<Reply<CompletionRequest>, Error> {
+        self.answer(caller, request).await
+    }
+
+    async fn models(&self, caller: String) -> Result<ModelList, Error> {
+        Ok(ModelList::new(vec![Model::new("m", caller)]))
+    }
+
+    async fn model(&self, caller: String, id: String) -> Result<Model, Error> {
+        Ok(Model::new(id, caller))
+    }
+
+    async fn stored(&self, caller: String, request: Stored) -> Result<Bytes, Error> {
+        let echo = json!({"caller": caller, "method": request.method.as_str(), "path": request.path,
+                          "query": request.query, "body": String::from_utf8_lossy(&request.body)});
+        Ok(echo.to_string().into())
+    }
+}
+
+impl Echo {
+    async fn answer<E: Endpoint>(&self, caller: String, mut request: E) -> Result<Reply<E>, Error> {
+        let model = request.model_mut().clone();
+        if model == "fail" {
+            return Err(Error::bad_gateway("upstream is down"));
+        }
+        let chunk = |content: &str| -> E::Chunk {
+            serde_json::from_value(
+                json!({"id": "1", "choices": [{"index": 0, "delta": {"content": content}, "text": content}]}),
+            )
+            .unwrap()
+        };
+        if request.stream_mut().unwrap_or(false) {
+            let mut chunks = vec![Ok(chunk(&caller)), Ok(chunk(&model))];
+            if model == "break" {
+                chunks.push(Err(Error::bad_gateway("lost the upstream")));
+            }
+            Ok(Answer::Stream(Box::pin(futures_util::stream::iter(chunks))).into())
+        } else {
+            let response = json!({"id": "1", "choices": [{"index": 0, "message": {"role": "assistant", "content": model}, "text": model}]});
+            Ok(Reply {
+                answer: Answer::Complete(serde_json::from_value(response).unwrap()),
+                ignored: vec!["seed".into()],
+            })
+        }
+    }
+}
+
+async fn call(method: &str, path: &str, key: Option<&str>, body: &str) -> Response {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(key) = key {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
+    }
+    router(Echo)
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn text(response: Response) -> String {
+    String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+async fn json(response: Response) -> Value {
+    serde_json::from_str(&text(response).await).unwrap()
+}
+
+#[tokio::test]
+async fn complete_reply_is_json() {
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("alice"),
+        r#"{"model":"m","messages":[]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(response.headers()["slopfarm-ignored"], "seed");
+    assert_eq!(json(response).await["choices"][0]["message"]["content"], "m");
+}
+
+#[tokio::test]
+async fn stream_reply_is_server_sent_events() {
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("bob"),
+        r#"{"model":"m","messages":[],"stream":true}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    let body = text(response).await;
+    let events: Vec<&str> = body.split_terminator("\n\n").collect();
+    assert_eq!(events.len(), 3, "{body}");
+    let first: ChatCompletionChunk = serde_json::from_str(events[0].strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(first.choices[0].delta.content.as_deref(), Some("bob"));
+    assert_eq!(events[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn legacy_completions_stream_too() {
+    let response = call(
+        "POST",
+        "/v1/completions",
+        Some("bob"),
+        r#"{"model":"m","prompt":"x","stream":true}"#,
+    )
+    .await;
+    let body = text(response).await;
+    assert!(body.contains(r#""text":"bob""#), "{body}");
+    assert!(body.ends_with("data: [DONE]\n\n"));
+}
+
+#[tokio::test]
+async fn stream_error_becomes_an_error_event() {
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("bob"),
+        r#"{"model":"break","messages":[],"stream":true}"#,
+    )
+    .await;
+    let body = text(response).await;
+    let last = body.split_terminator("\n\n").last().unwrap();
+    let error: Value = serde_json::from_str(last.strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(error["error"]["message"], "lost the upstream");
+    assert!(!body.contains("[DONE]"));
+}
+
+#[tokio::test]
+async fn errors_are_openai_shaped() {
+    let response = call("POST", "/v1/chat/completions", None, r#"{"model":"m","messages":[]}"#).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(json(response).await["error"]["type"], "authentication_error");
+
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("alice"),
+        r#"{"model":"m","messages":"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json(response).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid request body")
+    );
+
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("alice"),
+        r#"{"model":"fail","messages":[]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(json(response).await["error"]["message"], "upstream is down");
+
+    let response = call("POST", "/v1/embeddings", Some("alice"), "{}").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(json(response).await["error"]["type"], "not_found_error");
+}
+
+#[tokio::test]
+async fn models_are_listed_for_the_caller() {
+    let response = call("GET", "/v1/models", Some("alice"), "").await;
+    assert_eq!(json(response).await["data"][0]["owned_by"], "alice");
+}
+
+/// A service whose streams never produce anything and report when they are dropped.
+struct Silent(Arc<AtomicBool>);
+
+struct DropFlag(Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Service for Silent {
+    type Caller = ();
+
+    fn authenticate(&self, _: Option<&str>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    async fn chat(&self, _: (), _: ChatRequest) -> Result<Reply<ChatRequest>, Error> {
+        Ok(Answer::Stream(self.pending()).into())
+    }
+
+    async fn completion(&self, _: (), _: CompletionRequest) -> Result<Reply<CompletionRequest>, Error> {
+        Ok(Answer::Stream(self.pending()).into())
+    }
+
+    async fn models(&self, _: ()) -> Result<ModelList, Error> {
+        Ok(ModelList::new(vec![]))
+    }
+
+    async fn model(&self, _: (), id: String) -> Result<Model, Error> {
+        Err(Error::not_found(id))
+    }
+
+    async fn stored(&self, _: (), _: Stored) -> Result<Bytes, Error> {
+        Err(Error::not_found("nothing stored"))
+    }
+}
+
+impl Silent {
+    fn pending<T: Send + 'static>(&self) -> slopfarm_downstream::Chunks<T> {
+        let flag = DropFlag(self.0.clone());
+        let chunks = futures_util::stream::pending::<Result<T, Error>>().map(move |c| {
+            let _ = &flag;
+            c
+        });
+        Box::pin(chunks)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_streams_get_keep_alive_comments_and_disconnects_cancel() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let request = Request::post("/v1/chat/completions")
+        .body(Body::from(r#"{"model":"m","messages":[],"stream":true}"#))
+        .unwrap();
+    let response = router(Silent(dropped.clone())).oneshot(request).await.unwrap();
+    let mut body = response.into_body();
+
+    for _ in 0..2 {
+        let started = tokio::time::Instant::now();
+        let frame = body.frame().await.unwrap().unwrap();
+        assert_eq!(frame.into_data().unwrap(), ": keep-alive\n\n");
+        assert_eq!(started.elapsed(), Duration::from_secs(15));
+    }
+
+    assert!(!dropped.load(Ordering::SeqCst));
+    // The consumer goes away: hyper drops the body.
+    drop(body);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn oversized_bodies_are_refused() {
+    let body = format!(r#"{{"model":"m","messages":[],"pad":"{}"}}"#, "x".repeat(65 << 20));
+    let response = call("POST", "/v1/chat/completions", Some("alice"), &body).await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(json(response).await["error"]["type"], "invalid_request_error");
+}
+
+#[test]
+fn retry_after_becomes_a_header() {
+    use axum::response::IntoResponse;
+    let mut error = Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "slow down");
+    error.retry_after = Some(axum::http::HeaderValue::from_static("12"));
+    let response = error.into_response();
+    assert_eq!(response.headers()[header::RETRY_AFTER], "12");
+}

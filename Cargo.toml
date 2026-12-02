@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+slopfarm-types = { path = "crates/types" }
+slopfarm-upstream = { path = "crates/upstream" }
+slopfarm-downstream = { path = "crates/downstream" }
+slopfarm-core = { path = "crates/core" }
+
+axum = { version = "0.8", default-features = false }
+bytes = "1"
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = "0.1"
+pin-project-lite = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = "1"
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Only debug info is stripped: `strip = true` would also remove the custom section
+# of the WASM client that wasm-bindgen reads, and DWARF crashes wasm-opt.
+[profile.release]
+lto = "thin"
+strip = "debuginfo"

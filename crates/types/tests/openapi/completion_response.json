@@ -1,0 +1,149 @@
+[
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "stop",
+    "index": 1,
+    "logprobs": {
+     "text_offset": [
+      1
+     ],
+     "token_logprobs": [
+      0.5
+     ],
+     "tokens": [
+      "text"
+     ],
+     "top_logprobs": [
+      {
+       "key": 0.5
+      }
+     ]
+    },
+    "text": "text"
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "system_fingerprint": "text",
+  "object": "text_completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "length",
+    "index": 1,
+    "logprobs": {
+     "text_offset": [
+      1
+     ],
+     "token_logprobs": [
+      0.5
+     ],
+     "tokens": [
+      "text"
+     ],
+     "top_logprobs": [
+      {
+       "key": 0.5
+      }
+     ]
+    },
+    "text": "text"
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "system_fingerprint": "text",
+  "object": "text_completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "content_filter",
+    "index": 1,
+    "logprobs": {
+     "text_offset": [
+      1
+     ],
+     "token_logprobs": [
+      0.5
+     ],
+     "tokens": [
+      "text"
+     ],
+     "top_logprobs": [
+      {
+       "key": 0.5
+      }
+     ]
+    },
+    "text": "text"
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "system_fingerprint": "text",
+  "object": "text_completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  }
+ }
+]

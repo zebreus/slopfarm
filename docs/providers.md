@@ -1,0 +1,543 @@
+# Providers, routers and their quirks
+
+slopfarm talks to every provider through its OpenAI-compatible Chat Completions API,
+but each provider supports a different part of that API and spells some of it
+differently. This page lists what slopfarm knows, the sources, and what slopfarm does
+about it. Researched on 2026-12-02.
+
+The code: [`dialect.rs`](../crates/upstream/src/dialect.rs) (what each provider lacks
+and how it spells requests), [`normalize.rs`](../crates/upstream/src/normalize.rs)
+(answers brought into the OpenAI shape) and [`emulate.rs`](../crates/core/src/emulate.rs)
+(missing features emulated).
+
+## How a request reaches a provider
+
+1. The upstream client knows the provider's [dialect](#dialects) and its
+   `Capabilities`: the API minus the [features](#features) the provider lacks. It sends
+   nothing that needs a missing feature; it fails with `Error::Unsupported` instead.
+2. The gateway adapts each request first:
+   - **Emulated exactly**: streams from whole answers and whole answers from streams,
+     `n` through parallel requests (usage added up), stop sequences cut by the gateway
+     (also across chunks), `parallel_tool_calls: false` by keeping the first call, the
+     deprecated `functions` through tools, `allowed_tools` by narrowing the tools,
+     `tool_choice` `auto` by leaving it out and `none` by leaving out the tools, image
+     URLs by fetching the images and sending them inline, the
+     `developer` role as `system`, text parts as one string, `json_object` through a
+     JSON schema of any object, and `max_tokens` and `max_completion_tokens` for each
+     other.
+   - **Left out and reported**: hints that do not change what a correct answer is:
+     `seed`, penalties, `temperature`/`top_p`, `reasoning_effort`, `verbosity`,
+     `service_tier`, `prediction`, prompt caching, `user`/`safety_identifier`,
+     `metadata`, message names, `stream_options.include_usage`. The response header
+     `slopfarm-ignored` names them.
+   - **Refused**: everything else, such as `logprobs`, `logit_bias`, tools, images or a
+     forced tool choice where the provider has no `tool_choice`: a 400 error with `code: "unsupported_feature"` and the
+     feature in `param`. An alias with several targets tries the next provider instead.
+3. The client spells the request the provider's way and brings the answer into the
+   OpenAI shape (see [answers](#answers)).
+
+Override the dialect with `dialect`, correct its capabilities with `lacks` and
+`supports`, and send secret headers, such as a gateway's own key, from files:
+
+```toml
+[providers.gpu]
+base_url = "http://gpu-box:8000/v1"
+dialect = "vllm"
+lacks = ["logprobs"]
+
+[providers.cloudflare]
+base_url = "https://gateway.ai.cloudflare.com/v1/ACCOUNT/GATEWAY/compat"
+api_key_file = "/run/secrets/openai"
+secret_headers = { "cf-aig-authorization" = "/run/secrets/cloudflare" }
+```
+
+### When a feature counts as lacking
+
+A dialect lacks a feature when the provider documents it as unsupported or ignored,
+when its source code shows it, or when the provider publishes a list of supported
+parameters that does not contain it. Where the documentation says nothing, slopfarm
+assumes support and passes the request on; the provider's own error then reaches the
+consumer. Use `lacks` for gaps you know of.
+
+## Features
+
+The names that `lacks`, `supports` and `unsupported_feature` errors use: `streaming`,
+`whole_answers`, `stream_usage`, `multiple_choices`, `stop`, `seed`, `logit_bias`,
+`penalties`, `sampling`, `logprobs`, `reasoning_effort`, `verbosity`, `service_tier`,
+`prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `store`, `moderation`,
+`web_search`, `json_object`, `json_schema`, `audio_output`, `tools`, `strict_tools`,
+`tool_choice`, `allowed_tools`, `parallel_tool_calls`, `functions`, `images`, `remote_images`,
+`structured_streaming`, `audio_input`, `files`, `content_parts`, `developer_role`,
+`message_names`, `max_completion_tokens`, `max_tokens`, `text_completions`, `suffix`,
+`echo`, `best_of`.
+
+## Dialects
+
+slopfarm detects the dialect from `base_url`; unknown URLs get `generic`, which
+assumes the whole API but `allowed_tools`. Every dialect except `generic`, `openai` and
+`azure` lacks `store` and `moderation`, which exist only on the OpenAI platform, and
+all but `openai` and `azure` lack `allowed_tools`, which only OpenAI documents and the
+gateway emulates exactly.
+
+### Hosted providers
+
+| Dialect | Detected from | Lacks | Spelling |
+| --- | --- | --- | --- |
+| `openai` | `api.openai.com` | `max_tokens` | `max_tokens` becomes `max_completion_tokens`, which reasoning models need. |
+| `azure` | `*.openai.azure.com`, `*.cognitiveservices.azure.com`, `*.services.ai.azure.com` | as `openai` | The key goes in an `api-key` header. |
+| `anthropic` | `api.anthropic.com` | `multiple_choices`, `logprobs`, `logit_bias`, `seed`, `penalties`, `reasoning_effort`, `verbosity`, `service_tier`, `prompt_caching`, `end_user_ids`, `metadata`, `prediction`, `audio_output`, `audio_input`, `files`, `json_object`, `strict_tools`, `web_search`, `message_names` | JSON schemas become strict ones, the only kind it takes. |
+| `gemini` | `generativelanguage.googleapis.com` | | |
+| `mistral` | `api.mistral.ai` | `logit_bias`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `developer_role`, `audio_output`, `web_search` | `seed` becomes `random_seed`; tool call IDs become nine letters and digits, the same ID the same way; `name` only on tool messages; unknown message fields left out. |
+| `groq` | `api.groq.com` | `multiple_choices`, `logprobs`, `logit_bias`, `message_names`, `audio_output`, `structured_streaming` | |
+| `deepseek` | `api.deepseek.com` | `multiple_choices`, `logit_bias`, `penalties`, `json_schema`, `max_completion_tokens`, `audio_input`, `audio_output`, `service_tier`, `verbosity`, `metadata`, `prediction` | `user` becomes `user_id`; text parts become strings; in requests with tools, every earlier assistant message carries `reasoning_content`, `" "` if the consumer dropped it; a forced tool choice turns thinking off, since DeepSeek rejects it while thinking. |
+| `xai` | `api.x.ai` | `penalties`, `stop`, `logprobs`, `logit_bias`, `max_tokens`, `audio_output`, `verbosity`, `metadata`, `prediction` | |
+| `cerebras` | `api.cerebras.ai` | `multiple_choices`, `remote_images`, `audio_input`, `files`, `audio_output`, `web_search`, `verbosity`, `metadata`, `stream_usage`, `structured_streaming` | With both token limits, the lower one is sent as `max_completion_tokens`. |
+| `together` | `api.together.xyz`, `api.together.ai` | `logit_bias`, `logprobs`, `service_tier`, `metadata`, `prediction`, `audio_output` | |
+| `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. |
+| `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | |
+| `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
+
+### Routers
+
+| Dialect | Detected from | Lacks | Notes |
+| --- | --- | --- | --- |
+| `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
+| `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
+| `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
+| `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
+| `portkey` | `api.portkey.ai` | | Needs `x-portkey-api-key` and `x-portkey-provider` (or `x-portkey-config`): use `secret_headers` and `headers`. Forwards only the parameters its mapping for the backend lists: give it the backend's `dialect` and `lacks` for the rest (see [Portkey](#portkey--headers-introduction-gateway)). Gateway errors as `{"status": "failure", "message"}`. |
+| (backend's) | LiteLLM proxy | as its backend | Rejects parameters its backend lacks with `UnsupportedParamsError` (400) unless `drop_params` is set, and passes some on that the backend ignores, such as `tool_choice: "none"` to Ollama: give the provider its backend's `dialect`. OpenAI-shaped errors with `code` as a string. |
+
+### Servers
+
+| Dialect | Detected from | Lacks | Notes |
+| --- | --- | --- | --- |
+| `ollama` | port 11434 | `multiple_choices`, `logit_bias`, `tool_choice`, `parallel_tool_calls`, `max_completion_tokens`, `functions`, `remote_images`, `files`, `developer_role`, `end_user_ids`, `audio_output`, `web_search`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | Ignores unknown fields, so these fail silently without slopfarm. |
+| `lmstudio` | port 1234 | `multiple_choices`, `logprobs`, `max_completion_tokens`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, `json_object`, `end_user_ids`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `stream_usage`, `web_search`, `functions`, `audio_input`, `audio_output`, `files` | |
+| `sglang` | port 30000 | `audio_output` | Reasoning needs `--reasoning-parser` and `chat_template_kwargs`. |
+| `vllm` | (configure) | `end_user_ids`, `audio_output` | |
+| `llamacpp` | (configure) | `audio_output` | `n` only up to the server's `--parallel`. |
+| `tgi` | (configure) | `audio_output` | Serves the model named `tgi`. |
+| `koboldcpp` | port 5001 | `multiple_choices`, `tool_choice`, `audio_output` | |
+| `mistralrs` | (configure; its port 1234 is LM Studio's) | `multiple_choices`, `tool_choice`, `json_object`, `end_user_ids`, `metadata`, `service_tier`, `parallel_tool_calls` | Text parts become strings. |
+| `localai` | (configure) | `parallel_tool_calls`, `audio_output` | Parallel calls are a model setting. |
+
+## Sources and findings
+
+### OpenAI and Azure
+
+- The types cover every property of OpenAI's
+  [OpenAPI description](https://github.com/openai/openai-openapi) (branch `main`, version
+  2.3.0); a test generates samples from it.
+- Reasoning models reject `max_tokens` and take `max_completion_tokens`, which all
+  models take.
+- Azure takes the key in `api-key`.
+
+### Anthropic — [OpenAI SDK compatibility](https://platform.claude.com/docs/en/api/openai-sdk)
+
+- `n` must be 1; other values return 400.
+- `response_format` takes only `json_schema` with `strict: true`; `json_object` and
+  `text` return 400.
+- `input_audio` and `file` parts return 400.
+- Ignored: `logprobs`, `top_logprobs`, `logit_bias`, `seed`, both penalties,
+  `metadata`, `prediction`, `service_tier`, `audio`, `store`, `user`, `modalities`,
+  `reasoning_effort`, `strict` on tools, and `name` on system, developer and tool
+  messages.
+- Whether it takes the schema of any object that stands in for `json_object` in strict
+  mode is not documented.
+- Prompt caching is not supported.
+- System and developer messages are hoisted and joined with newlines.
+
+### Google Gemini — [OpenAI compatibility](https://aistudio.google.com/docs/openai)
+
+- Documents `reasoning_effort` (mapped to thinking levels or budgets; `none` only on
+  2.5 models; reasoning cannot be turned off on Gemini 3 and 4), `service_tier`,
+  `stream_options`, `tools`, `response_format`, `input_audio` parts and
+  `extra_body.google`.
+- No unsupported fields are listed; the compatibility layer is in beta.
+- Errors are not documented. slopfarm also reads errors that come as a list,
+  `[{"error": {...}}]`.
+
+### Mistral — [chat completion API](https://docs.mistral.ai/api/endpoint/chat)
+
+- Documents `n`, `stop`, `random_seed` (no `seed`), both penalties, `logprobs`,
+  `top_logprobs`, `parallel_tool_calls`, `response_format` (`text`, `json_object`,
+  `json_schema`), `reasoning_effort`, `service_tier`, `prediction` and
+  `prompt_cache_key`.
+- `tool_choice` takes `auto`, `none`, `any`, `required` and a named function.
+- Roles: `system`, `user`, `assistant`, `tool`; `name` only on tool messages.
+- `logit_bias`, `user`, `max_completion_tokens` and `stream_options` are not documented.
+- The docs give no format for tool call IDs. Mistral's own request validator,
+  [mistral-common](https://github.com/mistralai/mistral-common/blob/main/src/mistral_common/protocol/instruct/validator.py),
+  requires `^[a-zA-Z0-9]{9}$` for tokenizer versions 3 to 11, and any ID but `"null"`
+  from version 13. slopfarm rewrites IDs for all models; the rewrite is stable, so
+  calls and results stay paired.
+- The same validator wants the last message from the user or a tool, or an assistant
+  message with `prefix: true`, and rejects a system message right after an assistant
+  message. OpenAI allows both; slopfarm passes them on and Mistral's error reaches the
+  consumer.
+
+### Groq — [OpenAI compatibility](https://console.groq.com/docs/openai)
+
+- `logprobs`, `logit_bias`, `top_logprobs` and `messages[].name` return 400.
+- `n` must be 1.
+- `temperature: 0` becomes `1e-8`.
+- [Structured outputs](https://console.groq.com/docs/structured-outputs): "Streaming
+  and tool use are not currently supported with Structured Outputs." slopfarm streams
+  such answers from whole ones; a request with both tools and a JSON schema reaches
+  Groq, which rejects it.
+
+### DeepSeek — [create chat completion](https://api-docs.deepseek.com/api/create-chat-completion), [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)
+
+- `frequency_penalty` and `presence_penalty` are deprecated and have no effect.
+- `stop` takes up to 16 sequences.
+- `logprobs` and `top_logprobs` are documented.
+- `max_tokens` only.
+- `response_format` takes `text` or `json_object`.
+- `user_id` instead of `user`.
+- System content is a string, assistant content a string or null.
+- `stream_options.include_usage` puts usage on the last content chunk.
+- `tool_choice` `required` or named returns 400 in thinking mode.
+- With `tools`, `reasoning_content` must come back for all earlier turns; without
+  tools it is ignored.
+- Finish reasons also include `insufficient_system_resource` and `aborted`.
+- Usage has `prompt_cache_hit_tokens`.
+
+### xAI — [chat completions](https://docs.x.ai/developers/rest-api-reference/inference/chat-completions), [reasoning guide](https://docs.x.ai/docs/guides/reasoning)
+
+- Chat Completions is deprecated in favour of the Responses API.
+- `logit_bias` is unsupported.
+- `logprobs` and `top_logprobs` are silently ignored by `grok-4.20` and newer.
+- `frequency_penalty` is not supported by reasoning models, `presence_penalty` not by
+  `grok-3` and reasoning models; the guide says both return 400.
+- `stop` is not supported by reasoning models.
+- `max_tokens` is deprecated in favour of `max_completion_tokens`.
+- Tools are only functions.
+- `reasoning_effort` values differ per model; `none` only on `grok-4.3`.
+- Reasoning comes as `reasoning_content`.
+
+### Together — [OpenAI compatibility](https://docs.together.ai/docs/openai-api-compatibility)
+
+- `n` is supported on most models.
+- `logit_bias` is not supported on most models.
+- `logprobs` comes in Together's own shape.
+- `service_tier`, `store`, `metadata` and `prediction` are accepted but ignored.
+- Cached tokens come nested or flat as `cached_tokens`.
+- Reasoning comes as `reasoning` or `reasoning_content`.
+- Models use namespaced IDs.
+
+### Fireworks — [create chat completion](https://docs.fireworks.ai/api-reference/post-chatcompletions), [OpenAI compatibility](https://docs.fireworks.ai/tools-sdks/openai-compatibility)
+
+- The request schema forbids properties it does not list (`additionalProperties:
+  false`). It lists, among Fireworks' own: `n` (up to 128), `stop` (up to 4),
+  `logprobs`, `top_logprobs`, `logit_bias`, `seed`, both penalties,
+  `max_completion_tokens` as an alias of `max_tokens` (not both), `stream_options`,
+  `tools` (functions only), `tool_choice` (`auto`, `none`, `any`, `required`, a named
+  function or `allowed_tools`), `parallel_tool_calls`, `response_format` (`text`,
+  `json_object`, `json_schema`, `grammar`), `reasoning_effort`, `user`,
+  `prompt_cache_key`, `service_tier`, `metadata`, `prediction`, `functions`.
+- Not listed: `safety_identifier`, `verbosity`, `web_search_options`, `modalities`,
+  `audio`, `store`.
+- Content parts: `text`, `image_url`, `video_url`.
+- `stream_options.include_usage` is on by default; slopfarm forwards the usage chunk
+  only to consumers that asked for it.
+- `max_tokens` that would exceed the context is lowered instead of rejected
+  (`context_length_exceeded_behavior`).
+- Validation errors are 422 with a FastAPI `detail` list.
+
+### Perplexity — [Sonar migration](https://docs.perplexity.ai/api-reference/chat-completions-post), [Agent API migration](https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/how-to.md)
+
+- "Sonar Chat Completions support ended on September 27, 2026." Synchronous and
+  streaming requests keep working and are reformulated as Agent API requests
+  (`POST /v1/agent`, a Responses-style API that slopfarm does not speak), rolling out
+  by model; asynchronous Sonar requests no longer work.
+- The Sonar request schema (from Perplexity's OpenAPI description, downloaded
+  2026-12-02) takes only `model`, `messages`, `max_tokens`, `stream`, `stream_mode`,
+  `stop`, `temperature`, `top_p`, `response_format`, `reasoning_effort`,
+  `web_search_options` and Perplexity's search filters. The migration guide names the
+  same Sonar parameters.
+- Answers carry `citations` and `search_results`, which slopfarm passes on.
+
+### Cohere — [Compatibility API](https://docs.cohere.com/docs/compatibility-api)
+
+- Supported: `model`, `messages`, `stream`, `reasoning_effort` (only `none` and
+  `high`), `response_format`, `tools`, `temperature`, `max_tokens`, `stop`, `seed`,
+  `top_p` and both penalties.
+- Unsupported: `store`, `metadata`, `logit_bias`, `top_logprobs`, `n`, `modalities`,
+  `prediction`, `audio`, `service_tier` and `parallel_tool_calls`.
+
+### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
+
+- Documents `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`,
+  `top_logprobs`, `seed`, `stop` (up to 4), `max_tokens` as an alias of
+  `max_completion_tokens`, `parallel_tool_calls`, `prediction`, `prompt_cache_key`,
+  `reasoning_effort`, `service_tier`, `tool_choice` and `user`.
+- `n` must be 1.
+- Images only as base64 data URIs, not URLs.
+- `json_object` does not work with streaming.
+- `stream_options` is not documented.
+- Some models reject `tools` together with `response_format`.
+
+### OpenRouter — [parameters](https://openrouter.ai/docs/api-reference/parameters), [streaming](https://openrouter.ai/docs/api-reference/streaming), [errors](https://openrouter.ai/docs/api-reference/errors)
+
+- Parameters: sampling (`temperature`, `top_p`, `top_k`, both penalties,
+  `repetition_penalty`, `min_p`, `top_a`), `seed`, `max_tokens`,
+  `max_completion_tokens`, `logit_bias`, `logprobs`, `top_logprobs`,
+  `response_format`, `structured_outputs`, `stop`, `tools`, `tool_choice`,
+  `parallel_tool_calls`, `reasoning`, `reasoning_effort`, `web_search_options`,
+  `verbosity`. No `n`.
+- With `provider.require_parameters` false (the default), providers that lack a
+  parameter still get it and typically ignore it.
+- Reasoning as `reasoning` and `reasoning_details`.
+- `: OPENROUTER PROCESSING` comments keep streams alive.
+- Mid-stream errors: a chunk with a top-level `error` and `finish_reason: "error"`,
+  then the stream ends.
+- The final usage chunk repeats each choice's finish, with `{"content": "", "role":
+  "assistant"}` as delta (seen live); slopfarm drops what comes for a choice after its
+  finish.
+- Free models (`:free`) are limited per minute and per day, and their upstream pools
+  often answer 429 "Provider returned error" with the details in `metadata.raw`;
+  slopfarm passes the 429, the metadata and `Retry-After` on.
+- Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
+  `Retry-After` on 429 and 503.
+
+### Requesty — [chat completions](https://docs.requesty.ai/api-reference/endpoint/chat-completions-create)
+
+- Base `https://router.requesty.ai/v1`.
+- Optional `HTTP-Referer` and `X-Title`.
+- Model IDs as `provider/model`, managed names or `policy/<name>`.
+- `stream_options.include_usage` adds a final usage chunk with `cost`.
+- Errors as `{"error": {"origin", "message"}}`.
+
+### Vercel AI Gateway — [chat completions](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions), [streaming](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/streaming), [reasoning](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
+
+- Base `https://ai-gateway.vercel.sh/v1` with an API key or OIDC token as Bearer.
+- "The chat completions endpoint supports the following parameters": `model`,
+  `messages`, `stream`, `temperature`, `max_tokens`, `max_completion_tokens` (wins over
+  `max_tokens`), `top_p`, both penalties, `stop`, `safety_identifier`, `tools`,
+  `tool_choice`, `response_format`, and the extensions `reasoning`,
+  `reasoning_effort`, `providerOptions`, `provider` and `models`.
+- Content parts: `text`, `image_url` and `file`.
+- Lines starting with `:`, such as `: heartbeat`, may appear in streams.
+- Reasoning as `reasoning` and `reasoning_details`.
+- Errors as `{"error": {"message", "type", "param", "code"}}`; 402 when credit runs out.
+
+### Cloudflare — [Unified API](https://developers.cloudflare.com/ai-gateway/usage/chat-completion/), [Workers AI](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/)
+
+- `https://gateway.ai.cloudflare.com/v1/{account}/{gateway}/compat` with model IDs
+  `{provider}/{model}`; this is deprecated for single-model calls in favour of
+  `api.cloudflare.com/client/v4/accounts/{account}/ai/v1`.
+- [Authenticated gateways](https://developers.cloudflare.com/ai-gateway/configuration/authentication/)
+  take the gateway token in `cf-aig-authorization` on `gateway.ai.cloudflare.com`, and
+  in `Authorization` on the REST API.
+- No parameter is documented as unsupported. Workers AI adds `options.rejectIfBusy`.
+
+### Portkey — [headers](https://portkey.ai/docs/api-reference/inference-api/headers), [introduction](https://portkey.ai/docs/api-reference/inference-api/introduction), [gateway](https://github.com/Portkey-AI/gateway)
+
+- Cloud `https://api.portkey.ai/v1`; the open-source gateway (`npx
+  @portkey-ai/gateway`) on `http://localhost:8787/v1`.
+- `x-portkey-api-key` is required, and `x-portkey-provider` (`@provider-slug`) or
+  `x-portkey-config`; `x-portkey-virtual-key` is legacy. The provider key goes in
+  `Authorization` and Portkey converts it.
+- Optional headers: `x-portkey-trace-id`, `x-portkey-metadata`,
+  `x-portkey-cache-force-refresh`, `x-portkey-cache-namespace`,
+  `x-portkey-request-timeout` and others.
+- The gateway's own validation errors (`src/middlewares/requestValidator/index.ts`)
+  are 400 with `{"status": "failure", "message"}`, such as "Either x-portkey-config or
+  x-portkey-provider header is required".
+- Portkey forwards only the parameters its mapping for the provider lists
+  (`src/services/transformToProviderRequest.ts`). For Ollama
+  ([`providers/ollama/chatComplete.ts`](https://github.com/Portkey-AI/gateway/blob/main/src/providers/ollama/chatComplete.ts))
+  that is `model`, `messages` (`developer` becomes `system`), both penalties,
+  `response_format`, `seed`, `stop`, `stream`, `temperature`, `top_p`, `max_tokens`
+  (also from `max_completion_tokens`), `tools` and `thinking`; `tool_choice`,
+  `reasoning_effort`, `n`, `logprobs` and `stream_options` are dropped, and stream
+  chunks lose `usage`.
+- Seen live with the open-source gateway 1.15.2 in front of Ollama: every stream fails
+  with 500 "Something went wrong", because the gateway parses Ollama's event stream as
+  JSON. A Portkey provider takes its backend's dialect and `lacks` for what Portkey
+  loses; for Ollama:
+
+  ```toml
+  [providers.portkey]
+  base_url = "http://localhost:8787/v1"
+  dialect = "ollama"
+  lacks = ["reasoning_effort", "logprobs", "streaming"]
+  headers = { "x-portkey-provider" = "ollama", "x-portkey-custom-host" = "http://localhost:11434" }
+  ```
+
+### LiteLLM proxy — [drop params](https://docs.litellm.ai/docs/completion/drop_params), [exceptions](https://docs.litellm.ai/docs/exception_mapping), [error reference](https://docs.litellm.ai/docs/proxy/error_reference)
+
+- By default a parameter the backend does not support raises `UnsupportedParamsError`
+  (400); `drop_params` (per model or global) drops such parameters instead, and
+  `allowed_openai_params` lets named ones through.
+- Errors as `{"error": {"message", "type", "param", "code"}}` with `code` a string such
+  as `"400"`; mid-stream errors as a `data: {"error": ...}` event after a 200.
+- Keys in `Authorization`, or in `x-litellm-api-key`, `API-Key`, `x-api-key` and
+  other provider-style headers
+  ([`special_headers.py`](https://github.com/BerriAI/litellm/blob/main/litellm/types/proxy/auth/special_headers.py)),
+  or in a header named by `litellm_key_header_name`.
+- Default port 4000.
+- Seen live with LiteLLM 1.108 in front of Ollama: `n`, `service_tier` and an
+  `allowed_tools` choice return 400 (`UnsupportedParamsError`, "Invalid tool choice");
+  `tool_choice: "none"` reaches Ollama, which ignores it, so the model still called
+  the tool; an image URL reaches Ollama, which rejects it. With `dialect = "ollama"`,
+  slopfarm emulates or refuses each of these first.
+
+### KoboldCpp — [wiki](https://github.com/LostRuins/koboldcpp/wiki)
+
+- Port 5001; `/v1/chat/completions`; a key only with `--password`; tools with
+  `--jinja`; `logit_bias` documented. The wiki documents little else of the OpenAI API.
+- Seen live (KoboldCpp 1.124 from nixpkgs, `qwen2.5-0.5b-instruct`): `n` is ignored,
+  one choice comes back; `tool_choice: "required"` gave no call, since the model wrote
+  a malformed call as text and nothing constrains it.
+
+### mistral.rs — [OpenAI compatibility](https://docs.mistralrs.dev/reference/openai-compatibility/), [HTTP API](https://docs.mistralrs.dev/reference/http-api/)
+
+- Port 1234; no authentication.
+- Implements `n`, `stop`, `logit_bias`, `logprobs`, `top_logprobs`, both penalties,
+  `seed`, `max_tokens` and `max_completion_tokens`, `tools`, `tool_choice` (also
+  `allowed_tools`), and `response_format` `json_schema`; rejects `json_object`.
+- Silently ignores `user`, `stream_options`, `metadata`, `service_tier`,
+  `parallel_tool_calls` and `store`; still sends usage at the end of streams.
+- `reasoning_effort` takes `off`, `low`, `medium`, `high`, `xhigh`.
+- Seen live (mistral.rs 0.9.5 from nixpkgs, `qwen2.5-0.5b-instruct`): `n` above 1
+  fails with 500; content parts fail with 500 even when they are only text; a required
+  tool choice calls tools until the token limit; two requests at once sometimes fail
+  with `model_error`.
+
+### GitHub Models — [inference API](https://docs.github.com/en/rest/models/inference)
+
+- Retired on 2026-07-30; no dialect.
+
+### Ollama — [OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility), [`openai/openai.go`](https://github.com/ollama/ollama/blob/main/openai/openai.go)
+
+- The docs check `frequency_penalty`, `presence_penalty`, `response_format`, `seed`,
+  `stop`, `stream`, `stream_options`, `temperature`, `top_p`, `max_tokens`, `tools`,
+  `reasoning_effort` and `reasoning`, and leave `tool_choice`, `logit_bias`, `user`
+  and `n` unchecked; `max_completion_tokens` is not listed. Image URLs are unchecked,
+  base64 images checked.
+- The request struct has exactly the fields above plus `logprobs`, `top_logprobs` and
+  `keep_alive` (the docs still leave "Logprobs" unchecked), and Go drops unknown
+  fields.
+- http(s) image URLs fail with "image URLs are not currently supported"; `file` parts
+  fail with "invalid message format".
+- Reasoning comes as `reasoning`.
+
+### LM Studio — [chat completions](https://lmstudio.ai/docs/developer/openai-compat/chat-completions)
+
+- Supported parameters: `model`, `top_p`, `top_k`, `messages`, `temperature`,
+  `max_tokens`, `stream`, `stop`, `presence_penalty`, `frequency_penalty`,
+  `logit_bias`, `repeat_penalty`, `seed`, tools, and `response_format` of type
+  `json_schema`.
+
+### SGLang — [OpenAI APIs](https://docs.sglang.io/basic_usage/openai_api_completions.html)
+
+- Implements the OpenAI API: `n` up to 128, `logprobs`, `logit_bias`, and both
+  `max_tokens` and `max_completion_tokens`.
+- Reasoning via `--reasoning-parser` and `chat_template_kwargs`, output as
+  `reasoning_content`.
+
+### vLLM — [OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/), [`chat_completion/protocol.py`](https://github.com/vllm-project/vllm/blob/main/vllm/entrypoints/openai/chat_completion/protocol.py)
+
+- `user` is ignored; `image_url.detail` is not supported.
+- `parallel_tool_calls: false` gives zero or one tool call.
+- Extra fields are allowed and ignored ("OpenAI API does allow extra fields"); its own
+  sampling parameters and `chat_template_kwargs` go there.
+- Answers carry reasoning as `reasoning`; `reasoning_content` on input messages is
+  accepted as the deprecated name.
+- Errors as `{"error": {"message", "type", "param", "code"}}` with `code` a number.
+
+### llama.cpp — [server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), [`server-schema.cpp`](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-schema.cpp), [`server-common.cpp`](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-common.cpp)
+
+- `max_tokens` and `max_completion_tokens` are aliases of `n_predict`.
+- `n` is taken up to the server's `--parallel` and rejected above it.
+- `logit_bias`, `logprobs` (with `top_logprobs`), `seed` and `stop` are taken.
+- Rejected: tools or `tool_choice` without `--jinja`, `logprobs` with tools in a
+  stream, `top_logprobs` without `logprobs`, unknown content part types.
+- Roles pass through to the chat template; `reasoning_content` on input messages is
+  kept, and answers carry it.
+- Errors in OpenAI's shape.
+
+### TGI — [Messages API](https://huggingface.co/docs/text-generation-inference/messages_api)
+
+- The model is `"tgi"`.
+- `tool_choice` also takes a bare function name.
+- Grammar-constrained output only on `/generate`.
+
+### LocalAI — [text generation](https://localai.io/docs/features/text-generation/), [functions](https://localai.io/docs/api/openai-functions/)
+
+- `parallel_tool_calls` is the model setting `function.parallel_calls`, not a request
+  field.
+- Tool calls that do not match the schema are dropped.
+- Reasoning as `reasoning_content`.
+
+## Tests
+
+- `crates/core/tests/dialects.rs` puts each dialect in front of a mock of its provider
+  that enforces the rules above, written from the documentation apart from the dialect
+  tables, for 20 dialects. It sends 44 requests that together use the whole API, whole
+  and streamed, and checks that no request breaks a rule and that every answer is
+  complete or a clean `unsupported_feature` refusal.
+- Live, on 2026-12-02, slopfarm was run against:
+  - Ollama (`qwen3.5:2b`), and a LiteLLM proxy (1.108) in front of it with
+    `dialect = "ollama"`: plain and streamed answers with usage, `n` whole and
+    streamed, stop sequences, the `developer` role with text parts,
+    `max_completion_tokens`, tools with `auto`, `none`, `allowed_tools` and
+    `required`, streamed tool calls, `json_object`, hints left out and reported, and
+    remote images. All passed.
+  - llama.cpp's `llama-server` (nixpkgs, `qwen2.5-0.5b-instruct-q4_k_m`, `--parallel
+    2`): the same checks passed; an image URL got llama.cpp's own error, since the
+    model has no vision projector.
+  - OpenRouter with a free key (`baidu/ernie-5.5-flash-preview:free`): plain and
+    streamed answers with usage, `n` whole and streamed (emulated), tools with `none`,
+    `allowed_tools` and `required`, streamed tool calls, `json_object`, and hints left
+    out and reported, all passed after the fix for the repeated finish. The free
+    models' rate limits kept the run to these checks.
+  - KoboldCpp and mistral.rs (nixpkgs, the same model): with their dialects, all checks
+    passed on KoboldCpp; on mistral.rs all but the image URL, which this text model
+    cannot read.
+  - Image URLs fetched by slopfarm: a Wikimedia PNG through Ollama (`qwen3.5:2b`) and
+    through OpenRouter (`nvidia/nemotron-3.5-super-vl:free`), which both refused the URL
+    before.
+  - The final build again through the LiteLLM proxy (`dialect = "ollama"`): all checks
+    passed, the image URL included.
+  - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
+    (`llama3.2:3b`), configured as above: all checks passed, with streams made from
+    whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no
+    vision.
+- Not run live: the other hosted providers and routers (they need keys), LM Studio (a
+  desktop app), vLLM, SGLang and TGI (nixpkgs builds them for CUDA or not at all, and
+  this machine has an AMD GPU), and LocalAI (broken in nixpkgs).
+
+## Image URLs
+
+For a provider that takes images but not image URLs, slopfarm fetches each http(s)
+image and sends it as a `data:` URL: up to 20 MB, within 30 seconds, through up to 5
+redirects, and only content of an `image/` type. A URL it cannot fetch fails with 400
+and `code: "invalid_image_url"`. slopfarm fetches from where it runs, so a client can
+make it reach addresses in its network; give clients keys if that matters.
+
+## Answers
+
+Whatever the provider sends, consumers get the OpenAI shape:
+
+- **Finish reasons:** those of other APIs (`end_turn`, `eos`, `STOP`, `max_tokens`,
+  `MAX_TOKENS`, `tool_use`, `SAFETY`, …) become `stop`, `length`, `tool_calls` or
+  `content_filter`. A choice that called tools finishes with `tool_calls`, even if the
+  provider said `stop`.
+- **Tool calls:** streamed tool calls get an `index`, an `id` and `type: "function"`
+  where the provider left them out; whole answers get IDs and types.
+- **Usage:** usage moves out of the chunks it came in (the last content chunk, every
+  chunk, `x_groq.usage`) into one final chunk without choices, if the consumer asked
+  for it. Cached tokens move from `cached_tokens` or `prompt_cache_hit_tokens` into
+  `prompt_tokens_details.cached_tokens`.
+- **Reasoning:** reasoning appears as both `reasoning` and `reasoning_content`, since
+  clients read one or the other.
+- **Ignored stream flag:** a provider that ignores `"stream": true` and answers in one
+  piece is streamed as one chunk.
+- **Finished choices:** a choice ends with its finish; anything a provider sends for it
+  later is dropped.
+- **Errors:** read from `{"error": {...}}`, `{"error": "..."}`, bare error objects
+  (vLLM, Portkey), lists of them (Gemini), `{"detail": ...}` (FastAPI servers) and
+  plain text.

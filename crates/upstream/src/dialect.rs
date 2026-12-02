@@ -1,0 +1,661 @@
+//! The providers slopfarm knows: what each lacks and how each spells the OpenAI API.
+//!
+//! A feature counts as lacking when the provider documents it as unsupported or
+//! ignored, when its source code shows it (Ollama), or when the provider publishes a
+//! list of supported parameters without it. Sources are in `docs/providers.md`.
+
+use serde::{Deserialize, Serialize};
+use slopfarm_types::{ChatRequest, Content, ContentPart, Message, ReasoningEffort, ResponseFormat, Role, ToolCall};
+
+use crate::features::forces_a_call;
+use crate::{Capabilities, Feature};
+
+/// How a provider speaks the OpenAI API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dialect {
+    /// An OpenAI-compatible API without known quirks; it is assumed to support
+    /// everything but `allowed_tools`, which the gateway emulates.
+    #[default]
+    Generic,
+    OpenAi,
+    /// Azure OpenAI; the key goes in an `api-key` header.
+    Azure,
+    /// Anthropic's OpenAI SDK compatibility layer.
+    Anthropic,
+    /// Google's Gemini OpenAI compatibility layer.
+    Gemini,
+    Mistral,
+    Groq,
+    DeepSeek,
+    XAi,
+    Cerebras,
+    Together,
+    Fireworks,
+    /// Perplexity's Sonar API.
+    Perplexity,
+    /// Cohere's compatibility API.
+    Cohere,
+    OpenRouter,
+    Requesty,
+    /// Vercel's AI Gateway.
+    Vercel,
+    /// Cloudflare's AI Gateway and Workers AI.
+    Cloudflare,
+    Portkey,
+    Ollama,
+    Vllm,
+    /// llama.cpp's `llama-server`.
+    LlamaCpp,
+    LmStudio,
+    LocalAi,
+    SgLang,
+    /// Hugging Face Text Generation Inference.
+    Tgi,
+    KoboldCpp,
+    /// mistral.rs, which is not Mistral's API.
+    MistralRs,
+}
+
+/// The name in configuration files, such as `openrouter`.
+impl std::fmt::Display for Dialect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            &serde_json::to_string(self)
+                .map_err(|_| std::fmt::Error)?
+                .replace('"', ""),
+        )
+    }
+}
+
+impl Dialect {
+    /// The dialect of a provider by its base URL; [`Dialect::Generic`] if it is unknown.
+    pub fn detect(base_url: &str) -> Self {
+        let Ok(uri) = base_url.parse::<http::Uri>() else {
+            return Self::Generic;
+        };
+        let host = uri.host().unwrap_or_default().to_ascii_lowercase();
+        let on = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+        match () {
+            _ if on("api.openai.com") => Self::OpenAi,
+            _ if on("openai.azure.com") || on("cognitiveservices.azure.com") || on("services.ai.azure.com") => {
+                Self::Azure
+            }
+            _ if on("api.anthropic.com") => Self::Anthropic,
+            _ if on("generativelanguage.googleapis.com") => Self::Gemini,
+            _ if on("api.mistral.ai") => Self::Mistral,
+            _ if on("api.groq.com") => Self::Groq,
+            _ if on("api.deepseek.com") => Self::DeepSeek,
+            _ if on("api.x.ai") => Self::XAi,
+            _ if on("api.cerebras.ai") => Self::Cerebras,
+            _ if on("api.together.xyz") || on("api.together.ai") => Self::Together,
+            _ if on("api.fireworks.ai") => Self::Fireworks,
+            _ if on("api.perplexity.ai") => Self::Perplexity,
+            _ if on("api.cohere.ai") || on("api.cohere.com") => Self::Cohere,
+            _ if on("openrouter.ai") => Self::OpenRouter,
+            _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
+            _ if on("ai-gateway.vercel.sh") => Self::Vercel,
+            _ if on("gateway.ai.cloudflare.com") || (on("api.cloudflare.com") && uri.path().contains("/ai/")) => {
+                Self::Cloudflare
+            }
+            _ if on("api.portkey.ai") => Self::Portkey,
+            _ if uri.port_u16() == Some(11434) => Self::Ollama,
+            _ if uri.port_u16() == Some(1234) => Self::LmStudio,
+            _ if uri.port_u16() == Some(30000) => Self::SgLang,
+            _ if uri.port_u16() == Some(5001) => Self::KoboldCpp,
+            _ => Self::Generic,
+        }
+    }
+
+    /// What the provider supports.
+    pub fn capabilities(self) -> Capabilities {
+        use Feature::*;
+        let lacks: &[Feature] = match self {
+            Self::Generic => &[],
+            // OpenAI's reasoning models reject `max_tokens`; all models take `max_completion_tokens`.
+            Self::OpenAi | Self::Azure => &[MaxTokens],
+            Self::Anthropic => &[
+                MultipleChoices,
+                Logprobs,
+                LogitBias,
+                Seed,
+                Penalties,
+                ReasoningEffort,
+                Verbosity,
+                ServiceTier,
+                PromptCaching,
+                EndUserIds,
+                Metadata,
+                Prediction,
+                AudioOutput,
+                AudioInput,
+                Files,
+                JsonObject,
+                StrictTools,
+                WebSearch,
+                MessageNames,
+            ],
+            Self::Mistral => &[
+                LogitBias,
+                EndUserIds,
+                MaxCompletionTokens,
+                StreamUsage,
+                DeveloperRole,
+                AudioOutput,
+                WebSearch,
+            ],
+            Self::Groq => &[
+                MultipleChoices,
+                Logprobs,
+                LogitBias,
+                MessageNames,
+                AudioOutput,
+                StructuredStreaming,
+            ],
+            Self::DeepSeek => &[
+                MultipleChoices,
+                LogitBias,
+                Penalties,
+                JsonSchema,
+                MaxCompletionTokens,
+                AudioInput,
+                AudioOutput,
+                ServiceTier,
+                Verbosity,
+                Metadata,
+                Prediction,
+            ],
+            Self::XAi => &[
+                Penalties,
+                Stop,
+                Logprobs,
+                LogitBias,
+                MaxTokens,
+                AudioOutput,
+                Verbosity,
+                Metadata,
+                Prediction,
+            ],
+            Self::Cerebras => &[
+                MultipleChoices,
+                RemoteImages,
+                AudioInput,
+                Files,
+                AudioOutput,
+                WebSearch,
+                Verbosity,
+                Metadata,
+                StreamUsage,
+                StructuredStreaming,
+            ],
+            Self::Together => &[LogitBias, Logprobs, ServiceTier, Metadata, Prediction, AudioOutput],
+            Self::Perplexity => &[
+                MultipleChoices,
+                Seed,
+                Logprobs,
+                LogitBias,
+                Penalties,
+                Tools,
+                ToolChoice,
+                ParallelToolCalls,
+                Functions,
+                EndUserIds,
+                MaxCompletionTokens,
+                StreamUsage,
+                AudioOutput,
+                AudioInput,
+                ServiceTier,
+                Verbosity,
+                Metadata,
+                Prediction,
+                PromptCaching,
+            ],
+            Self::Cohere => &[
+                MultipleChoices,
+                Logprobs,
+                LogitBias,
+                ParallelToolCalls,
+                ToolChoice,
+                MaxCompletionTokens,
+                StreamUsage,
+                EndUserIds,
+                ServiceTier,
+                Metadata,
+                Prediction,
+                AudioOutput,
+                Verbosity,
+                PromptCaching,
+                WebSearch,
+                Functions,
+            ],
+            Self::Vercel => &[
+                MultipleChoices,
+                Seed,
+                Logprobs,
+                LogitBias,
+                ParallelToolCalls,
+                StreamUsage,
+                ServiceTier,
+                Verbosity,
+                Metadata,
+                Prediction,
+                PromptCaching,
+                Functions,
+                AudioInput,
+                AudioOutput,
+                WebSearch,
+            ],
+            Self::LmStudio => &[
+                MultipleChoices,
+                Logprobs,
+                MaxCompletionTokens,
+                ToolChoice,
+                ParallelToolCalls,
+                ReasoningEffort,
+                JsonObject,
+                EndUserIds,
+                ServiceTier,
+                Verbosity,
+                Metadata,
+                Prediction,
+                PromptCaching,
+                StreamUsage,
+                WebSearch,
+                Functions,
+                AudioInput,
+                AudioOutput,
+                Files,
+            ],
+            Self::LocalAi => &[ParallelToolCalls, AudioOutput],
+            // Ollama ignores fields it does not know, so everything it lacks fails silently.
+            Self::Ollama => &[
+                MultipleChoices,
+                LogitBias,
+                ToolChoice,
+                ParallelToolCalls,
+                MaxCompletionTokens,
+                Functions,
+                RemoteImages,
+                Files,
+                DeveloperRole,
+                EndUserIds,
+                AudioOutput,
+                WebSearch,
+                ServiceTier,
+                Verbosity,
+                Metadata,
+                Prediction,
+                PromptCaching,
+            ],
+            Self::Fireworks => &[Verbosity, WebSearch, AudioOutput, AudioInput, Files],
+            // OpenRouter passes parameters it does not list to providers that may ignore them.
+            // Some of its models have no endpoint that fetches image URLs.
+            Self::OpenRouter => &[
+                MultipleChoices,
+                ServiceTier,
+                Prediction,
+                Metadata,
+                AudioOutput,
+                RemoteImages,
+            ],
+            // vLLM ignores `user`.
+            Self::Vllm => &[EndUserIds, AudioOutput],
+            Self::LlamaCpp | Self::SgLang | Self::Tgi => &[AudioOutput],
+            // Seen live: one choice whatever `n` is, and no call for a required one.
+            Self::KoboldCpp => &[MultipleChoices, ToolChoice, AudioOutput],
+            // Seen live: `n` above 1 fails, and a required tool choice calls tools until
+            // the token limit; the rest as documented.
+            Self::MistralRs => &[
+                MultipleChoices,
+                ToolChoice,
+                JsonObject,
+                EndUserIds,
+                Metadata,
+                ServiceTier,
+                ParallelToolCalls,
+            ],
+            Self::Gemini | Self::Requesty | Self::Cloudflare | Self::Portkey => &[],
+        };
+        // Stored completions and moderation exist only on the OpenAI platform, and only
+        // OpenAI and Fireworks document allowed tools, which the gateway emulates exactly.
+        let platform: &[Feature] = match self {
+            Self::OpenAi | Self::Azure => &[],
+            Self::Generic => &[AllowedTools],
+            Self::Fireworks => &[Store, Moderation],
+            _ => &[Store, Moderation, AllowedTools],
+        };
+        Capabilities::without(lacks.iter().chain(platform).copied())
+    }
+
+    /// The header that carries the API key, and whether the key needs a `Bearer` prefix.
+    pub(crate) fn auth_header(self) -> (http::HeaderName, bool) {
+        match self {
+            Self::Azure => (http::HeaderName::from_static("api-key"), false),
+            _ => (http::header::AUTHORIZATION, true),
+        }
+    }
+
+    /// A chat request as the dialect spells it, if that differs.
+    pub(crate) fn spell_chat(self, request: &ChatRequest) -> Option<ChatRequest> {
+        let text_format = matches!(request.response_format, Some(ResponseFormat::Text));
+        if !text_format
+            && !matches!(
+                self,
+                Self::Anthropic
+                    | Self::Mistral
+                    | Self::DeepSeek
+                    | Self::Cohere
+                    | Self::Vercel
+                    | Self::Cerebras
+                    | Self::Fireworks
+                    | Self::MistralRs
+            )
+        {
+            return None;
+        }
+        let mut request = request.clone();
+        // The default; some providers reject it when it is spelled out.
+        if text_format {
+            request.response_format = None;
+        }
+        match self {
+            Self::Anthropic => spell_anthropic(&mut request),
+            Self::Mistral => spell_mistral(&mut request),
+            Self::DeepSeek => spell_deepseek(&mut request),
+            Self::Cohere => spell_cohere(&mut request),
+            Self::Vercel => spell_vercel(&mut request),
+            Self::Cerebras => one_limit(&mut request),
+            Self::Fireworks => spell_fireworks(&mut request),
+            // Seen live: text models fail on content parts, even text ones.
+            Self::MistralRs => request.messages.iter_mut().for_each(flatten_text),
+            _ => {}
+        }
+        Some(request)
+    }
+}
+
+/// Anthropic takes only strict JSON schemas; a strict schema gives what a loose one asks for.
+fn spell_anthropic(request: &mut ChatRequest) {
+    if let Some(ResponseFormat::JsonSchema { json_schema, .. }) = &mut request.response_format {
+        json_schema.strict = Some(true);
+    }
+}
+
+/// Mistral takes `random_seed`, tool call IDs of nine letters and digits, `name` only
+/// on tool messages, and only the message fields it knows.
+fn spell_mistral(request: &mut ChatRequest) {
+    if let Some(seed) = request.seed.take() {
+        request.extra.insert("random_seed".into(), seed.into());
+    }
+    for message in &mut request.messages {
+        if message.role != Role::Tool {
+            message.name = None;
+        }
+        message
+            .extra
+            .retain(|key, _| message.role == Role::Assistant && key == "prefix");
+        if let Some(id) = &mut message.tool_call_id {
+            *id = mistral_id(id);
+        }
+        for call in message.tool_calls.iter_mut().flatten() {
+            match call {
+                ToolCall::Function { id, .. } | ToolCall::Custom { id, .. } => *id = mistral_id(id),
+                ToolCall::Other(_) => {}
+            }
+        }
+    }
+}
+
+/// A tool call ID that Mistral accepts: the ID itself if it is nine letters and digits,
+/// else nine characters derived from it, the same for the same ID.
+fn mistral_id(id: &str) -> String {
+    if id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return id.to_owned();
+    }
+    const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    // FNV-1a, which is stable, so an ID maps the same way in every request.
+    let mut hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    (0..9)
+        .map(|_| {
+            let digit = DIGITS[(hash % 62) as usize];
+            hash /= 62;
+            char::from(digit)
+        })
+        .collect()
+}
+
+/// DeepSeek takes `user_id` instead of `user`, system and assistant content only as
+/// strings, and, in requests with tools, the reasoning of every earlier assistant message.
+fn spell_deepseek(request: &mut ChatRequest) {
+    if let Some(user) = request.user.take() {
+        request.extra.insert("user_id".into(), user.into());
+    }
+    // DeepSeek rejects a forced tool call while it thinks, which it does unless told not to.
+    if forces_a_call(request.tool_choice.as_ref()) {
+        request.reasoning_effort = None;
+        request
+            .extra
+            .insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+    }
+    let tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+    for message in &mut request.messages {
+        flatten_text(message);
+        if message.role != Role::Assistant {
+            continue;
+        }
+        if !message.extra.contains_key("reasoning_content")
+            && let Some(reasoning) = message.extra.get("reasoning").cloned()
+        {
+            message.extra.insert("reasoning_content".into(), reasoning);
+        }
+        if tools && !message.extra.contains_key("reasoning_content") {
+            // The least the API accepts when the consumer dropped the reasoning.
+            message.extra.insert("reasoning_content".into(), " ".into());
+        }
+    }
+}
+
+/// Vercel takes the end user as `safety_identifier`, OpenAI's successor of `user`.
+fn spell_vercel(request: &mut ChatRequest) {
+    if let Some(user) = request.user.take() {
+        request.safety_identifier.get_or_insert(user);
+    }
+}
+
+/// Fireworks takes the end user as `user`, and the token limit once.
+fn spell_fireworks(request: &mut ChatRequest) {
+    if let Some(id) = request.safety_identifier.take() {
+        request.user.get_or_insert(id);
+    }
+    one_limit(request);
+}
+
+/// The lower of two token limits as `max_completion_tokens`, for providers that take
+/// `max_tokens` as its alias and reject both at once.
+fn one_limit(request: &mut ChatRequest) {
+    if let (Some(old), Some(new)) = (request.max_tokens, request.max_completion_tokens) {
+        request.max_tokens = None;
+        request.max_completion_tokens = Some(old.min(new));
+    }
+}
+
+/// Cohere turns reasoning only on (`high`) or off (`none`).
+fn spell_cohere(request: &mut ChatRequest) {
+    if let Some(effort) = &mut request.reasoning_effort
+        && !matches!(effort, ReasoningEffort::None | ReasoningEffort::High)
+    {
+        *effort = ReasoningEffort::High;
+    }
+}
+
+/// Turns content made only of text parts into a string.
+pub fn flatten_text(message: &mut Message) {
+    if let Some(Content::Parts(parts)) = &message.content
+        && parts.iter().all(|p| {
+            matches!(
+                p,
+                ContentPart::Text {
+                    prompt_cache_breakpoint: None,
+                    ..
+                }
+            )
+        })
+    {
+        let text = parts
+            .iter()
+            .map(|p| match p {
+                ContentPart::Text { text, .. } => text.as_str(),
+                _ => "",
+            })
+            .collect::<String>();
+        message.content = Some(Content::Text(text));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn providers_are_detected_by_host() {
+        let cases = [
+            ("https://api.openai.com/v1", Dialect::OpenAi),
+            ("https://my-resource.openai.azure.com/openai/v1", Dialect::Azure),
+            ("https://api.anthropic.com/v1/", Dialect::Anthropic),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                Dialect::Gemini,
+            ),
+            ("https://api.mistral.ai/v1", Dialect::Mistral),
+            ("https://api.groq.com/openai/v1", Dialect::Groq),
+            ("https://api.deepseek.com", Dialect::DeepSeek),
+            ("https://api.cohere.ai/compatibility/v1", Dialect::Cohere),
+            ("https://openrouter.ai/api/v1", Dialect::OpenRouter),
+            ("https://router.eu.requesty.ai/v1", Dialect::Requesty),
+            ("https://ai-gateway.vercel.sh/v1", Dialect::Vercel),
+            (
+                "https://gateway.ai.cloudflare.com/v1/acc/gw/compat",
+                Dialect::Cloudflare,
+            ),
+            (
+                "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1",
+                Dialect::Cloudflare,
+            ),
+            ("https://api.portkey.ai/v1", Dialect::Portkey),
+            ("http://127.0.0.1:11434/v1", Dialect::Ollama),
+            ("http://localhost:1234/v1", Dialect::LmStudio),
+            ("http://127.0.0.1:30000/v1", Dialect::SgLang),
+            ("http://localhost:5001/v1", Dialect::KoboldCpp),
+            ("http://gpu-box:8000/v1", Dialect::Generic),
+        ];
+        for (url, dialect) in cases {
+            assert_eq!(Dialect::detect(url), dialect, "{url}");
+        }
+        for name in [
+            "llamacpp",
+            "lmstudio",
+            "localai",
+            "sglang",
+            "tgi",
+            "requesty",
+            "koboldcpp",
+            "mistralrs",
+        ] {
+            let parsed: Dialect = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(parsed.to_string(), name);
+        }
+    }
+
+    #[test]
+    fn mistral_spelling() {
+        let request: ChatRequest = serde_json::from_value(json!({
+            "model": "m", "seed": 7, "tool_choice": "required",
+            "messages": [
+                {"role": "user", "name": "alice", "content": "hi"},
+                {"role": "assistant", "content": null, "reasoning_content": "hmm", "prefix": false,
+                 "tool_calls": [{"id": "call_abcdefghijklmnop", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+                {"role": "tool", "name": "f", "tool_call_id": "call_abcdefghijklmnop", "content": "ok"},
+                {"role": "assistant", "content": "x", "tool_calls": [{"id": "Abc123xyz", "type": "function", "function": {"name": "f", "arguments": "{}"}}]}
+            ]
+        }))
+        .unwrap();
+        let spelled = serde_json::to_value(Dialect::Mistral.spell_chat(&request).unwrap()).unwrap();
+        assert_eq!(spelled["random_seed"], 7);
+        assert!(spelled.get("seed").is_none());
+        assert_eq!(spelled["tool_choice"], "required", "Mistral documents `required`");
+        assert!(spelled["messages"][0].get("name").is_none());
+        assert!(spelled["messages"][1].get("reasoning_content").is_none());
+        assert_eq!(spelled["messages"][1]["prefix"], false);
+        let id = spelled["messages"][1]["tool_calls"][0]["id"].as_str().unwrap();
+        assert!(id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric()), "{id}");
+        assert_eq!(
+            spelled["messages"][2]["tool_call_id"], id,
+            "the answer keeps pointing at its call"
+        );
+        assert_eq!(spelled["messages"][2]["name"], "f");
+        assert_eq!(
+            spelled["messages"][3]["tool_calls"][0]["id"], "Abc123xyz",
+            "valid IDs stay"
+        );
+    }
+
+    #[test]
+    fn deepseek_spelling() {
+        let request: ChatRequest = serde_json::from_value(json!({
+            "model": "deepseek-v4-pro", "user": "u1",
+            "tools": [{"type": "function", "function": {"name": "f"}}],
+            "messages": [
+                {"role": "system", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+                {"role": "assistant", "content": "x", "reasoning": "thought"},
+                {"role": "assistant", "content": "y"}
+            ]
+        }))
+        .unwrap();
+        let spelled = serde_json::to_value(Dialect::DeepSeek.spell_chat(&request).unwrap()).unwrap();
+        assert_eq!(spelled["user_id"], "u1");
+        assert!(spelled.get("user").is_none());
+        assert_eq!(spelled["messages"][0]["content"], "ab");
+        assert_eq!(spelled["messages"][1]["reasoning_content"], "thought");
+        assert_eq!(
+            spelled["messages"][2]["reasoning_content"], " ",
+            "with tools, every turn needs it"
+        );
+
+        let mut without_tools = request;
+        without_tools.tools = None;
+        let spelled = serde_json::to_value(Dialect::DeepSeek.spell_chat(&without_tools).unwrap()).unwrap();
+        assert!(spelled["messages"][2].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn cohere_reasoning_is_on_or_off() {
+        let mut request = ChatRequest::new("m", vec![Message::user("hi")]);
+        request.reasoning_effort = Some(ReasoningEffort::Medium);
+        let spelled = Dialect::Cohere.spell_chat(&request).unwrap();
+        assert_eq!(spelled.reasoning_effort, Some(ReasoningEffort::High));
+    }
+
+    #[test]
+    fn plain_requests_are_not_copied() {
+        let request = ChatRequest::new("m", vec![Message::user("hi")]);
+        assert!(Dialect::OpenAi.spell_chat(&request).is_none());
+        let mut text = request.clone();
+        text.response_format = Some(ResponseFormat::Text);
+        assert!(Dialect::Ollama.spell_chat(&text).unwrap().response_format.is_none());
+    }
+
+    #[test]
+    fn only_openai_has_its_platform_features() {
+        for dialect in [Dialect::Gemini, Dialect::OpenRouter, Dialect::Vllm] {
+            assert!(!dialect.capabilities().supports(Feature::Store), "{dialect}");
+        }
+        assert!(Dialect::OpenAi.capabilities().supports(Feature::Store));
+        assert!(
+            Dialect::Mistral.capabilities().supports(Feature::MultipleChoices),
+            "Mistral documents n"
+        );
+    }
+}

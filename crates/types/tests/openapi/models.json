@@ -1,0 +1,14 @@
+[
+ {
+  "object": "list",
+  "data": [
+   {
+    "id": "text",
+    "created": 1,
+    "object": "model",
+    "owned_by": "text",
+    "shutdown_date": "2026-01-01"
+   }
+  ]
+ }
+]

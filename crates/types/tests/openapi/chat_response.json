@@ -1,0 +1,836 @@
+[
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "stop",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "function",
+       "function": {
+        "name": "text",
+        "arguments": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "auto",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   },
+   "output": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "length",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "custom",
+       "custom": {
+        "name": "text",
+        "input": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "default",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   },
+   "output": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "tool_calls",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "function",
+       "function": {
+        "name": "text",
+        "arguments": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "flex",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   },
+   "output": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "content_filter",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "custom",
+       "custom": {
+        "name": "text",
+        "input": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "scale",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   },
+   "output": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "function_call",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "function",
+       "function": {
+        "name": "text",
+        "arguments": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "priority",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   },
+   "output": {
+    "type": "moderation_results",
+    "model": "text",
+    "results": [
+     {
+      "type": "moderation_result",
+      "model": "text",
+      "flagged": true,
+      "categories": {
+       "key": true
+      },
+      "category_scores": {
+       "key": 0.5
+      },
+      "category_applied_input_types": {
+       "key": [
+        "text"
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "id": "text",
+  "choices": [
+   {
+    "finish_reason": "stop",
+    "index": 1,
+    "message": {
+     "content": "text",
+     "refusal": "text",
+     "tool_calls": [
+      {
+       "id": "text",
+       "type": "custom",
+       "custom": {
+        "name": "text",
+        "input": "text"
+       }
+      }
+     ],
+     "annotations": [
+      {
+       "type": "url_citation",
+       "url_citation": {
+        "end_index": 1,
+        "start_index": 1,
+        "url": "text",
+        "title": "text"
+       }
+      }
+     ],
+     "role": "assistant",
+     "function_call": {
+      "arguments": "text",
+      "name": "text"
+     },
+     "audio": {
+      "id": "text",
+      "expires_at": 1,
+      "data": "text",
+      "transcript": "text"
+     }
+    },
+    "logprobs": {
+     "content": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ],
+     "refusal": [
+      {
+       "token": "text",
+       "logprob": 0.5,
+       "bytes": [
+        1
+       ],
+       "top_logprobs": [
+        {
+         "token": "text",
+         "logprob": 0.5,
+         "bytes": [
+          1
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "created": 1,
+  "model": "text",
+  "metadata": {
+   "key": "text"
+  },
+  "service_tier": "fast",
+  "system_fingerprint": "text",
+  "object": "chat.completion",
+  "usage": {
+   "completion_tokens": 1,
+   "prompt_tokens": 1,
+   "total_tokens": 1,
+   "completion_tokens_details": {
+    "accepted_prediction_tokens": 1,
+    "audio_tokens": 1,
+    "reasoning_tokens": 1,
+    "text_tokens": 1,
+    "rejected_prediction_tokens": 1
+   },
+   "prompt_tokens_details": {
+    "audio_tokens": 1,
+    "cached_tokens": 1,
+    "text_tokens": 1,
+    "image_tokens": 1,
+    "cache_write_tokens": 1
+   }
+  },
+  "moderation": {
+   "input": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   },
+   "output": {
+    "type": "error",
+    "code": "text",
+    "message": "text"
+   }
+  }
+ }
+]

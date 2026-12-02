@@ -1,0 +1,15 @@
+[package]
+name = "slopfarm-types"
+description = "Wire types of the OpenAI-compatible HTTP API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_with = { version = "3", default-features = false, features = ["macros"] }
+
+[lints]
+workspace = true

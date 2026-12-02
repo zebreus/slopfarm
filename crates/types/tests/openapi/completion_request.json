@@ -1,0 +1,114 @@
+[
+ {
+  "model": "text",
+  "prompt": "text",
+  "best_of": 1,
+  "echo": true,
+  "frequency_penalty": 0.5,
+  "logit_bias": {
+   "key": 1
+  },
+  "logprobs": 1,
+  "max_tokens": 1,
+  "n": 1,
+  "presence_penalty": 0.5,
+  "seed": 1,
+  "stop": "text",
+  "stream": true,
+  "stream_options": {
+   "include_usage": true,
+   "include_obfuscation": true
+  },
+  "suffix": "text",
+  "temperature": 0.5,
+  "top_p": 0.5,
+  "user": "text"
+ },
+ {
+  "model": "davinci-002",
+  "prompt": [
+   "text"
+  ],
+  "best_of": 1,
+  "echo": true,
+  "frequency_penalty": 0.5,
+  "logit_bias": {
+   "key": 1
+  },
+  "logprobs": 1,
+  "max_tokens": 1,
+  "n": 1,
+  "presence_penalty": 0.5,
+  "seed": 1,
+  "stop": [
+   "text"
+  ],
+  "stream": true,
+  "stream_options": {
+   "include_usage": true,
+   "include_obfuscation": true
+  },
+  "suffix": "text",
+  "temperature": 0.5,
+  "top_p": 0.5,
+  "user": "text"
+ },
+ {
+  "model": "text",
+  "prompt": [
+   1
+  ],
+  "best_of": 1,
+  "echo": true,
+  "frequency_penalty": 0.5,
+  "logit_bias": {
+   "key": 1
+  },
+  "logprobs": 1,
+  "max_tokens": 1,
+  "n": 1,
+  "presence_penalty": 0.5,
+  "seed": 1,
+  "stop": "text",
+  "stream": true,
+  "stream_options": {
+   "include_usage": true,
+   "include_obfuscation": true
+  },
+  "suffix": "text",
+  "temperature": 0.5,
+  "top_p": 0.5,
+  "user": "text"
+ },
+ {
+  "model": "gpt-3.5-turbo-instruct",
+  "prompt": [
+   [
+    1
+   ]
+  ],
+  "best_of": 1,
+  "echo": true,
+  "frequency_penalty": 0.5,
+  "logit_bias": {
+   "key": 1
+  },
+  "logprobs": 1,
+  "max_tokens": 1,
+  "n": 1,
+  "presence_penalty": 0.5,
+  "seed": 1,
+  "stop": [
+   "text"
+  ],
+  "stream": true,
+  "stream_options": {
+   "include_usage": true,
+   "include_obfuscation": true
+  },
+  "suffix": "text",
+  "temperature": 0.5,
+  "top_p": 0.5,
+  "user": "text"
+ }
+]

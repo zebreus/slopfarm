@@ -1,0 +1,70 @@
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use slopfarm_types::{ErrorBody, ErrorResponse};
+
+/// An error as consumers receive it: a status and an OpenAI-shaped body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub status: StatusCode,
+    pub body: Box<ErrorBody>,
+    /// When to try again, sent as `Retry-After`.
+    pub retry_after: Option<HeaderValue>,
+}
+
+impl Error {
+    pub fn new(status: StatusCode, kind: &str, message: impl Into<String>) -> Self {
+        Self::from_body(status, ErrorBody::new(kind, message))
+    }
+
+    pub fn from_body(status: StatusCode, body: impl Into<Box<ErrorBody>>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+            retry_after: None,
+        }
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "invalid_request_error", message)
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNAUTHORIZED, "authentication_error", message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found_error", message)
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "permission_error", message)
+    }
+
+    /// An upstream endpoint failed or could not be reached.
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, "upstream_error", message)
+    }
+
+    /// An upstream endpoint did not answer in time.
+    pub fn gateway_timeout(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout_error", message)
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.status, self.body.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let mut response = (self.status, axum::Json(ErrorResponse { error: *self.body })).into_response();
+        if let Some(retry_after) = self.retry_after {
+            response.headers_mut().insert(header::RETRY_AFTER, retry_after);
+        }
+        response
+    }
+}

@@ -1,0 +1,1055 @@
+//! What a provider lacks, emulated, so consumers get the whole API.
+//!
+//! [`plan`] adapts a request to a provider's [`Capabilities`]. It rewrites what can be
+//! said differently without changing the meaning, leaves out hints that the provider
+//! lacks and reports them, and plans emulations: streams from whole answers and the
+//! other way round, several choices from several requests, stop sequences, single
+//! tool calls, and the deprecated functions through tools. What it cannot emulate
+//! without wrong answers, it refuses.
+
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use futures_core::Stream;
+use slopfarm_types::{
+    ChatCompletion, ChatCompletionChunk, ChatRequest, ChunkChoice, Completion, CompletionChoice, CompletionRequest,
+    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, FunctionCallDelta, NamedToolChoice, Reported,
+    ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage,
+};
+use slopfarm_upstream::{Capabilities, Feature, Normalize, Wire};
+
+/// A stream of upstream chunks.
+pub(crate) type Upstream<T> = Pin<Box<dyn Stream<Item = Result<T, slopfarm_upstream::Error>> + Send>>;
+
+/// A request that the gateway can adapt to providers.
+pub(crate) trait Emulate:
+    Wire + Clone + Sync + Endpoint<Response: Fix + Normalize, Chunk: Fix + Normalize + Unpin>
+{
+    /// Rewrites the request for the provider as far as possible, and notes in the plan
+    /// what the answer needs.
+    fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan);
+
+    /// How many choices the consumer asked for.
+    fn choices(&self) -> u32;
+
+    /// The URLs of images that are not inline.
+    fn remote_images(&mut self) -> Vec<&mut String>;
+}
+
+/// How the gateway serves a request with a provider.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Plan {
+    /// Hints the provider lacks, left out of the request.
+    pub ignored: Vec<Feature>,
+    pub mode: Mode,
+    /// Requests that stand in for one request with this many choices; 1 for none.
+    pub copies: u32,
+    /// Stop sequences that the gateway applies.
+    pub stops: Vec<String>,
+    /// Keep only the first tool call, for `parallel_tool_calls: false`.
+    pub single_tool_call: bool,
+    /// Answer with the deprecated `function_call` instead of tool calls.
+    pub functions: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The provider answers the way the consumer asked.
+    #[default]
+    Direct,
+    /// The provider answers in one piece; the gateway streams it.
+    Chunked,
+    /// The provider streams; the gateway assembles the whole answer.
+    Assembled,
+}
+
+impl Plan {
+    /// Whether the provider streams its answer.
+    pub fn upstream_streams(&self, stream: bool) -> bool {
+        match self.mode {
+            Mode::Direct => stream,
+            Mode::Chunked => false,
+            Mode::Assembled => true,
+        }
+    }
+
+    /// Whether the answer needs fixing after the provider sent it.
+    pub fn fixes_answers(&self) -> bool {
+        !self.stops.is_empty() || self.single_tool_call || self.functions
+    }
+}
+
+/// Adapts a request to a provider. Returns the adapted request, or `None` if the
+/// provider takes the request as it is, and the plan; or the feature that the provider
+/// lacks and the gateway cannot emulate.
+pub(crate) fn plan<E: Emulate>(
+    request: &E,
+    capabilities: &Capabilities,
+    stream: bool,
+) -> Result<(Option<E>, Plan), Feature> {
+    let mut plan = Plan {
+        copies: 1,
+        ..Plan::default()
+    };
+    if capabilities.first_missing(request.features_when(stream)).is_none() {
+        return Ok((None, plan));
+    }
+    let used = request.features_when(stream);
+    let lacks = |feature| !capabilities.supports(feature);
+    let structured = used.contains(&Feature::StructuredStreaming) && lacks(Feature::StructuredStreaming);
+    if stream && (lacks(Feature::Streaming) || structured) {
+        if lacks(Feature::WholeAnswers) {
+            return Err(Feature::Streaming);
+        }
+        plan.mode = Mode::Chunked;
+    }
+    if !stream && lacks(Feature::WholeAnswers) {
+        if lacks(Feature::Streaming) {
+            return Err(Feature::WholeAnswers);
+        }
+        plan.mode = Mode::Assembled;
+    }
+    let mut adapted = request.clone();
+    adapted.adapt(capabilities, &mut plan);
+    let upstream_streams = plan.upstream_streams(stream);
+    match capabilities.first_missing(adapted.features_when(upstream_streams)) {
+        Some(feature) => Err(feature),
+        None => Ok((Some(adapted), plan)),
+    }
+}
+
+/// Leaves out a hint that the provider lacks.
+fn drop_hint(capabilities: &Capabilities, plan: &mut Plan, feature: Feature, present: bool, clear: impl FnOnce()) {
+    if present && !capabilities.supports(feature) {
+        clear();
+        plan.ignored.push(feature);
+    }
+}
+
+fn stop_list(stop: Option<Stop>) -> Vec<String> {
+    match stop {
+        Some(Stop::One(stop)) => vec![stop],
+        Some(Stop::Many(stops)) => stops,
+        None => Vec::new(),
+    }
+    .into_iter()
+    .filter(|stop| !stop.is_empty())
+    .collect()
+}
+
+impl Emulate for ChatRequest {
+    fn choices(&self) -> u32 {
+        self.n.unwrap_or(1).max(1)
+    }
+
+    fn remote_images(&mut self) -> Vec<&mut String> {
+        let parts = self.messages.iter_mut().filter_map(|m| match &mut m.content {
+            Some(Content::Parts(parts)) => Some(parts),
+            _ => None,
+        });
+        parts
+            .flatten()
+            .filter_map(|part| match part {
+                slopfarm_types::ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:") => {
+                    Some(&mut image_url.url)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
+        use Feature::*;
+        let lacks = |feature| !capabilities.supports(feature);
+        if lacks(MultipleChoices) && self.n.is_some_and(|n| n > 1) {
+            plan.copies = self.n.take().unwrap_or(1);
+        }
+        if lacks(Stop) {
+            plan.stops = stop_list(self.stop.take());
+        }
+        if lacks(StreamUsage) && self.stream_options.take().and_then(|o| o.include_usage) == Some(true) {
+            plan.ignored.push(StreamUsage);
+        }
+        if lacks(ParallelToolCalls) {
+            plan.single_tool_call = self.parallel_tool_calls.take() == Some(false);
+        }
+        if lacks(Functions) && (self.functions.is_some() || self.function_call.is_some()) {
+            functions_to_tools(self);
+            plan.functions = true;
+        }
+        if lacks(AllowedTools) {
+            allow_tools(self);
+        }
+        if lacks(Feature::ToolChoice) {
+            drop_tool_choice(self);
+        }
+        if lacks(JsonObject) && matches!(self.response_format, Some(ResponseFormat::JsonObject)) {
+            // Any object satisfies this schema, which is what JSON mode promises.
+            let schema = slopfarm_types::JsonSchema {
+                name: "json_object".into(),
+                schema: Some(serde_json::json!({"type": "object"})),
+                ..slopfarm_types::JsonSchema::default()
+            };
+            self.response_format = Some(ResponseFormat::JsonSchema {
+                json_schema: schema,
+                extra: Extra::new(),
+            });
+        }
+        if lacks(MaxCompletionTokens)
+            && let Some(max) = self.max_completion_tokens.take()
+        {
+            self.max_tokens = Some(self.max_tokens.map_or(max, |m| m.min(max)));
+        }
+        if lacks(MaxTokens)
+            && let Some(max) = self.max_tokens.take()
+        {
+            self.max_completion_tokens = Some(self.max_completion_tokens.map_or(max, |m| m.min(max)));
+        }
+        for message in &mut self.messages {
+            if lacks(DeveloperRole) && message.role == Role::Developer {
+                message.role = Role::System;
+            }
+            if lacks(ContentParts) {
+                slopfarm_upstream::flatten_text(message);
+            }
+        }
+
+        let (s, p) = (&mut *self, &mut *plan);
+        drop_hint(capabilities, p, Seed, s.seed.is_some(), || s.seed = None);
+        let penalties = s.frequency_penalty.is_some() || s.presence_penalty.is_some();
+        drop_hint(capabilities, p, Penalties, penalties, || {
+            (s.frequency_penalty, s.presence_penalty) = (None, None)
+        });
+        let sampling = s.temperature.is_some() || s.top_p.is_some();
+        drop_hint(capabilities, p, Sampling, sampling, || {
+            (s.temperature, s.top_p) = (None, None)
+        });
+        drop_hint(capabilities, p, ReasoningEffort, s.reasoning_effort.is_some(), || {
+            s.reasoning_effort = None
+        });
+        drop_hint(capabilities, p, Verbosity, s.verbosity.is_some(), || s.verbosity = None);
+        drop_hint(capabilities, p, ServiceTier, s.service_tier.is_some(), || {
+            s.service_tier = None
+        });
+        // Predicted output only makes answers faster.
+        drop_hint(capabilities, p, Prediction, s.prediction.is_some(), || {
+            s.prediction = None
+        });
+        let users = s.user.is_some() || s.safety_identifier.is_some();
+        drop_hint(capabilities, p, EndUserIds, users, || {
+            (s.user, s.safety_identifier) = (None, None)
+        });
+        drop_hint(capabilities, p, Metadata, s.metadata.is_some(), || s.metadata = None);
+        let names = s.messages.iter().any(|m| m.name.is_some());
+        drop_hint(capabilities, p, MessageNames, names, || {
+            s.messages.iter_mut().for_each(|m| m.name = None)
+        });
+        let caching = s.features().contains(&PromptCaching);
+        drop_hint(capabilities, p, PromptCaching, caching, || without_prompt_caching(s));
+    }
+}
+
+/// Replaces `allowed_tools` by the tools it allows and its mode.
+fn allow_tools(request: &mut ChatRequest) {
+    match request.tool_choice.take() {
+        Some(ToolChoice::Named(NamedToolChoice::AllowedTools { allowed_tools, .. })) => {
+            let allowed: Vec<&str> = allowed_tools
+                .tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            if let Some(tools) = &mut request.tools {
+                tools.retain(
+                    |tool| matches!(tool, Tool::Function { function, .. } if allowed.contains(&function.name.as_str())),
+                );
+            }
+            request.tool_choice = Some(ToolChoice::Mode(allowed_tools.mode));
+        }
+        other => request.tool_choice = other,
+    }
+}
+
+/// Replaces a tool choice that does not force a call: `auto` is the default, and
+/// `none` is no tools.
+fn drop_tool_choice(request: &mut ChatRequest) {
+    match request.tool_choice.take() {
+        Some(ToolChoice::Mode(ToolChoiceMode::None)) => request.tools = None,
+        Some(ToolChoice::Mode(ToolChoiceMode::Auto)) | None => {}
+        forced => request.tool_choice = forced,
+    }
+}
+
+/// Turns the deprecated functions into tools: definitions, choice, calls and results.
+fn functions_to_tools(request: &mut ChatRequest) {
+    if let Some(functions) = request.functions.take() {
+        request
+            .tools
+            .get_or_insert_default()
+            .extend(functions.into_iter().map(Tool::function));
+    }
+    if let Some(choice) = request.function_call.take() {
+        request.tool_choice = Some(match choice {
+            FunctionCallChoice::Mode(mode) => ToolChoice::Mode(mode),
+            FunctionCallChoice::Named(function) => ToolChoice::Named(NamedToolChoice::Function {
+                function,
+                extra: Extra::new(),
+            }),
+        });
+    }
+    let mut last_call = None;
+    for (position, message) in request.messages.iter_mut().enumerate() {
+        if let Some(function) = message.function_call.take() {
+            let id = format!("call_function_{position}");
+            message.tool_calls = Some(vec![ToolCall::Function {
+                id: id.clone(),
+                function,
+                extra: Extra::new(),
+            }]);
+            last_call = Some(id);
+        }
+        if message.role == Role::Function {
+            message.role = Role::Tool;
+            message.tool_call_id = last_call.clone();
+        }
+    }
+}
+
+fn without_prompt_caching(request: &mut ChatRequest) {
+    request.prompt_cache_key = None;
+    request.prompt_cache_retention = None;
+    request.prompt_cache_options = None;
+    for message in &mut request.messages {
+        if let Some(Content::Parts(parts)) = &mut message.content {
+            for part in parts {
+                if let slopfarm_types::ContentPart::Text {
+                    prompt_cache_breakpoint,
+                    ..
+                }
+                | slopfarm_types::ContentPart::ImageUrl {
+                    prompt_cache_breakpoint,
+                    ..
+                }
+                | slopfarm_types::ContentPart::InputAudio {
+                    prompt_cache_breakpoint,
+                    ..
+                }
+                | slopfarm_types::ContentPart::File {
+                    prompt_cache_breakpoint,
+                    ..
+                } = part
+                {
+                    *prompt_cache_breakpoint = None;
+                }
+            }
+        }
+    }
+}
+
+impl Emulate for CompletionRequest {
+    fn choices(&self) -> u32 {
+        self.n.unwrap_or(1).max(1)
+    }
+
+    fn remote_images(&mut self) -> Vec<&mut String> {
+        Vec::new()
+    }
+
+    fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
+        use Feature::*;
+        let lacks = |feature| !capabilities.supports(feature);
+        if lacks(MultipleChoices) && self.n.is_some_and(|n| n > 1) {
+            plan.copies = self.n.take().unwrap_or(1);
+        }
+        if lacks(Stop) {
+            plan.stops = stop_list(self.stop.take());
+        }
+        if lacks(StreamUsage) && self.stream_options.take().and_then(|o| o.include_usage) == Some(true) {
+            plan.ignored.push(StreamUsage);
+        }
+        let (s, p) = (&mut *self, &mut *plan);
+        drop_hint(capabilities, p, Seed, s.seed.is_some(), || s.seed = None);
+        let penalties = s.frequency_penalty.is_some() || s.presence_penalty.is_some();
+        drop_hint(capabilities, p, Penalties, penalties, || {
+            (s.frequency_penalty, s.presence_penalty) = (None, None)
+        });
+        let sampling = s.temperature.is_some() || s.top_p.is_some();
+        drop_hint(capabilities, p, Sampling, sampling, || {
+            (s.temperature, s.top_p) = (None, None)
+        });
+        drop_hint(capabilities, p, EndUserIds, s.user.is_some(), || s.user = None);
+    }
+}
+
+/// An answer or chunk whose choices the gateway can change.
+pub(crate) trait Fix: Reported + Sized {
+    /// Visits each choice's text and finish reason.
+    fn texts(&mut self, visit: &mut dyn FnMut(u32, &mut String, &mut Option<FinishReason>));
+    /// Keeps only the first tool call of each choice.
+    fn first_tool_call_only(&mut self) {}
+    /// Turns tool calls into the deprecated `function_call`.
+    fn as_function_call(&mut self) {}
+    /// Gives all choices this index, for answers to one of several copies.
+    fn reindex(&mut self, index: u32);
+    fn set_id(&mut self, id: &str);
+    /// The same object without choices and usage.
+    fn empty_like(&self) -> Self;
+    /// Adds text to a choice.
+    fn push_text(&mut self, index: u32, text: String);
+    /// Moves the choices of another answer into this one.
+    fn absorb(&mut self, other: Self);
+}
+
+/// Applies the plan to a whole answer.
+pub(crate) fn fix_whole<T: Fix>(plan: &Plan, answer: &mut T) {
+    if !plan.stops.is_empty() {
+        answer.texts(&mut |_, text, finish| {
+            if let Some(at) = earliest(text, &plan.stops) {
+                text.truncate(at);
+                *finish = Some(FinishReason::Stop);
+            }
+        });
+    }
+    if plan.single_tool_call {
+        answer.first_tool_call_only();
+    }
+    if plan.functions {
+        answer.as_function_call();
+    }
+}
+
+/// Answers to several copies of a request as one answer with several choices.
+pub(crate) fn merge<T: Fix>(answers: Vec<T>) -> Option<T> {
+    let mut answers = answers.into_iter().zip(0..);
+    let (mut merged, _) = answers.next()?;
+    merged.reindex(0);
+    for (mut answer, index) in answers {
+        answer.reindex(index);
+        if let Some(usage) = answer.usage_mut().take() {
+            add_usage(merged.usage_mut().get_or_insert_default(), &usage);
+        }
+        merged.absorb(answer);
+    }
+    Some(merged)
+}
+
+pub(crate) fn add_usage(into: &mut Usage, more: &Usage) {
+    let add = |a: &mut Option<u64>, b: Option<u64>| {
+        if let Some(b) = b {
+            *a = Some(a.unwrap_or(0) + b);
+        }
+    };
+    into.prompt_tokens += more.prompt_tokens;
+    into.completion_tokens += more.completion_tokens;
+    into.total_tokens += more.total_tokens;
+    if let Some(details) = &more.prompt_tokens_details {
+        let into = into.prompt_tokens_details.get_or_insert_default();
+        add(&mut into.cached_tokens, details.cached_tokens);
+        add(&mut into.audio_tokens, details.audio_tokens);
+    }
+    if let Some(details) = &more.completion_tokens_details {
+        let into = into.completion_tokens_details.get_or_insert_default();
+        add(&mut into.reasoning_tokens, details.reasoning_tokens);
+        add(&mut into.audio_tokens, details.audio_tokens);
+    }
+}
+
+/// Where the first stop sequence in the text begins.
+fn earliest(text: &str, stops: &[String]) -> Option<usize> {
+    stops.iter().filter_map(|stop| text.find(stop.as_str())).min()
+}
+
+/// How much of the end of the text could be the start of a stop sequence.
+fn held_back(text: &str, stops: &[String]) -> usize {
+    stops
+        .iter()
+        .flat_map(|stop| {
+            (1..stop.len())
+                .rev()
+                .filter(move |&n| stop.is_char_boundary(n) && text.ends_with(&stop[..n]))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Stop sequences in a stream, which may span chunks.
+#[derive(Debug, Default)]
+struct Stops {
+    stops: Vec<String>,
+    /// By choice: the text held back, and whether the choice stopped.
+    choices: std::collections::HashMap<u32, (String, bool)>,
+}
+
+impl Stops {
+    /// Passes on the text of a piece up to a stop sequence, and holds back what could
+    /// be the start of one.
+    fn feed(&mut self, index: u32, text: &mut String, finish: &mut Option<FinishReason>) {
+        let (held, stopped) = self.choices.entry(index).or_default();
+        if *stopped {
+            text.clear();
+            *finish = None;
+            return;
+        }
+        let mut all = std::mem::take(held);
+        all.push_str(text);
+        if let Some(at) = earliest(&all, &self.stops) {
+            all.truncate(at);
+            *text = all;
+            *finish = Some(FinishReason::Stop);
+            *stopped = true;
+            return;
+        }
+        if finish.is_none() {
+            let keep = held_back(&all, &self.stops);
+            *held = all.split_off(all.len() - keep);
+        }
+        *text = all;
+    }
+
+    fn stopped(&self, choices: u32) -> bool {
+        (0..choices).all(|index| self.choices.get(&index).is_some_and(|(_, stopped)| *stopped))
+    }
+
+    /// The text still held back, by choice.
+    fn drain(&mut self) -> Vec<(u32, String)> {
+        let mut held: Vec<_> = self
+            .choices
+            .iter_mut()
+            .filter(|(_, (held, _))| !held.is_empty())
+            .map(|(i, (held, _))| (*i, std::mem::take(held)))
+            .collect();
+        held.sort();
+        held
+    }
+}
+
+/// Applies a plan to a stream of chunks.
+pub(crate) struct Fixed<T> {
+    chunks: Upstream<T>,
+    plan: Plan,
+    stops: Stops,
+    /// Choices the answer has.
+    choices: u32,
+    /// All choices stopped; read on only for the usage.
+    draining: bool,
+    /// The provider still sends usage, which the consumer or the journal wants.
+    wants_usage: bool,
+    template: Option<T>,
+    done: bool,
+}
+
+impl<T: Fix> Fixed<T> {
+    pub(crate) fn new(chunks: Upstream<T>, plan: Plan, choices: u32, wants_usage: bool) -> Self {
+        let stops = Stops {
+            stops: plan.stops.clone(),
+            ..Stops::default()
+        };
+        Self {
+            chunks,
+            plan,
+            stops,
+            choices,
+            draining: false,
+            wants_usage,
+            template: None,
+            done: false,
+        }
+    }
+}
+
+impl<T: Fix + Unpin> Stream for Fixed<T> {
+    type Item = Result<T, slopfarm_upstream::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        loop {
+            if this.done {
+                return Poll::Ready(None);
+            }
+            let mut chunk = match std::task::ready!(this.chunks.as_mut().poll_next(cx)) {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(error)) => {
+                    this.done = true;
+                    return Poll::Ready(Some(Err(error)));
+                }
+                None => {
+                    this.done = true;
+                    // A provider that ended without finishing a choice leaves held-back text.
+                    let held = this.stops.drain();
+                    return Poll::Ready(match (&this.template, held.is_empty()) {
+                        (Some(template), false) => {
+                            let mut rest = template.empty_like();
+                            for (index, text) in held {
+                                rest.push_text(index, text);
+                            }
+                            Some(Ok(rest))
+                        }
+                        _ => None,
+                    });
+                }
+            };
+            if this.template.is_none() {
+                this.template = Some(chunk.empty_like());
+            }
+            if this.draining {
+                if let Some(usage) = chunk.usage_mut().take() {
+                    let mut only = chunk.empty_like();
+                    *only.usage_mut() = Some(usage);
+                    return Poll::Ready(Some(Ok(only)));
+                }
+                continue;
+            }
+            fix_chunk(&this.plan, &mut this.stops, &mut chunk);
+            if !this.plan.stops.is_empty() && this.stops.stopped(this.choices) {
+                // Every choice stopped: end the stream, or read on for the usage.
+                if this.wants_usage {
+                    this.draining = true;
+                } else {
+                    this.done = true;
+                }
+            }
+            return Poll::Ready(Some(Ok(chunk)));
+        }
+    }
+}
+
+fn fix_chunk<T: Fix>(plan: &Plan, stops: &mut Stops, chunk: &mut T) {
+    if !plan.stops.is_empty() {
+        chunk.texts(&mut |index, text, finish| stops.feed(index, text, finish));
+    }
+    if plan.single_tool_call {
+        chunk.first_tool_call_only();
+    }
+    if plan.functions {
+        chunk.as_function_call();
+    }
+}
+
+/// Several streams as one, each stream's choices under its own index, with the usage
+/// of all streams added up in a final chunk.
+pub(crate) struct FanIn<T> {
+    streams: Vec<Option<Upstream<T>>>,
+    next: usize,
+    id: Option<String>,
+    usage: Option<Usage>,
+    template: Option<T>,
+}
+
+impl<T> FanIn<T> {
+    pub(crate) fn new(streams: Vec<Upstream<T>>) -> Self {
+        Self {
+            streams: streams.into_iter().map(Some).collect(),
+            next: 0,
+            id: None,
+            usage: None,
+            template: None,
+        }
+    }
+}
+
+impl<T: Fix + Unpin> Stream for FanIn<T> {
+    type Item = Result<T, slopfarm_upstream::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let count = this.streams.len();
+        let mut pending = false;
+        for step in 0..count {
+            let index = (this.next + step) % count;
+            let Some(stream) = &mut this.streams[index] else {
+                continue;
+            };
+            loop {
+                match stream.as_mut().poll_next(cx) {
+                    Poll::Ready(Some(Ok(mut chunk))) => {
+                        if this.template.is_none() {
+                            this.template = Some(chunk.empty_like());
+                        }
+                        if let Some(usage) = chunk.usage_mut().take() {
+                            add_usage(this.usage.get_or_insert_default(), &usage);
+                        }
+                        if !chunk.has_choices() {
+                            continue;
+                        }
+                        chunk.reindex(index as u32);
+                        match &this.id {
+                            Some(id) => chunk.set_id(id),
+                            None => this.id = Some(chunk.id().to_owned()),
+                        }
+                        // Take turns, so no copy starves the others.
+                        this.next = (index + 1) % count;
+                        return Poll::Ready(Some(Ok(chunk)));
+                    }
+                    Poll::Ready(Some(Err(error))) => {
+                        this.streams.clear();
+                        return Poll::Ready(Some(Err(error)));
+                    }
+                    Poll::Ready(None) => {
+                        this.streams[index] = None;
+                        break;
+                    }
+                    Poll::Pending => {
+                        pending = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if pending {
+            return Poll::Pending;
+        }
+        // Every copy ended.
+        Poll::Ready(match (this.usage.take(), &this.template) {
+            (Some(usage), Some(template)) => {
+                let mut total = template.empty_like();
+                *total.usage_mut() = Some(usage);
+                if let Some(id) = &this.id {
+                    total.set_id(id);
+                }
+                Some(Ok(total))
+            }
+            _ => None,
+        })
+    }
+}
+
+impl Fix for ChatCompletionChunk {
+    fn texts(&mut self, visit: &mut dyn FnMut(u32, &mut String, &mut Option<FinishReason>)) {
+        for choice in &mut self.choices {
+            let had = choice.delta.content.is_some();
+            let text = choice.delta.content.get_or_insert_default();
+            visit(choice.index, text, &mut choice.finish_reason);
+            if !had && text.is_empty() {
+                choice.delta.content = None;
+            }
+        }
+    }
+
+    fn first_tool_call_only(&mut self) {
+        for choice in &mut self.choices {
+            if let Some(calls) = &mut choice.delta.tool_calls {
+                calls.retain(|call| call.index.unwrap_or(0) == 0);
+                if calls.is_empty() {
+                    choice.delta.tool_calls = None;
+                }
+            }
+        }
+    }
+
+    fn as_function_call(&mut self) {
+        for choice in &mut self.choices {
+            if let Some(calls) = choice.delta.tool_calls.take() {
+                let first = calls.into_iter().find(|call| call.index.unwrap_or(0) == 0);
+                choice.delta.function_call = first.and_then(|call| call.function).map(|f| FunctionCallDelta {
+                    name: f.name,
+                    arguments: f.arguments,
+                    extra: f.extra,
+                });
+            }
+            if choice.finish_reason == Some(FinishReason::ToolCalls) {
+                choice.finish_reason = Some(FinishReason::FunctionCall);
+            }
+        }
+    }
+
+    fn reindex(&mut self, index: u32) {
+        self.choices.iter_mut().for_each(|choice| choice.index = index);
+    }
+
+    fn set_id(&mut self, id: &str) {
+        id.clone_into(&mut self.id);
+    }
+
+    fn empty_like(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            object: self.object.clone(),
+            created: self.created,
+            model: self.model.clone(),
+            choices: Vec::new(),
+            usage: None,
+            system_fingerprint: self.system_fingerprint.clone(),
+            service_tier: self.service_tier.clone(),
+            moderation: None,
+            obfuscation: None,
+            extra: Extra::new(),
+        }
+    }
+
+    fn push_text(&mut self, index: u32, text: String) {
+        self.choices.push(ChunkChoice {
+            index,
+            delta: Delta {
+                content: Some(text),
+                ..Delta::default()
+            },
+            finish_reason: None,
+            logprobs: None,
+            extra: Extra::new(),
+        });
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.choices.extend(other.choices);
+    }
+}
+
+impl Fix for ChatCompletion {
+    fn texts(&mut self, visit: &mut dyn FnMut(u32, &mut String, &mut Option<FinishReason>)) {
+        for choice in &mut self.choices {
+            if let Some(Content::Text(text)) = &mut choice.message.content {
+                visit(choice.index, text, &mut choice.finish_reason);
+            }
+        }
+    }
+
+    fn first_tool_call_only(&mut self) {
+        for choice in &mut self.choices {
+            if let Some(calls) = &mut choice.message.tool_calls {
+                calls.truncate(1);
+            }
+        }
+    }
+
+    fn as_function_call(&mut self) {
+        for choice in &mut self.choices {
+            let message = &mut choice.message;
+            if let Some(calls) = message.tool_calls.take() {
+                message.function_call = calls.into_iter().find_map(|call| match call {
+                    ToolCall::Function { function, .. } => Some(function),
+                    _ => None,
+                });
+            }
+            if choice.finish_reason == Some(FinishReason::ToolCalls) {
+                choice.finish_reason = Some(FinishReason::FunctionCall);
+            }
+        }
+    }
+
+    fn reindex(&mut self, index: u32) {
+        self.choices.iter_mut().for_each(|choice| choice.index = index);
+    }
+
+    fn set_id(&mut self, id: &str) {
+        id.clone_into(&mut self.id);
+    }
+
+    fn empty_like(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            object: self.object.clone(),
+            created: self.created,
+            model: self.model.clone(),
+            choices: Vec::new(),
+            usage: None,
+            system_fingerprint: self.system_fingerprint.clone(),
+            service_tier: self.service_tier.clone(),
+            metadata: None,
+            moderation: None,
+            extra: Extra::new(),
+        }
+    }
+
+    fn push_text(&mut self, index: u32, text: String) {
+        if let Some(choice) = self.choices.iter_mut().find(|c| c.index == index)
+            && let Some(Content::Text(content)) = &mut choice.message.content
+        {
+            content.push_str(&text);
+        }
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.choices.extend(other.choices);
+    }
+}
+
+impl Fix for Completion {
+    fn texts(&mut self, visit: &mut dyn FnMut(u32, &mut String, &mut Option<FinishReason>)) {
+        for choice in &mut self.choices {
+            visit(choice.index, &mut choice.text, &mut choice.finish_reason);
+        }
+    }
+
+    fn reindex(&mut self, index: u32) {
+        self.choices.iter_mut().for_each(|choice| choice.index = index);
+    }
+
+    fn set_id(&mut self, id: &str) {
+        id.clone_into(&mut self.id);
+    }
+
+    fn empty_like(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            object: self.object.clone(),
+            created: self.created,
+            model: self.model.clone(),
+            choices: Vec::new(),
+            usage: None,
+            system_fingerprint: self.system_fingerprint.clone(),
+            extra: Extra::new(),
+        }
+    }
+
+    fn push_text(&mut self, index: u32, text: String) {
+        self.choices.push(CompletionChoice {
+            index,
+            text,
+            finish_reason: None,
+            logprobs: None,
+            extra: Extra::new(),
+        });
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.choices.extend(other.choices);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stops(stops: &[&str]) -> Stops {
+        Stops {
+            stops: stops.iter().map(|s| s.to_string()).collect(),
+            ..Stops::default()
+        }
+    }
+
+    /// Feeds pieces of one choice; returns what passes and whether it stopped.
+    fn run(stops: &mut Stops, pieces: &[&str]) -> (String, bool) {
+        let mut out = String::new();
+        let mut stopped = false;
+        for piece in pieces {
+            let mut text = piece.to_string();
+            let mut finish = None;
+            stops.feed(0, &mut text, &mut finish);
+            out.push_str(&text);
+            stopped |= finish == Some(FinishReason::Stop);
+        }
+        (out, stopped)
+    }
+
+    #[test]
+    fn stop_sequences_across_pieces() {
+        assert_eq!(
+            run(&mut stops(&["END"]), &["one two E", "N", "D three"]),
+            ("one two ".into(), true)
+        );
+        assert_eq!(
+            run(&mut stops(&["END"]), &["one E", "Nd"]),
+            ("one ENd".into(), false),
+            "a near miss passes"
+        );
+        assert_eq!(
+            run(&mut stops(&["\n\n", "STOP"]), &["a\n", "b\n", "\nc"]),
+            ("a\nb".into(), true)
+        );
+        assert_eq!(run(&mut stops(&["ü"]), &["grüße"]), ("gr".into(), true));
+        let mut s = stops(&["END"]);
+        assert_eq!(run(&mut s, &["xE"]), ("x".into(), false));
+        assert_eq!(s.drain(), [(0, "E".to_string())], "held back until the stream ends");
+    }
+
+    #[test]
+    fn whole_answers_are_cut_at_stop_sequences() {
+        let mut answer: ChatCompletion = serde_json::from_value(json!({
+            "id": "a", "choices": [{"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": "one\n\ntwo"}}]
+        }))
+        .unwrap();
+        let plan = Plan {
+            stops: vec!["\n\n".into()],
+            ..Plan::default()
+        };
+        fix_whole(&plan, &mut answer);
+        assert_eq!(answer.choices[0].message.content, Some(Content::Text("one".into())));
+        assert_eq!(answer.choices[0].finish_reason, Some(FinishReason::Stop));
+    }
+
+    #[test]
+    fn plans_rewrite_drop_and_refuse() {
+        let request: ChatRequest = serde_json::from_value(json!({
+            "model": "m", "n": 3, "stop": "END", "seed": 1, "temperature": 0.2, "max_completion_tokens": 50,
+            "parallel_tool_calls": false, "response_format": {"type": "json_object"},
+            "functions": [{"name": "f", "parameters": {"type": "object"}}], "function_call": {"name": "f"},
+            "messages": [
+                {"role": "developer", "content": [{"type": "text", "text": "be "}, {"type": "text", "text": "brief"}], "name": "boss"},
+                {"role": "assistant", "content": null, "function_call": {"name": "f", "arguments": "{}"}},
+                {"role": "function", "name": "f", "content": "42"}
+            ]
+        }))
+        .unwrap();
+        use Feature::*;
+        let capabilities = Capabilities::without([
+            MultipleChoices,
+            Stop,
+            Seed,
+            MaxCompletionTokens,
+            ParallelToolCalls,
+            JsonObject,
+            Functions,
+            DeveloperRole,
+            ContentParts,
+            MessageNames,
+        ]);
+        let (adapted, plan) = super::plan(&request, &capabilities, false).unwrap();
+        let adapted = serde_json::to_value(adapted.unwrap()).unwrap();
+        assert_eq!(
+            (
+                plan.copies,
+                plan.stops.as_slice(),
+                plan.single_tool_call,
+                plan.functions
+            ),
+            (3, &["END".to_string()][..], true, true)
+        );
+        assert_eq!(plan.ignored, [Seed, MessageNames]);
+        assert!(adapted.get("n").is_none() && adapted.get("stop").is_none() && adapted.get("seed").is_none());
+        assert_eq!(adapted["temperature"], 0.2, "supported hints stay");
+        assert_eq!(adapted["max_tokens"], 50);
+        assert_eq!(adapted["response_format"]["type"], "json_schema");
+        assert_eq!(adapted["tools"][0]["function"]["name"], "f");
+        assert_eq!(adapted["tool_choice"]["function"]["name"], "f");
+        assert_eq!(adapted["messages"][0], json!({"role": "system", "content": "be brief"}));
+        assert_eq!(adapted["messages"][1]["tool_calls"][0]["id"], "call_function_1");
+        assert_eq!(adapted["messages"][2]["role"], "tool");
+        assert_eq!(adapted["messages"][2]["tool_call_id"], "call_function_1");
+
+        let mut logprobs = request.clone();
+        logprobs.logprobs = Some(true);
+        assert_eq!(
+            super::plan(&logprobs, &Capabilities::without([Logprobs]), false).unwrap_err(),
+            Logprobs
+        );
+        let plain = ChatRequest::new("m", vec![slopfarm_types::Message::user("hi")]);
+        assert!(
+            super::plan(&plain, &capabilities, true).unwrap().0.is_none(),
+            "nothing to adapt, nothing copied"
+        );
+        let (_, plan) = super::plan(&plain, &Capabilities::without([Streaming]), true).unwrap();
+        assert_eq!(plan.mode, Mode::Chunked);
+        let (_, plan) = super::plan(&plain, &Capabilities::without([WholeAnswers]), false).unwrap();
+        assert_eq!(plan.mode, Mode::Assembled);
+        assert_eq!(
+            super::plan(&plain, &Capabilities::without([WholeAnswers, Streaming]), false).unwrap_err(),
+            WholeAnswers
+        );
+    }
+
+    #[test]
+    fn answers_to_copies_merge() {
+        let answer = |content: &str| -> ChatCompletion {
+            serde_json::from_value(
+                json!({"id": content, "choices": [{"index": 0, "message": {"role": "assistant", "content": content}}],
+                                         "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}),
+            )
+            .unwrap()
+        };
+        let merged = merge(vec![answer("a"), answer("b"), answer("c")]).unwrap();
+        let indices: Vec<_> = merged.choices.iter().map(|c| c.index).collect();
+        assert_eq!(indices, [0, 1, 2]);
+        assert_eq!(merged.id, "a");
+        assert_eq!(merged.usage.unwrap().total_tokens, 15);
+    }
+}

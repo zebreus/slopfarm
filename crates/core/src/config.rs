@@ -1,0 +1,331 @@
+//! The configuration file.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, fs, io};
+
+use serde::Deserialize;
+
+/// The configuration that applies when there is no configuration file.
+pub const BUILTIN: &str = include_str!("builtin.toml");
+
+/// The configuration of slopfarm. See [`BUILTIN`] for a commented example.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Where the API and the dashboard listen.
+    #[serde(default = "localhost")]
+    pub listen: SocketAddr,
+    /// The log filter, such as `info` or `info,slopfarm_core=debug`.
+    #[serde(default = "info")]
+    pub log: String,
+    #[serde(default)]
+    pub database: Database,
+    #[serde(default)]
+    pub providers: BTreeMap<String, Provider>,
+    /// Alternative model names, each naming a `<provider>/<model>`, or a list of them
+    /// to try in order.
+    #[serde(default)]
+    pub aliases: BTreeMap<String, Targets>,
+    /// The consumers allowed to use the API. Without clients, the API is open.
+    #[serde(default)]
+    pub clients: BTreeMap<String, Client>,
+}
+
+/// The request journal.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Database {
+    /// The database file; defaults to `slopfarm.db` in the state directory.
+    pub path: Option<PathBuf>,
+    /// How many days records are kept. Without it, records are kept forever.
+    pub keep_days: Option<u32>,
+}
+
+/// An OpenAI-compatible API.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provider {
+    /// The URL below which `/chat/completions` is, such as `https://api.openai.com/v1`.
+    pub base_url: String,
+    /// The file that holds the API key. slopfarm reads it again when it changes.
+    pub api_key_file: Option<PathBuf>,
+    /// Headers to send with each request.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Headers whose values are secrets, by the files that hold them, such as
+    /// `cf-aig-authorization` for Cloudflare or `x-portkey-api-key` for Portkey.
+    #[serde(default)]
+    pub secret_headers: BTreeMap<String, PathBuf>,
+    /// Seconds that a whole answer, or the start of a stream, may take.
+    #[serde(default = "ten_minutes")]
+    pub timeout: u64,
+    /// Seconds that a stream may be silent before it counts as stalled.
+    #[serde(default = "five_minutes")]
+    pub idle_timeout: u64,
+    /// How the provider speaks the API; detected from the base URL if not set.
+    pub dialect: Option<slopfarm_upstream::Dialect>,
+    /// Features the provider lacks, beyond what its dialect says.
+    #[serde(default)]
+    pub lacks: Vec<slopfarm_upstream::Feature>,
+    /// Features the provider has, although its dialect says otherwise.
+    #[serde(default)]
+    pub supports: Vec<slopfarm_upstream::Feature>,
+}
+
+impl Provider {
+    /// The dialect: as configured, else as the base URL tells.
+    pub fn dialect(&self) -> slopfarm_upstream::Dialect {
+        self.dialect
+            .unwrap_or_else(|| slopfarm_upstream::Dialect::detect(&self.base_url))
+    }
+
+    /// What the provider supports: what its dialect supports, adjusted by `lacks` and
+    /// `supports`.
+    pub fn capabilities(&self) -> slopfarm_upstream::Capabilities {
+        let mut capabilities = self.dialect().capabilities();
+        capabilities.remove(self.lacks.iter().copied());
+        capabilities.add(self.supports.iter().copied());
+        capabilities
+    }
+}
+
+/// One target or several to try in order.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Targets {
+    One(String),
+    Fallbacks(Vec<String>),
+}
+
+impl Targets {
+    pub fn list(&self) -> &[String] {
+        match self {
+            Self::One(target) => std::slice::from_ref(target),
+            Self::Fallbacks(targets) => targets,
+        }
+    }
+}
+
+/// A consumer of the API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    /// The file that holds the client's key. If it does not exist, slopfarm creates it
+    /// with a new random key. Defaults to `keys/<name>` in the state directory.
+    pub key_file: Option<PathBuf>,
+    /// The models that the client may use: names, or prefixes ending in `*`.
+    /// Without it, the client may use all models.
+    pub models: Option<Vec<String>>,
+    /// When the key stops working, as a TOML date or date-time; dates are UTC.
+    pub expires: Option<toml::value::Datetime>,
+}
+
+/// Where the configuration came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    File(PathBuf),
+    Builtin,
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File(path) => path.display().fmt(f),
+            Self::Builtin => f.write_str("the builtin default configuration"),
+        }
+    }
+}
+
+/// Why the configuration is unusable.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("invalid configuration in {source_name}: {error}")]
+    Parse {
+        source_name: Source,
+        error: toml::de::Error,
+    },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl Config {
+    /// Loads the configuration from `path`, else from the first file in the standard
+    /// locations, else the builtin one.
+    pub fn load(path: Option<&Path>) -> Result<(Self, Source), ConfigError> {
+        let Some(path) = path
+            .map(Path::to_path_buf)
+            .or_else(|| standard_paths().find(|p| p.is_file()))
+        else {
+            return Ok((Self::parse(BUILTIN, Source::Builtin)?, Source::Builtin));
+        };
+        let text = fs::read_to_string(&path).map_err(|source| ConfigError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let source = Source::File(path);
+        Ok((Self::parse(&text, source.clone())?, source))
+    }
+
+    pub fn parse(text: &str, source: Source) -> Result<Self, ConfigError> {
+        toml::from_str(text).map_err(|error| ConfigError::Parse {
+            source_name: source,
+            error,
+        })
+    }
+
+    /// The database file.
+    pub fn database_path(&self) -> PathBuf {
+        self.database
+            .path
+            .clone()
+            .unwrap_or_else(|| state_dir().join("slopfarm.db"))
+    }
+
+    /// How long records are kept.
+    pub fn keep(&self) -> Option<Duration> {
+        self.database
+            .keep_days
+            .map(|days| Duration::from_secs(u64::from(days) * 24 * 60 * 60))
+    }
+
+    /// The file with the key of the named client.
+    pub fn key_file(&self, client: &str) -> PathBuf {
+        let configured = self.clients.get(client).and_then(|c| c.key_file.clone());
+        configured.unwrap_or_else(|| state_dir().join("keys").join(client))
+    }
+}
+
+/// `$XDG_CONFIG_HOME/slopfarm/config.toml`, then `/etc/slopfarm/config.toml`.
+pub fn standard_paths() -> impl Iterator<Item = PathBuf> {
+    [
+        xdg_dir("XDG_CONFIG_HOME", ".config").join("slopfarm/config.toml"),
+        PathBuf::from("/etc/slopfarm/config.toml"),
+    ]
+    .into_iter()
+}
+
+/// `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`.
+fn state_dir() -> PathBuf {
+    // systemd sets STATE_DIRECTORY for services with `StateDirectory=`.
+    if let Some(dirs) = env::var_os("STATE_DIRECTORY")
+        && let Some(dir) = env::split_paths(&dirs).next()
+    {
+        return dir;
+    }
+    xdg_dir("XDG_STATE_HOME", ".local/state").join("slopfarm")
+}
+
+fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    env::var_os(var)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback))
+}
+
+/// The moment a TOML date or date-time names; dates and local times count as UTC.
+pub(crate) fn instant(datetime: &toml::value::Datetime) -> Option<SystemTime> {
+    let date = datetime.date?;
+    // Days since 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's algorithm).
+    let (y, m, d) = (
+        i64::from(date.year) - i64::from(date.month <= 2),
+        i64::from(date.month),
+        i64::from(date.day),
+    );
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let mut seconds = (era * 146_097 + day_of_era - 719_468) * 86_400;
+    if let Some(time) = datetime.time {
+        seconds += i64::from(time.hour) * 3600 + i64::from(time.minute) * 60 + i64::from(time.second.unwrap_or(0));
+    }
+    if let Some(toml::value::Offset::Custom { minutes }) = datetime.offset {
+        seconds -= i64::from(minutes) * 60;
+    }
+    Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).ok()?))
+}
+
+fn localhost() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8484))
+}
+
+fn info() -> String {
+    "info".into()
+}
+
+fn ten_minutes() -> u64 {
+    600
+}
+
+fn five_minutes() -> u64 {
+    300
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_configuration_is_valid() {
+        let config = Config::parse(BUILTIN, Source::Builtin).unwrap();
+        assert_eq!(config.listen, "127.0.0.1:8484".parse().unwrap());
+        assert_eq!(config.providers["ollama"].base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(config.providers["ollama"].timeout, 600);
+        assert!(config.clients.is_empty());
+        assert_eq!(config.keep(), None);
+    }
+
+    #[test]
+    fn typos_are_errors() {
+        let error = Config::parse("listen = \"127.0.0.1:1\"\nlistn = 1", Source::Builtin).unwrap_err();
+        assert!(error.to_string().contains("listn"), "{error}");
+        let error = Config::parse(
+            "[providers.x]\nbase_url = \"http://x\"\napi_key = \"sk\"",
+            Source::Builtin,
+        );
+        assert!(error.is_err());
+        let error = Config::parse("[clients.x]\nkey = \"sk\"", Source::Builtin);
+        assert!(error.is_err());
+    }
+
+    #[test]
+    fn paths_default_to_the_state_directory() {
+        let config = Config::parse("[clients.alice]", Source::Builtin).unwrap();
+        assert!(config.database_path().ends_with("slopfarm/slopfarm.db"));
+        assert!(config.key_file("alice").ends_with("slopfarm/keys/alice"));
+        let config = Config::parse(
+            "[database]\npath = \"/x.db\"\nkeep_days = 2\n[clients.a]\nkey_file = \"/k\"",
+            Source::Builtin,
+        )
+        .unwrap();
+        assert_eq!(config.database_path(), Path::new("/x.db"));
+        assert_eq!(config.keep(), Some(Duration::from_secs(2 * 86_400)));
+        assert_eq!(config.key_file("a"), Path::new("/k"));
+    }
+
+    #[test]
+    fn aliases_take_one_target_or_several() {
+        let config = Config::parse("[aliases]\na = \"p/x\"\nb = [\"p/y\", \"q/z\"]", Source::Builtin).unwrap();
+        assert_eq!(config.aliases["a"].list(), ["p/x"]);
+        assert_eq!(config.aliases["b"].list(), ["p/y", "q/z"]);
+    }
+
+    #[test]
+    fn dates_are_instants() {
+        let parse = |text: &str| {
+            let config = Config::parse(&format!("[clients.a]\nexpires = {text}"), Source::Builtin).unwrap();
+            instant(config.clients["a"].expires.as_ref().unwrap()).unwrap()
+        };
+        let seconds = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(seconds(parse("1970-01-02")), 86_400);
+        assert_eq!(seconds(parse("2000-03-01")), 951_868_800);
+        assert_eq!(seconds(parse("2027-01-01T12:30:00Z")), 1_798_806_600);
+        assert_eq!(seconds(parse("2027-01-01T12:30:00+02:00")), 1_798_806_600 - 7200);
+        assert_eq!(seconds(parse("2027-01-01T12:30:00")), 1_798_806_600);
+    }
+}

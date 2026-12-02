@@ -1,0 +1,166 @@
+//! Wire types of the OpenAI-compatible HTTP API.
+//!
+//! The types follow the OpenAI API reference and are lossless: each object keeps the
+//! fields it does not know in `extra`, and each enumeration keeps the values it does
+//! not know in an `Other` variant. JSON that goes through these types serializes back
+//! to the same value, so provider extensions pass through a gateway unchanged.
+
+/// A string enumeration that accepts values it does not know as `Other`.
+macro_rules! open_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $value:literal,)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($(#[$vmeta])* $variant,)*
+            /// A value this crate does not know.
+            Other(String),
+        }
+
+        impl $name {
+            /// The wire value.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$variant => $value,)*
+                    Self::Other(value) => value,
+                }
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                match value {
+                    $($value => Self::$variant,)*
+                    other => Self::Other(other.to_owned()),
+                }
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Visitor;
+                impl serde::de::Visitor<'_> for Visitor {
+                    type Value = $name;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a string")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<$name, E> {
+                        Ok(value.into())
+                    }
+                }
+                deserializer.deserialize_str(Visitor)
+            }
+        }
+    };
+}
+
+mod chat;
+mod completion;
+mod error;
+mod model;
+mod usage;
+
+pub use chat::*;
+pub use completion::*;
+pub use error::*;
+pub use model::*;
+pub use serde_json::{Map, Number, Value};
+pub use usage::*;
+
+/// Fields of an object that this crate does not model.
+pub type Extra = Map<String, Value>;
+
+/// Merges fields that this crate does not model from a later chunk: later values
+/// replace earlier ones, as for fields that providers repeat in every chunk.
+pub(crate) fn merge_extra(into: &mut Extra, from: Extra) {
+    into.extend(from.into_iter().filter(|(_, value)| !value.is_null()));
+}
+
+/// Merges increments of a message that this crate does not model, such as streamed
+/// reasoning: text is appended, lists are extended, and anything else replaces the
+/// earlier value.
+pub(crate) fn append_extra(into: &mut Extra, from: Extra) {
+    for (key, value) in from {
+        match (into.get_mut(&key), value) {
+            (Some(Value::String(text)), Value::String(more)) => text.push_str(&more),
+            (Some(Value::Array(items)), Value::Array(more)) => items.extend(more),
+            (_, Value::Null) => {}
+            (_, value) => {
+                into.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Appends a streamed piece to an optional string.
+pub(crate) fn append(text: &mut Option<String>, piece: Option<String>) {
+    if let Some(piece) = piece {
+        text.get_or_insert_default().push_str(&piece);
+    }
+}
+
+/// An endpoint that generates text, identified by its request body.
+///
+/// The response and stream chunk types follow from the request type, so one generic
+/// client and one generic server cover every such endpoint.
+pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Send + 'static {
+    /// The path below the API base URL, such as `/chat/completions`.
+    const PATH: &'static str;
+    /// The body of a response without streaming.
+    type Response: Reported;
+    /// One server-sent event of a streamed response.
+    type Chunk: Reported;
+
+    /// The requested model.
+    fn model_mut(&mut self) -> &mut String;
+    /// Whether the response is streamed.
+    fn stream_mut(&mut self) -> &mut Option<bool>;
+    /// Options for a streamed response.
+    fn stream_options_mut(&mut self) -> &mut Option<StreamOptions>;
+    /// A whole response as one chunk, for providers that ignore the stream flag.
+    fn into_chunk(response: Self::Response) -> Self::Chunk;
+    /// Adds a chunk to the response that the chunks before it make up, so a stream
+    /// can be assembled into a whole response.
+    fn accumulate(response: &mut Option<Self::Response>, chunk: Self::Chunk);
+}
+
+/// A response or chunk that can report token usage.
+pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpin + 'static {
+    /// The ID that the provider gave the completion.
+    fn id(&self) -> &str;
+    /// The token usage, if the object reports it.
+    fn usage_mut(&mut self) -> &mut Option<Usage>;
+    /// Whether the object has no choices, as the final usage chunk of a stream.
+    fn has_choices(&self) -> bool;
+}
+
+/// Options for a streamed response.
+#[serde_with::skip_serializing_none]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StreamOptions {
+    /// Send a final chunk with the token usage of the whole request.
+    pub include_usage: Option<bool>,
+    /// Pad chunks with random characters against side-channel attacks.
+    pub include_obfuscation: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Up to four sequences where the model stops generating.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum Stop {
+    One(String),
+    Many(Vec<String>),
+}

@@ -1,0 +1,231 @@
+//! The server: command line, logging, and serving the API next to the dashboard.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use axum::Extension;
+use axum::http::HeaderMap;
+use dioxus::cli_config;
+use slopfarm_core::{BUILTIN, Config, DatabaseError, Gateway, Source, Store};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+
+use crate::api::{ClientRow, Dashboard, ModelRow, ProviderRow, RequestRow, Setup, Totals};
+
+const USAGE: &str = "usage: slopfarm [CONFIG]\n";
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+pub fn launch() {
+    let path = arguments().unwrap_or_else(|code| std::process::exit(code));
+    let (config, source) = Config::load(path.as_deref()).unwrap_or_else(|error| fail(error));
+    init_logging(&config.log).unwrap_or_else(|error| fail(format!("invalid log filter {:?}: {error}", config.log)));
+    let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|error| fail(error));
+    if let Err(error) = runtime.block_on(serve(config, source)) {
+        tracing::error!(%error, "slopfarm stopped");
+        std::process::exit(1);
+    }
+}
+
+/// The configuration file from the command line, or the exit code.
+fn arguments() -> Result<Option<PathBuf>, i32> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (None, _) => Ok(None),
+        (Some(arg), None) if arg == "-h" || arg == "--help" => {
+            print!("{}", help());
+            Err(0)
+        }
+        (Some(arg), None) if !arg.to_string_lossy().starts_with('-') => Ok(Some(arg.into())),
+        _ => {
+            eprint!("{USAGE}");
+            Err(2)
+        }
+    }
+}
+
+fn help() -> String {
+    let paths: Vec<_> = slopfarm_core::standard_paths()
+        .map(|p| format!("  {}", p.display()))
+        .collect();
+    format!(
+        "slopfarm, an OpenAI-compatible LLM gateway\n\n{USAGE}\n\
+         CONFIG is a TOML file. Without it, slopfarm reads the first of\n{}\n\
+         and else uses the builtin configuration, which follows.\n\n{BUILTIN}",
+        paths.join("\n"),
+    )
+}
+
+fn fail(error: impl std::fmt::Display) -> ! {
+    eprintln!("slopfarm: {error}");
+    std::process::exit(1)
+}
+
+/// Logs to the systemd journal when the service runs under systemd, else to stdout.
+fn init_logging(filter: &str) -> Result<(), BoxError> {
+    let registry = tracing_subscriber::registry().with(tracing_subscriber::EnvFilter::try_new(filter)?);
+    // systemd sets JOURNAL_STREAM when it connects stderr to the journal.
+    if std::env::var_os("JOURNAL_STREAM").is_some()
+        && let Ok(journald) = tracing_journald::layer()
+    {
+        registry
+            .with(journald.with_syslog_identifier("slopfarm".into()))
+            .try_init()?;
+    } else {
+        registry.with(tracing_subscriber::fmt::layer()).try_init()?;
+    }
+    Ok(())
+}
+
+async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
+    let store = Store::open(&config.database_path()).await?;
+    let (journal, writer) = store.journal(config.keep())?;
+    let writer = tokio::spawn(writer);
+    let state = Arc::new(State::new(&config, &source, store.clone()));
+    let gateway = Gateway::new(&config, journal, store)?;
+    let app = dioxus::server::router(crate::ui::App)
+        .layer(Extension(state))
+        .merge(slopfarm_downstream::router(gateway));
+
+    // Under `dx serve`, dx decides the address and proxies to it.
+    let addr = if cli_config::is_cli_enabled() {
+        cli_config::fullstack_address_or_localhost()
+    } else {
+        config.listen
+    };
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|error| format!("cannot listen on {addr}: {error}"))?;
+    tracing::info!(config = %source, database = %config.database_path().display(), "listening on http://{addr}");
+    slopfarm_downstream::serve(listener, app, shutdown()).await?;
+
+    // The server dropped the gateway, so the writer stores what is left and stops.
+    writer.await?;
+    tracing::info!("stopped");
+    Ok(())
+}
+
+/// Resolves on SIGINT or SIGTERM.
+async fn shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).expect("signal handlers can be installed");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+    }
+    tracing::info!("shutting down; waiting for open requests");
+}
+
+/// What the dashboard needs on the server.
+pub struct State {
+    store: Store,
+    source: String,
+    clients: Vec<ClientRow>,
+    providers: Vec<ProviderRow>,
+    aliases: Vec<(String, Vec<String>)>,
+    keep_days: Option<u32>,
+}
+
+impl State {
+    fn new(config: &Config, source: &Source, store: Store) -> Self {
+        Self {
+            store,
+            source: source.to_string(),
+            clients: config
+                .clients
+                .iter()
+                .map(|(name, client)| ClientRow {
+                    name: name.clone(),
+                    key_file: config.key_file(name).display().to_string(),
+                    models: client.models.clone(),
+                    expires: client.expires.map(|date| date.to_string()),
+                })
+                .collect(),
+            providers: config
+                .providers
+                .iter()
+                .map(|(name, p)| ProviderRow {
+                    name: name.clone(),
+                    base_url: p.base_url.clone(),
+                    has_key: p.api_key_file.is_some(),
+                    dialect: p.dialect().to_string(),
+                    lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
+                })
+                .collect(),
+            aliases: config
+                .aliases
+                .iter()
+                .map(|(alias, targets)| (alias.clone(), targets.list().to_vec()))
+                .collect(),
+            keep_days: config.database.keep_days,
+        }
+    }
+
+    pub async fn dashboard(&self, headers: &HeaderMap) -> Result<Dashboard, DatabaseError> {
+        let now = SystemTime::now();
+        let day = now - Duration::from_secs(24 * 60 * 60);
+        let ms = |d: Duration| d.as_millis() as u64;
+        let totals = self.store.totals(day).await?;
+        Ok(Dashboard {
+            setup: Setup {
+                source: self.source.clone(),
+                base_url: base_url(headers),
+                clients: self.clients.clone(),
+                providers: self.providers.clone(),
+                aliases: self.aliases.clone(),
+                keep_days: self.keep_days,
+            },
+            day: Totals {
+                requests: totals.requests,
+                errors: totals.errors,
+                prompt_tokens: totals.prompt_tokens,
+                completion_tokens: totals.completion_tokens,
+                mean_ttft_ms: totals.mean_ttft.map(ms),
+                mean_duration_ms: totals.mean_duration.map(ms),
+            },
+            models: self
+                .store
+                .models(day)
+                .await?
+                .into_iter()
+                .map(|m| ModelRow {
+                    model: m.model,
+                    requests: m.requests,
+                    prompt_tokens: m.prompt_tokens,
+                    completion_tokens: m.completion_tokens,
+                })
+                .collect(),
+            recent: self
+                .store
+                .recent(50)
+                .await?
+                .into_iter()
+                .map(|r| RequestRow {
+                    age_secs: now.duration_since(r.at).unwrap_or_default().as_secs(),
+                    client: r.client.map(|c| c.to_string()),
+                    endpoint: r.endpoint.into_owned(),
+                    model: r.model,
+                    provider: r.provider.to_string(),
+                    upstream_model: r.upstream_model,
+                    stream: r.stream,
+                    status: r.status,
+                    error: r.error,
+                    prompt_tokens: r.prompt_tokens,
+                    completion_tokens: r.completion_tokens,
+                    ttft_ms: r.ttft.map(ms),
+                    duration_ms: ms(r.duration),
+                    attempts: r.attempts,
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The API's base URL as the browser reached the dashboard, also behind a proxy.
+fn base_url(headers: &HeaderMap) -> String {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let host = header("x-forwarded-host").or(header("host")).unwrap_or("localhost");
+    let scheme = header("x-forwarded-proto").unwrap_or("http");
+    format!("{scheme}://{host}/v1")
+}

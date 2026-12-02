@@ -1,0 +1,31 @@
+//! Client for OpenAI-compatible endpoints.
+//!
+//! ```no_run
+//! # async fn run() -> Result<(), slopfarm_upstream::Error> {
+//! use futures_util::StreamExt;
+//! use slopfarm_types::{ChatRequest, Message};
+//!
+//! let client = slopfarm_upstream::Client::new("https://openrouter.ai/api/v1")?.api_key("sk-...")?;
+//! let mut request = ChatRequest::new("openai/gpt-5-mini", vec![Message::user("Hi!")]);
+//! let mut chunks = client.stream(&mut request).await?;
+//! while let Some(chunk) = chunks.next().await {
+//!     print!("{:?}", chunk?.choices[0].delta.content);
+//! }
+//! # Ok(()) }
+//! ```
+
+mod client;
+mod dialect;
+mod error;
+mod features;
+mod normalize;
+pub mod sse;
+mod stream;
+
+pub use client::Client;
+pub use dialect::{Dialect, flatten_text};
+pub use error::Error;
+pub use features::{Capabilities, Feature, Wire};
+pub use http::Method;
+pub use normalize::{Choices, Normalize};
+pub use stream::EventStream;

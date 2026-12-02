@@ -1,0 +1,47 @@
+# Boots the NixOS module and probes the service.
+self:
+{ pkgs, ... }:
+{
+  name = "slopfarm";
+  nodes.machine = {
+    imports = [ self.nixosModules.default ];
+    services.slopfarm = {
+      enable = true;
+      credentials.alice = "${pkgs.writeText "alice-key" "alice-secret"}";
+      settings = {
+        database.keep_days = 7;
+        providers.nowhere.base_url = "http://127.0.0.1:9/v1";
+        providers.elsewhere.base_url = "http://127.0.0.1:10/v1";
+        aliases.fast = [
+          "nowhere/small"
+          "elsewhere/small"
+        ];
+        clients.alice.key_file = "/run/credentials/slopfarm.service/alice";
+        # No key file: slopfarm creates one in its state directory.
+        clients.bob.models = [ "fast" ];
+      };
+    };
+  };
+
+  testScript = ''
+    machine.wait_for_unit("slopfarm.service")
+    machine.wait_for_open_port(8484)
+
+    bob = machine.succeed("cat /var/lib/slopfarm/keys/bob").strip()
+    assert bob.startswith("sf-"), bob
+    assert machine.succeed("stat -c %a /var/lib/slopfarm/keys/bob").strip() == "600"
+
+    request = "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8484/v1/chat/completions -d '{\"model\": \"fast\", \"messages\": []}'"
+    assert machine.succeed(request) == "401"
+    # Both providers of the alias are down.
+    assert machine.succeed(request + " -H 'Authorization: Bearer alice-secret'") == "502"
+    assert machine.succeed(request.replace("fast", "nowhere/x") + f" -H 'Authorization: Bearer {bob}'") == "403"
+    assert "fast" in machine.succeed("curl -sf http://127.0.0.1:8484/v1/models -H 'Authorization: Bearer alice-secret'")
+    assert "slopfarm" in machine.succeed("curl -sf http://127.0.0.1:8484/")
+
+    machine.wait_until_succeeds("journalctl -u slopfarm.service -o cat | grep -q 'chat/completions 502'")
+    machine.succeed("test -s /var/lib/slopfarm/slopfarm.db")
+    machine.succeed("systemctl stop slopfarm.service")
+    machine.succeed("journalctl -u slopfarm.service -o cat | grep -q stopped")
+  '';
+}
