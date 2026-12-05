@@ -1,5 +1,6 @@
 # Builds slopfarm with `dx bundle`: the native server binary plus the `public/`
-# directory holding the WASM dashboard. Returns { package; clippy; tests; devShell; }.
+# directory holding the WASM dashboard. Returns { package; clippy; tests; fmt;
+# dependencies; devShell; }.
 {
   pkgs,
   fenix,
@@ -25,6 +26,7 @@ let
       fileset = lib.fileset.unions [
         (src + "/Cargo.toml")
         (src + "/Cargo.lock")
+        (src + "/rustfmt.toml")
         (src + "/crates")
       ];
     };
@@ -86,15 +88,30 @@ let
       cargoTestExtraArgs = "--workspace --features slopfarm/server";
     }
   );
+
+  fmt = craneLib.cargoFmt commonArgs;
+
+  # Dependencies that no code uses. cargo-machete reads the sources and needs no build.
+  dependencies = pkgs.runCommand "slopfarm-dependencies" { } ''
+    ${lib.getExe pkgs.cargo-machete} ${commonArgs.src}
+    touch $out
+  '';
 in
 {
-  inherit package clippy tests;
+  inherit
+    package
+    clippy
+    tests
+    fmt
+    dependencies
+    ;
 
   devShell = pkgs.mkShell {
     packages = [
       toolchain
       pkgs.dioxus-cli
       pkgs.binaryen
+      pkgs.cargo-machete
     ];
   };
 }

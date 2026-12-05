@@ -31,10 +31,12 @@ and how it spells requests), [`normalize.rs`](../crates/upstream/src/normalize.r
      `metadata`, message names, `stream_options.include_usage`. The response header
      `slopfarm-ignored` names them.
    - **Refused**: everything else, such as `logprobs`, `logit_bias`, tools, images or a
-     forced tool choice where the provider has no `tool_choice`: a 400 error with `code: "unsupported_feature"` and the
-     feature in `param`. An alias with several targets tries the next provider instead.
+     forced tool choice where the provider has no `tool_choice`: a 400 error with
+     `code: "unsupported_feature"` and the feature in `param`. An alias with several
+     targets tries the next provider instead.
 3. The client spells the request the provider's way and brings the answer into the
-   OpenAI shape (see [answers](#answers)).
+   OpenAI shape (see [answers](#answers)). Requests carry `User-Agent: slopfarm/<version>`
+   unless `headers` sets another.
 
 Override the dialect with `dialect`, correct its capabilities with `lacks` and
 `supports`, and send secret headers, such as a gateway's own key, from files:
@@ -76,8 +78,8 @@ The names that `lacks`, `supports` and `unsupported_feature` errors use: `stream
 slopfarm detects the dialect from `base_url`; unknown URLs get `generic`, which
 assumes the whole API but `allowed_tools`. Every dialect except `generic`, `openai` and
 `azure` lacks `store` and `moderation`, which exist only on the OpenAI platform, and
-all but `openai` and `azure` lack `allowed_tools`, which only OpenAI documents and the
-gateway emulates exactly.
+all but `openai`, `azure` and `fireworks` lack `allowed_tools`, which only OpenAI and
+Fireworks document and the gateway emulates exactly.
 
 ### Hosted providers
 
@@ -96,6 +98,7 @@ gateway emulates exactly.
 | `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. |
 | `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | |
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
+| `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
 
 ### Routers
 
@@ -103,6 +106,7 @@ gateway emulates exactly.
 | --- | --- | --- | --- |
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
+| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: the consumer's `prompt_cache_key`, else a hash of the messages up to the first from the user, the same in every turn of a conversation. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
 | `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
 | `portkey` | `api.portkey.ai` | | Needs `x-portkey-api-key` and `x-portkey-provider` (or `x-portkey-config`): use `secret_headers` and `headers`. Forwards only the parameters its mapping for the backend lists: give it the backend's `dialect` and `lacks` for the rest (see [Portkey](#portkey--headers-introduction-gateway)). Gateway errors as `{"status": "failure", "message"}`. |
@@ -266,6 +270,38 @@ gateway emulates exactly.
 - Unsupported: `store`, `metadata`, `logit_bias`, `top_logprobs`, `n`, `modalities`,
   `prediction`, `audio`, `service_tier` and `parallel_tool_calls`.
 
+### MiniMax — [OpenAI SDK](https://platform.minimax.io/docs/api-reference/text-openai-api), [chat completions](https://platform.minimax.io/docs/api-reference/text-chat-openai), [pricing](https://platform.minimax.io/docs/pricing/overview), [M Plan usage](https://platform.minimax.io/docs/m-plan/usage-rules), [error codes](https://platform.minimax.io/docs/api-reference/errorcode)
+
+- Parameters: `model`, `messages`, `thinking`, `reasoning_effort` (`low` to `max`),
+  `reasoning_split`, `stream`, `stream_options.include_usage`, `max_tokens`,
+  `max_completion_tokens` and function `tools`. `temperature` and `top_p` have no
+  effect, nor do both penalties and `logit_bias`; `n` only 1; no `function_call`; no
+  audio input. `service_tier: "priority"` costs 1.5 times as much.
+- Text, image and video parts (`image_url`, `video_url`), by URL or base64. MiniMax
+  fetches image URLs itself, and some hosts refuse it, such as Wikimedia (seen live:
+  `remote returned status 400`); `lacks = ["remote_images"]` makes slopfarm fetch them.
+- Under load, 529 with code 2064, "the server cluster is currently under high load"
+  (seen live), which counts as a provider failure for fallbacks.
+- MiniMax-M4 and MiniMax-M3.1-Flash always think and return it as `reasoning_content`;
+  `thinking: {"type": "disabled"}` and effort `none` return 400 on them, and skip
+  thinking on MiniMax-M3. `reasoning_split: false` puts the thinking of older models in
+  the content between `<think>` tags.
+- Errors as `{"type": "error", "error": {"type", "message", "http_code"}, "request_id"}`,
+  the MiniMax code at the end of the message, such as `(2013)` for invalid parameters.
+- Answers report no cost; slopfarm estimates it from the prices that MiniMax
+  publishes per model, in [`prices.toml`](../crates/core/src/prices.toml).
+- M Plan keys (`sk-cp-…`) use the same endpoint. The plan limits usage per 5 hours and
+  per week, not in money. MiniMax-M4 counts only toward the weekly limit, so past the
+  5-hour limit only M4 answers, and other models get 402 `insufficient_balance_error`
+  with code 2067 (seen live), on which an alias falls back to its next target, such as
+  `["minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M4"]`. `/v1/models` also lists models
+  the plan does not include, such as the M2 series.
+- Seen live with MiniMax-M4 on 2026-12-04: `stop`, `logprobs`, `tool_choice`
+  (`required` and named), `functions` and `json_schema` are ignored without an error;
+  effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`
+  and `reasoning_tokens`, which `completion_tokens` includes. Messages and deltas carry
+  `name: "MiniMax AI"` and `audio_content: ""`.
+
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
 
 - Documents `frequency_penalty`, `presence_penalty`, `logit_bias`, `logprobs`,
@@ -308,6 +344,42 @@ gateway emulates exactly.
 - Model IDs as `provider/model`, managed names or `policy/<name>`.
 - `stream_options.include_usage` adds a final usage chunk with `cost`.
 - Errors as `{"error": {"origin", "message"}}`.
+
+### OpenCode Go — [Go](https://opencode.ai/docs/console/go/), [models](https://opencode.ai/inference/go/v1/models), [usage](https://opencode.ai/docs/console/go/#usage), [terms](https://opencode.ai/legal/terms-of-service)
+
+- Base `https://opencode.ai/inference/go/openai/v1` with the Go subscription's key; Zen,
+  paid as you go, is below `https://opencode.ai/inference/openai/v1`. Every text model
+  answers chat completions, also those whose native API is Anthropic's or Google's,
+  which OpenCode translates.
+- Go serves coding agents. It wants a stable `x-opencode-session` for each conversation
+  and a user agent of the client's own, and refuses requests without the session with
+  400 `MissingSessionID` (seen live). Its terms allow only your own use, not use on
+  behalf of others.
+- `/v1/models` lists each model's API price, its monthly limit on each plan, and per
+  model the tool choices, sampling, structured output and input it supports; many
+  models take only `tool_choice: "auto"`. To keep to one model's gaps, configure it as a
+  provider of its own with `lacks`.
+- One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
+  of it. A model's monthly limit is the API price of the usage that takes the whole
+  allowance, such as 15 USD for Kimi K3 and 200 USD for GLM-5.3. Past a limit Go
+  blocks, unless Extra Usage is on: then it charges Console credits at the API price.
+- Usage reports `cost`, which is 0 when the subscription covers the request, and
+  `opencode: {billing_source, list_cost, allowance, tokens}`. Seen live on 2026-12-05,
+  a month of Go for 10 USD has 60 units of `allowance`, which is `list_cost` times 60
+  over the model's monthly limit: a Kimi K3 request of 0.4428 units raised the 5-hour
+  meter by 3 % and the weekly one by 1 %. slopfarm counts a request with
+  `billing_source: "go"` as `allowance / 6` USD, its share of the 10 USD, so upstream
+  budgets for `go/*` of 2 USD per 5 hours, 5 USD per week and 10 USD per month keep to
+  Go's limits. Go Plus and Go Teams were not measured.
+- `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
+  (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
+  `percent` and `resetsAt`.
+- Seen live on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: `n: 2` gets 400
+  ("each request returns one choice"); `/completions` 404; `logprobs`, `stop`, both
+  JSON response formats, the `developer` role, text parts and image URLs work;
+  Qwen3.8-Flash ignores a forced tool choice. Models hosted outside Europe and the
+  United States, such as DeepSeek, need the Global region in the workspace's privacy
+  settings, else 400. Usage comes in a last chunk without choices.
 
 ### Vercel AI Gateway — [chat completions](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions), [streaming](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/streaming), [reasoning](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
 
@@ -476,7 +548,7 @@ gateway emulates exactly.
 
 - `crates/core/tests/dialects.rs` puts each dialect in front of a mock of its provider
   that enforces the rules above, written from the documentation apart from the dialect
-  tables, for 20 dialects. It sends 44 requests that together use the whole API, whole
+  tables, for every dialect. It sends requests that together use the whole API, whole
   and streamed, and checks that no request breaks a rule and that every answer is
   complete or a clean `unsupported_feature` refusal.
 - Live, on 2026-12-02, slopfarm was run against:
@@ -502,6 +574,20 @@ gateway emulates exactly.
     before.
   - The final build again through the LiteLLM proxy (`dialect = "ollama"`): all checks
     passed, the image URL included.
+  - MiniMax with an M Plan key on 2026-12-04, MiniMax-M4 only, since the plan's 5-hour
+    limit was used up: costs from the published prices at `cost_multiplier = {
+    estimated = 0.5 }`; a budget that throttles at 20 characters a second answered three
+    concurrent requests one after another (done after 23, 48 and 77 s), whole and
+    streamed, also with spending from before a restart; a budget that refuses gave 429
+    after two requests; stop sequences and `n` emulated; a forced tool choice and
+    `json_schema` refused; hints left out and reported, `top_p: 0` among them, which
+    MiniMax rejects; a streamed tool call; secrets hidden and put back, whole and
+    streamed; and an image URL. Effort `none` got MiniMax's own 400, as documented.
+  - OpenCode Go on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: whole and
+    streamed answers through an alias, a later turn of the same conversation, `n`
+    emulated, `/completions` refused, and costs of `allowance / 6` in the answers, the
+    journal and a budget that refuses; an upstream budget on `go/*` that made an alias
+    fall back to MiniMax-M4.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no

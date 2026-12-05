@@ -1,0 +1,1107 @@
+//! Secrets hidden from providers. Each secret in a request is replaced by a placeholder
+//! of the same format: the part that identifies the kind of secret stays, and the rest
+//! is derived from the secret with a keyed hash. The answers get the secrets back, also
+//! when a placeholder is split over the chunks of a stream.
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::pin::Pin;
+use std::sync::{PoisonError, RwLock};
+use std::task::{Context, Poll, ready};
+
+use bytes::Bytes;
+use futures_core::Stream;
+use regex::bytes::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+use ring::hmac;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::emulate::Upstream;
+use crate::journal::Store;
+
+/// How a placeholder spells the secret part.
+#[derive(Debug, Clone, Copy)]
+enum Spelling {
+    /// Characters of this alphabet.
+    Of(&'static [u8]),
+    /// A digit for a digit and a letter for a letter of the same case, from the hex
+    /// digits if the secret is hex; everything else stays.
+    Shape,
+}
+
+use Spelling::{Of, Shape};
+
+const B62: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const HEX: &[u8] = b"0123456789abcdef";
+const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// The kinds of secrets; the file describes its format.
+const CATALOG: &str = include_str!("secrets.toml");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    allowlist: Allowlist,
+    kind: Vec<KindSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Allowlist {
+    regexes: Vec<String>,
+    stopwords: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindSpec {
+    name: String,
+    pattern: String,
+    alphabet: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    entropy: Option<f64>,
+    #[serde(default)]
+    allowlist: Vec<String>,
+}
+
+/// Fields whose text is streamed in pieces, which may split a placeholder.
+const STREAMED: &[&str] = &[
+    "content",
+    "refusal",
+    "reasoning",
+    "reasoning_content",
+    "arguments",
+    "text",
+];
+
+#[derive(Debug)]
+struct Kind {
+    name: String,
+    pattern: Regex,
+    spelling: Spelling,
+    /// The groups of the secret.
+    groups: Vec<usize>,
+    /// Words of which a text needs one for the kind to apply, in small letters.
+    keywords: Vec<String>,
+    /// The least Shannon entropy of a secret, in bits per character.
+    entropy: Option<f64>,
+    /// Values that are no secrets.
+    allowlist: Vec<Regex>,
+}
+
+/// A pattern as gitleaks writes them, for ASCII.
+fn compile(pattern: &str) -> Regex {
+    RegexBuilder::new(pattern)
+        .unicode(false)
+        .build()
+        .expect("the patterns are valid")
+}
+
+impl Kind {
+    fn new(spec: KindSpec) -> Self {
+        let pattern = compile(&spec.pattern);
+        let secret = |name: &str| {
+            name.strip_prefix('s')
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let groups = pattern
+            .capture_names()
+            .enumerate()
+            .filter(|(_, name)| name.is_some_and(secret))
+            .map(|(group, _)| group)
+            .collect();
+        let spelling = match spec.alphabet.as_deref() {
+            None => Shape,
+            Some("b62") => Of(B62),
+            Some("b64") => Of(B64),
+            Some("b64url") => Of(B64URL),
+            Some("hex") => Of(HEX),
+            Some("upper") => Of(UPPER),
+            Some("letters") => Of(LETTERS),
+            Some(other) => panic!("kind {}: unknown alphabet {other}", spec.name),
+        };
+        Self {
+            name: spec.name,
+            pattern,
+            spelling,
+            groups,
+            keywords: spec.keywords.iter().map(|k| k.to_ascii_lowercase()).collect(),
+            entropy: spec.entropy,
+            allowlist: spec.allowlist.iter().map(|r| compile(r)).collect(),
+        }
+    }
+}
+
+/// Hides secrets and remembers every placeholder it made.
+#[derive(Debug)]
+pub(crate) struct Secrets {
+    key: hmac::Key,
+    kinds: Vec<Kind>,
+    /// All patterns at once, to find the kinds a text has in one pass.
+    any: RegexSet,
+    /// Values that are no secrets, whatever kind finds them.
+    allowlist: Vec<Regex>,
+    stopwords: Vec<String>,
+    /// Every placeholder with its secret.
+    known: RwLock<HashMap<String, String>>,
+    store: Store,
+}
+
+/// The placeholders of one request, with their secrets.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Hidden(HashMap<String, String>);
+
+impl Secrets {
+    /// The key and the placeholders made so far, from the database.
+    pub(crate) async fn load(store: Store) -> Result<Self, turso::Error> {
+        let key = store.hiding_key().await?;
+        let known = store.placeholders().await?.into_iter().collect();
+        let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
+        let kinds: Vec<Kind> = catalog.kind.into_iter().map(Kind::new).collect();
+        let any = RegexSetBuilder::new(kinds.iter().map(|kind| kind.pattern.as_str()))
+            .unicode(false)
+            .size_limit(256 << 20)
+            .dfa_size_limit(64 << 20)
+            .build()
+            .expect("the patterns are valid");
+        Ok(Self {
+            key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()),
+            kinds,
+            any,
+            allowlist: catalog.allowlist.regexes.iter().map(|r| compile(r)).collect(),
+            stopwords: catalog.allowlist.stopwords,
+            known: RwLock::new(known),
+            store,
+        })
+    }
+
+    /// Replaces the secrets in a request by their placeholders.
+    pub(crate) fn hide<T: Serialize + DeserializeOwned>(&self, request: &mut T) -> Result<Hidden, serde_json::Error> {
+        let mut hidden = Hidden::default();
+        let mut value = serde_json::to_value(&*request)?;
+        if self.hide_value(&mut value, &mut hidden) {
+            *request = serde_json::from_value(value)?;
+        }
+        Ok(hidden)
+    }
+
+    /// Replaces the secrets in a JSON body, such as an update of a stored completion.
+    pub(crate) fn hide_body(&self, body: Bytes) -> Bytes {
+        let mut hidden = Hidden::default();
+        rewrite_body(body, |text| self.hide_text(text, &mut hidden))
+    }
+
+    /// Puts back the secret of every placeholder ever made, for answers that are not
+    /// to one request, such as stored completions.
+    pub(crate) fn reveal_body(&self, body: Bytes) -> Bytes {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        rewrite_body(body, |text| {
+            let found: Vec<_> = self
+                .parts(text, &known)
+                .into_iter()
+                .filter_map(|(range, _)| known.get(&text[range.clone()]).map(|secret| (range, secret.clone())))
+                .collect();
+            (!found.is_empty()).then(|| splice(text, found))
+        })
+    }
+
+    fn hide_value(&self, value: &mut Value, hidden: &mut Hidden) -> bool {
+        rewrite(value, |text| self.hide_text(text, hidden))
+    }
+
+    /// The text with placeholders instead of its secrets, if it has any.
+    fn hide_text(&self, text: &str, hidden: &mut Hidden) -> Option<String> {
+        let parts = self.parts(text, &self.known.read().unwrap_or_else(PoisonError::into_inner));
+        if parts.is_empty() {
+            return None;
+        }
+        let placeholders = parts
+            .into_iter()
+            .map(|(range, kind)| {
+                let placeholder = self.placeholder(kind, &text[range.clone()], hidden);
+                (range, placeholder)
+            })
+            .collect();
+        Some(splice(text, placeholders))
+    }
+
+    /// The secret parts of a text, without overlaps; the earlier kind wins.
+    fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
+        let matched = self.any.matches(text.as_bytes());
+        if !matched.matched_any() {
+            return Vec::new();
+        }
+        let lower = text.to_ascii_lowercase();
+        let mut parts: Vec<(Range<usize>, &Kind)> = Vec::new();
+        for index in matched.iter() {
+            let kind = &self.kinds[index];
+            if !kind.keywords.is_empty() && !kind.keywords.iter().any(|k| lower.contains(k.as_str())) {
+                continue;
+            }
+            for captures in kind.pattern.captures_iter(text.as_bytes()) {
+                let found: Vec<Range<usize>> = kind
+                    .groups
+                    .iter()
+                    .filter_map(|&group| captures.get(group))
+                    .map(|m| m.range())
+                    .collect();
+                let whole =
+                    |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
+                if found.is_empty() || !found.iter().all(whole) {
+                    continue;
+                }
+                let free = found.iter().all(|range| {
+                    parts
+                        .iter()
+                        .all(|(other, _)| range.end <= other.start || range.start >= other.end)
+                });
+                // Placeholders that come back count whatever they look like.
+                let placeholder = found.iter().all(|range| known.contains_key(&text[range.clone()]));
+                let secret: String = found.iter().map(|range| &text[range.clone()]).collect();
+                if free && (placeholder || self.is_secret(kind, &secret)) {
+                    parts.extend(found.into_iter().map(|range| (range, kind)));
+                }
+            }
+        }
+        parts.sort_by_key(|(range, _)| range.start);
+        parts
+    }
+
+    /// Whether a value that a kind found is a secret rather than, say, a number or the
+    /// name of a variable.
+    fn is_secret(&self, kind: &Kind, secret: &str) -> bool {
+        let lower = secret.to_ascii_lowercase();
+        secret.bytes().any(|b| b.is_ascii_alphabetic())
+            && kind.entropy.is_none_or(|least| entropy(secret) >= least)
+            && !self
+                .allowlist
+                .iter()
+                .chain(&kind.allowlist)
+                .any(|r| r.is_match(secret.as_bytes()))
+            && !self.stopwords.iter().any(|word| lower.contains(word.as_str()))
+    }
+
+    /// The placeholder of a secret, which the database remembers.
+    fn placeholder(&self, kind: &Kind, secret: &str, hidden: &mut Hidden) -> String {
+        // A placeholder that comes back, as in the history of a conversation, stays.
+        if let Some(original) = self.known.read().unwrap_or_else(PoisonError::into_inner).get(secret) {
+            hidden.0.insert(secret.to_owned(), original.clone());
+            return secret.to_owned();
+        }
+        let placeholder = derive(&self.key, kind, secret);
+        hidden.0.insert(placeholder.clone(), secret.to_owned());
+        let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        if known.insert(placeholder.clone(), secret.to_owned()).is_none() {
+            tracing::debug!(kind = kind.name, "hiding a new secret");
+            let (store, kind, placeholder, secret) = (
+                self.store.clone(),
+                kind.name.clone(),
+                placeholder.clone(),
+                secret.to_owned(),
+            );
+            tokio::spawn(async move {
+                if let Err(error) = store.remember(&kind, &placeholder, &secret).await {
+                    tracing::error!(%error, kind, "cannot store a hidden secret");
+                }
+            });
+        }
+        placeholder
+    }
+}
+
+/// The placeholder of a secret: its characters derived from an HMAC-SHA256 stream over
+/// the kind and the secret, spelled as the kind spells them.
+fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
+    let mut stream = Vec::with_capacity(secret.len() + 32);
+    for block in 0u32.. {
+        if stream.len() >= secret.len() {
+            break;
+        }
+        let mut mac = hmac::Context::with_key(key);
+        mac.update(&block.to_be_bytes());
+        mac.update(kind.name.as_bytes());
+        mac.update(&[0]);
+        mac.update(secret.as_bytes());
+        stream.extend_from_slice(mac.sign().as_ref());
+    }
+    let pick = |set: &[u8], byte: u8| char::from(set[usize::from(byte) % set.len()]);
+    let hex = secret
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || !b.is_ascii_alphanumeric());
+    let (lower, upper): (&[u8], &[u8]) = if hex {
+        (b"abcdef", b"ABCDEF")
+    } else {
+        (b"abcdefghijklmnopqrstuvwxyz", b"ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    };
+    let mut escaped = false;
+    secret
+        .chars()
+        .zip(stream)
+        .map(|(c, byte)| {
+            let after_backslash = escaped;
+            escaped = c == '\\' && !escaped;
+            match kind.spelling {
+                Of(alphabet) => pick(alphabet, byte),
+                // An escape, such as `\n` in JSON text, stays one.
+                Shape if after_backslash => c,
+                Shape if c.is_ascii_digit() => pick(b"0123456789", byte),
+                Shape if c.is_ascii_lowercase() => pick(lower, byte),
+                Shape if c.is_ascii_uppercase() => pick(upper, byte),
+                Shape => c,
+            }
+        })
+        .collect()
+}
+
+/// The Shannon entropy of a text, in bits per character.
+fn entropy(text: &str) -> f64 {
+    let mut counts = [0u32; 256];
+    for b in text.bytes() {
+        counts[usize::from(b)] += 1;
+    }
+    let len = text.len() as f64;
+    counts
+        .iter()
+        .filter(|&&count| count > 0)
+        .map(|&count| {
+            let p = f64::from(count) / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// A text with the ranges replaced; the ranges are sorted and do not overlap.
+fn splice(text: &str, replacements: Vec<(Range<usize>, String)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (range, replacement) in replacements {
+        out.push_str(&text[at..range.start]);
+        out.push_str(&replacement);
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Where a string is in a JSON value. Array elements with an `index` go by it, so that
+/// a choice or a tool call has the same path in every chunk.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Key(String),
+    Index(u64),
+    Position(usize),
+}
+
+/// Calls `f` with every string of a value but URLs and binary data: images are fetched
+/// by their URL as it is, and base64 data is no text.
+/// Rewrites the strings of a JSON value but data; true if one changed.
+fn rewrite(value: &mut Value, mut f: impl FnMut(&str) -> Option<String>) -> bool {
+    let mut changed = false;
+    walk(value, &mut Vec::new(), &mut |_, text| {
+        if let Some(new) = f(text).filter(|new| new != text) {
+            *text = new;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// A JSON body with its strings rewritten; the body as it was if nothing changed.
+fn rewrite_body(body: Bytes, f: impl FnMut(&str) -> Option<String>) -> Bytes {
+    let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
+        return body;
+    };
+    if !rewrite(&mut value, f) {
+        return body;
+    }
+    serde_json::to_vec(&value).map_or(body, Bytes::from)
+}
+
+fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mut String)) {
+    match value {
+        Value::String(text) if !text.starts_with("data:") => f(path, text),
+        Value::Array(items) => {
+            for (position, item) in items.iter_mut().enumerate() {
+                let step = item
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map_or(Step::Position(position), Step::Index);
+                path.push(step);
+                walk(item, path, f);
+                path.pop();
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                if item.is_string() && matches!(key.as_str(), "url" | "data" | "file_data") {
+                    continue;
+                }
+                path.push(Step::Key(key.clone()));
+                walk(item, path, f);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Appends text to the string at a path, making the path if needed.
+fn append(value: &mut Value, path: &[Step], text: &str) {
+    let Some((step, rest)) = path.split_first() else {
+        match value {
+            Value::String(existing) => existing.push_str(text),
+            other => *other = Value::String(text.to_owned()),
+        }
+        return;
+    };
+    let next = match step {
+        Step::Key(key) => {
+            if !value.is_object() {
+                *value = json!({});
+            }
+            let Value::Object(fields) = value else { return };
+            fields.entry(key.clone()).or_insert(Value::Null)
+        }
+        Step::Index(index) => {
+            if !value.is_array() {
+                *value = json!([]);
+            }
+            let Value::Array(items) = value else { return };
+            let at = items
+                .iter()
+                .position(|item| item.get("index").and_then(Value::as_u64) == Some(*index));
+            let at = at.unwrap_or_else(|| {
+                items.push(json!({ "index": index }));
+                items.len() - 1
+            });
+            &mut items[at]
+        }
+        Step::Position(position) => match value.get_mut(*position) {
+            Some(item) => item,
+            None => return,
+        },
+    };
+    append(next, rest, text);
+}
+
+impl Hidden {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Puts the secrets back into a whole answer.
+    pub(crate) fn reveal<T: Serialize + DeserializeOwned>(&self, answer: &mut T) {
+        if self.is_empty() {
+            return;
+        }
+        let Ok(mut value) = serde_json::to_value(&*answer) else {
+            return;
+        };
+        if rewrite(&mut value, |text| self.reveal_text(text))
+            && let Ok(revealed) = serde_json::from_value(value)
+        {
+            *answer = revealed;
+        }
+    }
+
+    /// The text with the secrets back, if it has placeholders.
+    pub(crate) fn reveal_text(&self, text: &str) -> Option<String> {
+        let mut revealed: Option<String> = None;
+        for (placeholder, secret) in &self.0 {
+            let current = revealed.as_deref().unwrap_or(text);
+            if current.contains(placeholder.as_str()) {
+                revealed = Some(current.replace(placeholder.as_str(), secret));
+            }
+        }
+        revealed
+    }
+
+    /// Where streamed text can be cut without splitting a placeholder: before its
+    /// longest end that begins one, but never inside a whole placeholder.
+    fn cut(&self, text: &str) -> usize {
+        let whole = self
+            .0
+            .keys()
+            .filter_map(|placeholder| text.rfind(placeholder.as_str()).map(|at| at + placeholder.len()))
+            .max()
+            .unwrap_or(0);
+        let mut cut = text.len();
+        for placeholder in self.0.keys() {
+            let begun = (1..placeholder.len().min(text.len() - whole + 1))
+                .rev()
+                .filter(|&len| placeholder.is_char_boundary(len))
+                .find(|&len| text.ends_with(&placeholder[..len]));
+            if let Some(len) = begun {
+                cut = cut.min(text.len() - len);
+            }
+        }
+        cut
+    }
+}
+
+/// A stream with the secrets put back, also where a chunk ends in part of a placeholder.
+pub(crate) struct Revealed<T> {
+    chunks: Upstream<T>,
+    hidden: Hidden,
+    /// The end of each streamed text that may begin a placeholder, by its path.
+    held: HashMap<Vec<Step>, String>,
+    /// The latest chunk, the model for a last chunk with held text.
+    last: Option<Value>,
+    done: bool,
+}
+
+impl<T> Revealed<T> {
+    pub(crate) fn new(chunks: Upstream<T>, hidden: Hidden) -> Self {
+        Self {
+            chunks,
+            hidden,
+            held: HashMap::new(),
+            last: None,
+            done: false,
+        }
+    }
+
+    fn reveal(&mut self, value: &mut Value) {
+        let (hidden, held) = (&self.hidden, &mut self.held);
+        walk(value, &mut Vec::new(), &mut |path, text| {
+            let streamed = matches!(path.last(), Some(Step::Key(key)) if STREAMED.contains(&key.as_str()));
+            if !streamed {
+                if let Some(revealed) = hidden.reveal_text(text) {
+                    *text = revealed;
+                }
+                return;
+            }
+            let mut raw = held.remove(path).unwrap_or_default();
+            raw.push_str(text);
+            let cut = hidden.cut(&raw);
+            if cut < raw.len() {
+                held.insert(path.to_vec(), raw.split_off(cut));
+            }
+            *text = hidden.reveal_text(&raw).unwrap_or(raw);
+        });
+        // A choice that finishes gets the rest of its text.
+        let finished: Vec<u64> = value["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|choice| !choice["finish_reason"].is_null())
+            .filter_map(|choice| choice["index"].as_u64())
+            .collect();
+        for index in finished {
+            for (path, rest) in self.held.extract_if(|path, _| path.get(1) == Some(&Step::Index(index))) {
+                append(value, &path, &rest);
+            }
+        }
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> Revealed<T> {
+    /// A last chunk with the text still held, for a stream that ends without finishing.
+    fn rest(&mut self) -> Option<T> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let mut value = self.last.take()?;
+        value["choices"] = json!([]);
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("usage");
+        }
+        for (path, text) in self.held.drain() {
+            append(&mut value, &path, &text);
+        }
+        serde_json::from_value(value).ok()
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + Unpin> Stream for Revealed<T> {
+    type Item = Result<T, slopfarm_upstream::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        Poll::Ready(match ready!(this.chunks.as_mut().poll_next(cx)) {
+            Some(Ok(chunk)) => {
+                let Ok(mut value) = serde_json::to_value(&chunk) else {
+                    return Poll::Ready(Some(Ok(chunk)));
+                };
+                this.reveal(&mut value);
+                let revealed = T::deserialize(&value).unwrap_or(chunk);
+                this.last = Some(value);
+                Some(Ok(revealed))
+            }
+            Some(Err(error)) => {
+                this.done = true;
+                Some(Err(error))
+            }
+            None => {
+                this.done = true;
+                this.rest().map(Ok)
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use slopfarm_types::ChatCompletionChunk;
+
+    /// Characters of `alphabet` that look random, the same for the same seed.
+    fn fill(alphabet: &[u8], len: usize, seed: u64) -> String {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from(alphabet[(state % alphabet.len() as u64) as usize])
+            })
+            .collect()
+    }
+
+    fn guid(seed: u64) -> String {
+        [8, 4, 4, 4, 12]
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| fill(HEX, n, seed * 10 + i as u64))
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
+    /// Secrets of each kind, built from pieces so that no scanner takes them for real
+    /// ones, with the part each placeholder keeps.
+    fn samples() -> Vec<(&'static str, String, &'static str)> {
+        let p = |a: &str, b: &str| format!("{a}{b}");
+        vec![
+            (
+                "anthropic",
+                p("sk-ant-", "api03-") + &fill(B64URL, 93, 1) + "AA",
+                "sk-ant-api03-",
+            ),
+            (
+                "openai",
+                p("sk-pr", "oj-") + &fill(B62, 20, 2) + &p("T3Blbk", "FJ") + &fill(B62, 20, 3),
+                "sk-proj-",
+            ),
+            ("openrouter", p("sk-or-", "v1-") + &fill(HEX, 64, 4), "sk-or-v1-"),
+            ("deepseek", p("sk", "-") + &fill(HEX, 32, 5), "sk-"),
+            ("aws_access_key", p("AK", "IA") + &fill(UPPER, 16, 6), "AKIA"),
+            (
+                "aws_secret_key",
+                p("aws_secret_access_key = ", &fill(B64, 40, 7)),
+                "aws_secret_access_key = ",
+            ),
+            ("github", p("gh", "p_") + &fill(B62, 36, 8), "ghp_"),
+            (
+                "github_fine_grained",
+                p("github_", "pat_") + &fill(B62, 22, 9) + "_" + &fill(B62, 59, 10),
+                "github_pat_",
+            ),
+            ("gitlab", p("gl", "pat-") + &fill(B62, 20, 11), "glpat-"),
+            (
+                "slack",
+                p("xo", "xb-") + "1234567890-1234567890-" + &fill(B62, 24, 12),
+                "xoxb-",
+            ),
+            ("stripe", p("sk_", "live_") + &fill(B62, 24, 13), "sk_live_"),
+            ("google_api_key", p("AI", "za") + &fill(B64URL, 35, 14), "AIza"),
+            ("huggingface", p("h", "f_") + &fill(LETTERS, 34, 15), "hf_"),
+            ("groq", p("gs", "k_") + &fill(B62, 52, 16), "gsk_"),
+            (
+                "jwt",
+                p("eyJhbGciOiJIUzI1NiJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0.") + &fill(B64URL, 43, 17),
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
+            ),
+            (
+                "private_key",
+                p("-----BEGIN RSA PRIVATE ", "KEY-----\n")
+                    + &fill(B64, 64, 18)
+                    + "\n"
+                    + &fill(B64, 40, 19)
+                    + "\n-----END RSA PRIVATE KEY-----",
+                "-----BEGIN RSA PRIVATE KEY-----\n",
+            ),
+            (
+                "url_password",
+                p("postgres://admin:", "s3cretPassw0rd@db.example.com/app"),
+                "postgres://admin:",
+            ),
+            ("env", p("DATABASE_PASS", "WORD=hunter2hunter2"), "DATABASE_PASSWORD="),
+            (
+                "bearer",
+                p("Authorization: Bear", "er ") + &fill(B62, 32, 20),
+                "Authorization: Bearer ",
+            ),
+            (
+                "authorization",
+                p("Authorization: Bas", "ic ") + &fill(B64, 24, 21),
+                "Authorization: Basic ",
+            ),
+            (
+                "assignment",
+                p("\"client_secret\": ", "\"") + &fill(B62, 24, 22) + "\"",
+                "\"client_secret\": \"",
+            ),
+            (
+                "netrc",
+                p("machine github.com login me pass", "word ") + &fill(B62, 20, 23),
+                "machine github.com login me password ",
+            ),
+            (
+                "curl_user",
+                p("curl -u admin:", &fill(B62, 16, 24)) + " https://example.com",
+                "curl -u admin:",
+            ),
+            ("fireworks", p("fw", "_") + &fill(B62, 24, 25), "fw_"),
+            ("tavily", p("tvly-", "dev-") + &fill(B62, 32, 26), "tvly-dev-"),
+            (
+                "langsmith",
+                p("lsv2_", "pt_") + &fill(HEX, 32, 27) + "_" + &fill(HEX, 10, 28),
+                "lsv2_pt_",
+            ),
+            ("databricks-api-token", p("da", "pi") + &fill(HEX, 32, 29), "dapi"),
+            ("vault-service-token", p("hv", "s.") + &fill(B64URL, 95, 30), "hvs."),
+            (
+                "grafana-service-account-token",
+                p("gl", "sa_") + &fill(B62, 32, 31) + "_" + &fill(HEX, 8, 32),
+                "glsa_",
+            ),
+            (
+                "postman-api-token",
+                p("PM", "AK-") + &fill(HEX, 24, 33) + "-" + &fill(HEX, 34, 34),
+                "PMAK-",
+            ),
+            (
+                "age-secret-key",
+                p("AGE-SECRET-", "KEY-1") + &fill(b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 58, 35),
+                "AGE-SECRET-KEY-1",
+            ),
+            ("sourcegraph-access-token", p("sg", "p_") + &fill(HEX, 40, 36), "sgp_"),
+            (
+                "adafruit-api-key",
+                p(
+                    "adafruit_key = ",
+                    &fill(b"abcdefghijklmnopqrstuvwxyz0123456789", 32, 37),
+                ),
+                "adafruit_key = ",
+            ),
+            (
+                "microsoft-teams-webhook",
+                p("https://acme.webhook.office.com/", "webhookb2/")
+                    + &guid(38)
+                    + "@"
+                    + &guid(39)
+                    + "/IncomingWebhook/"
+                    + &fill(HEX, 32, 40)
+                    + "/"
+                    + &guid(41),
+                "https://acme.webhook.office.com/webhookb2/",
+            ),
+        ]
+    }
+
+    async fn secrets() -> Secrets {
+        let dir = std::env::temp_dir().join(format!(
+            "slopfarm-hiding-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        Secrets::load(store).await.unwrap()
+    }
+
+    #[test]
+    fn every_pattern_compiles() {
+        let catalog: Catalog = toml::from_str(CATALOG).unwrap();
+        let kinds = catalog
+            .kind
+            .iter()
+            .flat_map(|k| std::iter::once(&k.pattern).chain(&k.allowlist));
+        let failed: Vec<_> = catalog
+            .allowlist
+            .regexes
+            .iter()
+            .chain(kinds)
+            .filter(|p| RegexBuilder::new(p).unicode(false).build().is_err())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[tokio::test]
+    async fn every_kind_keeps_its_identifying_part_and_shape() {
+        let secrets = secrets().await;
+        for (kind, secret, kept) in samples() {
+            let text = format!("{secret}\n");
+            let mut hidden = Hidden::default();
+            let mut value = json!(text);
+            assert!(secrets.hide_value(&mut value, &mut hidden), "{kind} found");
+            let replaced = value.as_str().unwrap().to_owned();
+            let placeholder = &replaced[..replaced.len() - 1];
+            assert_ne!(placeholder, secret, "{kind}");
+            assert!(placeholder.starts_with(kept), "{kind} keeps {kept:?}: {placeholder}");
+            assert_eq!(placeholder.chars().count(), secret.chars().count(), "{kind}");
+            let hex = |text: &str| text.bytes().filter(u8::is_ascii_hexdigit).count();
+            if kind == "grafana-service-account-token" {
+                assert_eq!(
+                    hex(&placeholder[placeholder.len() - 8..]),
+                    8,
+                    "a hex part stays hex: {placeholder}"
+                );
+            }
+            assert_eq!(hidden.reveal_text(&replaced).as_deref(), Some(text.as_str()), "{kind}");
+
+            let mut again = json!(text);
+            secrets.hide_value(&mut again, &mut Hidden::default());
+            assert_eq!(again, json!(replaced), "{kind} always gets the same placeholder");
+        }
+    }
+
+    #[tokio::test]
+    async fn specific_kinds_win_and_placeholders_stay() {
+        let secrets = secrets().await;
+        let (_, key, _) = samples().into_iter().find(|(kind, ..)| *kind == "openai").unwrap();
+        let mut hidden = Hidden::default();
+        let mut env = json!(format!("OPENAI_API_KEY={key}\n"));
+        secrets.hide_value(&mut env, &mut hidden);
+        let env = env.as_str().unwrap().to_owned();
+        assert!(env.starts_with("OPENAI_API_KEY=sk-proj-"), "{env}");
+        assert!(env.contains("T3BlbkFJ"), "the marker of OpenAI keys stays: {env}");
+
+        let mut again = json!(env);
+        let mut second = Hidden::default();
+        assert!(
+            !secrets.hide_value(&mut again, &mut second),
+            "a placeholder stays as it is"
+        );
+        assert_eq!(
+            second.reveal_text(&env),
+            Some(format!("OPENAI_API_KEY={key}\n")),
+            "a placeholder that came back"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_kind_streamed_a_character_at_a_time_is_revealed() {
+        let secrets = secrets().await;
+        let text = samples()
+            .into_iter()
+            .map(|(_, secret, _)| secret)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let arguments = serde_json::to_string(&json!({"token": text})).unwrap();
+        let mut hidden = Hidden::default();
+        let mut sent = json!([text, arguments]);
+        secrets.hide_value(&mut sent, &mut hidden);
+        let (sent_text, sent_arguments) = (sent[0].as_str().unwrap(), sent[1].as_str().unwrap());
+        assert!(
+            serde_json::from_str::<Value>(sent_arguments).is_ok(),
+            "escapes in JSON text stay escapes: {sent_arguments}"
+        );
+
+        let content = sent_text
+            .chars()
+            .map(|c| json!({"index": 0, "delta": {"content": c.to_string()}}));
+        let calls = sent_arguments.chars().map(
+            |c| json!({"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": c.to_string()}}]}}),
+        );
+        let finish = json!({"index": 0, "delta": {}, "finish_reason": "tool_calls"});
+        let out = revealed(content.chain(calls).chain([finish]).map(chunk).collect(), &hidden).await;
+        assert_eq!(joined(&out, |d| d["content"].as_str().map(str::to_owned)), text);
+        let arguments_of = |d: &Value| d["tool_calls"][0]["function"]["arguments"].as_str().map(str::to_owned);
+        assert_eq!(joined(&out, arguments_of), arguments);
+    }
+
+    #[tokio::test]
+    async fn placeholders_are_remembered_for_stored_completions() {
+        let secrets = secrets().await;
+        let (_, key, _) = samples().into_iter().find(|(kind, ..)| *kind == "stripe").unwrap();
+        let mut value = json!(format!("pay with {key}"));
+        secrets.hide_value(&mut value, &mut Hidden::default());
+        let stored = Bytes::from(serde_json::to_vec(&json!({"choices": [{"message": {"content": value}}]})).unwrap());
+        // The database learns of new placeholders in the background.
+        let store = secrets.store.clone();
+        for _ in 0..100 {
+            if !store.placeholders().await.unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let reloaded = Secrets::load(store).await.unwrap();
+        let revealed: Value = serde_json::from_slice(&reloaded.reveal_body(stored)).unwrap();
+        assert_eq!(revealed["choices"][0]["message"]["content"], format!("pay with {key}"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn secrets_found_at_once_are_all_remembered() {
+        let secrets = secrets().await;
+        let text = samples()
+            .into_iter()
+            .map(|(_, secret, _)| secret)
+            .collect::<Vec<_>>()
+            .join("\n");
+        secrets.hide_value(&mut json!(text), &mut Hidden::default());
+        let made = secrets.known.read().unwrap().len();
+        let mut stored = 0;
+        for _ in 0..500 {
+            stored = secrets.store.placeholders().await.unwrap().len();
+            if stored == made {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            stored, made,
+            "the database learns every placeholder, however many arrive at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_text_stays() {
+        let secrets = secrets().await;
+        for text in [
+            "MAX_TOKENS=100000000",
+            "the bearer of the news",
+            "see https://example.com:8080/path",
+            "sk-learn is a library",
+            "ghp_short",
+            "commit 3f786850e387550fdab836ed7e6dc881de23001b fixed it",
+            "sourcegraph indexed commit 3f786850e387550fdab836ed7e6dc881de23001b",
+            "API_KEY=${API_KEY}\nDB_PASSWORD=$DB_PASSWORD",
+            "{\"password\": \"{{ .Values.password }}\", \"api_key\": \"process.env.API_KEY\"}",
+        ] {
+            let mut value = json!(text);
+            assert!(!secrets.hide_value(&mut value, &mut Hidden::default()), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn placeholders_that_came_back_count_whatever_they_look_like() {
+        let secrets = secrets().await;
+        // Too even to pass as a secret, as a placeholder may be by chance.
+        let placeholder = "aaaaaaaabbbb";
+        secrets
+            .known
+            .write()
+            .unwrap()
+            .insert(placeholder.into(), "the real one".into());
+        let text = format!("password = \"{placeholder}\"");
+        let body = Bytes::from(json!({"content": text}).to_string());
+        let revealed: Value = serde_json::from_slice(&secrets.reveal_body(body)).unwrap();
+        assert_eq!(revealed["content"], "password = \"the real one\"");
+        let mut hidden = Hidden::default();
+        assert!(!secrets.hide_value(&mut json!(text), &mut hidden));
+        assert_eq!(hidden.reveal_text(&text).unwrap(), "password = \"the real one\"");
+    }
+
+    #[tokio::test]
+    async fn secrets_that_merely_contain_a_keyword_are_hidden() {
+        let secrets = secrets().await;
+        for text in [
+            "DB_PASSWORD=trueNorth2024",
+            "API_TOKEN=myfalsepassword1",
+            "SECRET_KEY=whatever-null",
+        ] {
+            let mut value = json!(text);
+            assert!(secrets.hide_value(&mut value, &mut Hidden::default()), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn image_urls_and_data_stay() {
+        let secrets = secrets().await;
+        let (_, key, _) = samples()
+            .into_iter()
+            .find(|(kind, ..)| *kind == "aws_access_key")
+            .unwrap();
+        let mut value = json!({"image_url": {"url": format!("https://bucket.s3.amazonaws.com/a.png?X-Amz-Credential={key}")},
+                               "input_audio": {"data": key}});
+        let before = value.clone();
+        assert!(!secrets.hide_value(&mut value, &mut Hidden::default()));
+        assert_eq!(value, before);
+    }
+
+    fn chunk(choice: Value) -> ChatCompletionChunk {
+        serde_json::from_value(
+            json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [choice]}),
+        )
+        .unwrap()
+    }
+
+    async fn revealed(chunks: Vec<ChatCompletionChunk>, hidden: &Hidden) -> Vec<ChatCompletionChunk> {
+        let upstream: Upstream<ChatCompletionChunk> = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
+        Revealed::new(upstream, hidden.clone())
+            .map(Result::unwrap)
+            .collect()
+            .await
+    }
+
+    fn joined(chunks: &[ChatCompletionChunk], field: impl Fn(&Value) -> Option<String>) -> String {
+        chunks
+            .iter()
+            .flat_map(|c| {
+                serde_json::to_value(c).unwrap()["choices"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|choice| field(&choice["delta"]))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn placeholders_split_over_chunks_are_revealed() {
+        let secrets = secrets().await;
+        let (_, key, _) = samples().into_iter().find(|(kind, ..)| *kind == "github").unwrap();
+        let original = format!("token {key} done");
+        let mut hidden = Hidden::default();
+        let mut value = json!(original);
+        secrets.hide_value(&mut value, &mut hidden);
+        let sent = value.as_str().unwrap().to_owned();
+
+        for at in 1..sent.len() {
+            let (a, b) = sent.split_at(at);
+            let chunks = vec![
+                chunk(json!({"index": 0, "delta": {"content": a}})),
+                chunk(json!({"index": 0, "delta": {"content": b}})),
+                chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop"})),
+            ];
+            let out = revealed(chunks, &hidden).await;
+            assert_eq!(
+                joined(&out, |d| d["content"].as_str().map(str::to_owned)),
+                original,
+                "split at {at}"
+            );
+        }
+
+        // In tool call arguments, and with a stream that ends without a finish.
+        let arguments = serde_json::to_string(&json!({"token": key})).unwrap();
+        let mut value = json!(arguments.clone());
+        secrets.hide_value(&mut value, &mut Hidden::default());
+        let sent = value.as_str().unwrap().to_owned();
+        let (a, b) = sent.split_at(sent.find("ghp_").unwrap() + 3);
+        let call =
+            |args: &str| json!({"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": args}}]}});
+        let arguments_of = |out: &[ChatCompletionChunk]| {
+            joined(out, |d| {
+                d["tool_calls"][0]["function"]["arguments"].as_str().map(str::to_owned)
+            })
+        };
+        let out = revealed(vec![chunk(call(a)), chunk(call(b))], &hidden).await;
+        assert_eq!(
+            arguments_of(&out),
+            arguments,
+            "in tool call arguments, without a finish"
+        );
+        let out = revealed(vec![chunk(call(a))], &hidden).await;
+        assert_eq!(arguments_of(&out), a, "held text comes in a last chunk");
+    }
+}

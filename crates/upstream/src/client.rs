@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 use http::{HeaderMap, Method, Request, Response, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -12,7 +12,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use slopfarm_types::{ErrorBody, ModelList};
 
-use crate::stream::read_json;
+use crate::stream::{parse, read_json};
 use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Wire};
 
 /// The largest error body that is read; the rest is cut off.
@@ -35,6 +35,7 @@ pub struct Client {
     idle_timeout: Duration,
     dialect: Dialect,
     capabilities: Arc<Capabilities>,
+    /// The API key, which each request carries as the dialect wants it.
     key: Option<Arc<str>>,
 }
 
@@ -66,7 +67,10 @@ impl Client {
         let client = Self {
             http,
             base: base.into(),
-            headers: HeaderMap::new(),
+            headers: HeaderMap::from_iter([(
+                USER_AGENT,
+                HeaderValue::from_static(concat!("slopfarm/", env!("CARGO_PKG_VERSION"))),
+            )]),
             timeout: Duration::from_secs(600),
             idle_timeout: Duration::from_secs(300),
             dialect: Dialect::Generic,
@@ -80,10 +84,7 @@ impl Client {
     pub fn with_dialect(mut self, dialect: Dialect) -> Self {
         self.dialect = dialect;
         self.capabilities = Arc::new(dialect.capabilities());
-        match self.key.take() {
-            Some(key) => self.api_key(&key).expect("the key was valid before"),
-            None => self,
-        }
+        self
     }
 
     pub fn dialect(&self) -> Dialect {
@@ -103,7 +104,7 @@ impl Client {
 
     /// Fails with [`Error::Unsupported`] if the request needs a feature that the API
     /// lacks, streamed or not.
-    pub fn check(&self, request: &impl Wire, streaming: bool) -> Result<(), Error> {
+    fn check(&self, request: &impl Wire, streaming: bool) -> Result<(), Error> {
         let missing = self.capabilities.first_missing(request.features_when(streaming));
         missing.map_or(Ok(()), |feature| Err(Error::Unsupported(feature)))
     }
@@ -124,42 +125,30 @@ impl Client {
     /// Authenticates requests with the key: as `Authorization: Bearer <key>`, or as the
     /// dialect wants it.
     pub fn api_key(mut self, key: &str) -> Result<Self, Error> {
-        let (name, bearer) = self.dialect.auth_header();
-        let value = if bearer {
-            format!("Bearer {key}")
-        } else {
-            key.to_owned()
-        };
-        let mut value =
-            HeaderValue::try_from(value).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
-        value.set_sensitive(true);
-        self.headers.remove(AUTHORIZATION);
-        self.headers.remove("api-key");
+        HeaderValue::try_from(key).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
         self.key = Some(key.into());
-        Ok(self.with_header(name, value))
+        Ok(self)
     }
 
     /// Sends a header with every request, for example to identify the application.
+    /// Requests carry `User-Agent: slopfarm/<version>` unless it is set here.
     pub fn header(self, name: &str, value: &str) -> Result<Self, Error> {
-        let name = HeaderName::try_from(name).map_err(|_| Error::Config(format!("invalid header name {name:?}")))?;
-        let value =
-            HeaderValue::try_from(value).map_err(|_| Error::Config(format!("invalid value for header {name}")))?;
-        Ok(self.with_header(name, value))
+        self.with_header(name, value, false)
     }
 
     /// Sends a header whose value is a secret with every request, such as the
     /// `cf-aig-authorization` of Cloudflare's AI Gateway.
     pub fn secret_header(self, name: &str, value: &str) -> Result<Self, Error> {
+        self.with_header(name, value, true)
+    }
+
+    fn with_header(mut self, name: &str, value: &str, secret: bool) -> Result<Self, Error> {
         let name = HeaderName::try_from(name).map_err(|_| Error::Config(format!("invalid header name {name:?}")))?;
         let mut value =
             HeaderValue::try_from(value).map_err(|_| Error::Config(format!("invalid value for header {name}")))?;
-        value.set_sensitive(true);
-        Ok(self.with_header(name, value))
-    }
-
-    fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        value.set_sensitive(secret);
         self.headers.insert(name, value);
-        self
+        Ok(self)
     }
 
     /// Sends a request and reads the whole response. It turns streaming off in the
@@ -172,12 +161,8 @@ impl Client {
         *request.stream_mut() = None;
         *request.stream_options_mut() = None;
         self.check(request, false)?;
-        let body = self.encode(request)?;
-        self.timed(async {
-            let response = self.execute(Method::POST, E::PATH, body).await?;
-            read_json(response.into_body()).await
-        })
-        .await
+        self.timed(async { read_json(self.post(request).await?.into_body()).await })
+            .await
     }
 
     /// Sends a request and streams the response. It turns streaming on in the request;
@@ -190,8 +175,7 @@ impl Client {
     {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
-        let body = self.encode(request)?;
-        let response = self.timed(self.execute(Method::POST, E::PATH, body)).await?;
+        let response = self.timed(self.post(request)).await?;
         let json = response
             .headers()
             .get(CONTENT_TYPE)
@@ -207,9 +191,8 @@ impl Client {
     /// Lists the models of the API.
     pub async fn models(&self) -> Result<ModelList, Error> {
         self.timed(async {
-            let response = self.execute(Method::GET, "/models", Full::default()).await?;
-            let bytes = response.into_body().collect().await.map_err(Error::Body)?.to_bytes();
-            serde_json::from_slice(&bytes).map_err(Error::Decode)
+            let response = self.execute(Method::GET, "/models", Full::default(), None).await?;
+            parse(&response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
         })
         .await
     }
@@ -219,18 +202,18 @@ impl Client {
     pub async fn stored(&self, method: Method, path_and_query: &str, body: Bytes) -> Result<Bytes, Error> {
         self.timed(async {
             let path = format!("/chat/completions{path_and_query}");
-            let response = self.execute(method, &path, Full::new(body)).await?;
+            let response = self.execute(method, &path, Full::new(body), None).await?;
             Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
         })
         .await
     }
 
-    /// The JSON body of a request, as the dialect spells it.
-    fn encode<E: Wire>(&self, request: &E) -> Result<Full<Bytes>, Error> {
+    /// Posts a request as the dialect spells it.
+    async fn post<E: Wire>(&self, request: &E) -> Result<Response<Incoming>, Error> {
         let spelled = request.spell(self.dialect);
-        serde_json::to_vec(spelled.as_ref().unwrap_or(request))
-            .map(Full::from)
-            .map_err(Error::Encode)
+        let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).map_err(Error::Encode)?;
+        self.execute(Method::POST, E::PATH, Full::from(body), request.conversation())
+            .await
     }
 
     async fn timed<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -239,16 +222,36 @@ impl Client {
             .map_err(|_| Error::Timeout)?
     }
 
-    async fn execute(&self, method: Method, path: &str, body: Full<Bytes>) -> Result<Response<Incoming>, Error> {
+    async fn execute(
+        &self,
+        method: Method,
+        path: &str,
+        body: Full<Bytes>,
+        conversation: Option<u64>,
+    ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
         *request.method_mut() = method;
         *request.uri_mut() = format!("{}{path}", self.base)
             .parse()
             .map_err(|_| Error::Config(format!("invalid URL for {path}")))?;
-        *request.headers_mut() = self.headers.clone();
-        request
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let headers = request.headers_mut();
+        *headers = self.headers.clone();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if let Some(key) = &self.key {
+            let (name, bearer) = self.dialect.auth_header();
+            let value = if bearer {
+                format!("Bearer {key}")
+            } else {
+                key.to_string()
+            };
+            let mut value = HeaderValue::try_from(value)
+                .map_err(|_| Error::Config("API key is not a valid header value".into()))?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        if let (Some(name), Some(conversation)) = (self.dialect.session_header(), conversation) {
+            headers.insert(name, HeaderValue::from(conversation));
+        }
 
         let response = self.http.request(request).await.map_err(Error::Request)?;
         let status = response.status();

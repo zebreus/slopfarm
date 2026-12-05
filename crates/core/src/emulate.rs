@@ -23,7 +23,7 @@ pub(crate) type Upstream<T> = Pin<Box<dyn Stream<Item = Result<T, slopfarm_upstr
 
 /// A request that the gateway can adapt to providers.
 pub(crate) trait Emulate:
-    Wire + Clone + Sync + Endpoint<Response: Fix + Normalize, Chunk: Fix + Normalize + Unpin>
+    Wire + Clone + Sync + Endpoint<Response: Whole + Normalize, Chunk: Piece + Normalize + Unpin>
 {
     /// Rewrites the request for the provider as far as possible, and notes in the plan
     /// what the answer needs.
@@ -91,10 +91,10 @@ pub(crate) fn plan<E: Emulate>(
         copies: 1,
         ..Plan::default()
     };
-    if capabilities.first_missing(request.features_when(stream)).is_none() {
+    let used = request.features_when(stream);
+    if capabilities.first_missing(used.iter().copied()).is_none() {
         return Ok((None, plan));
     }
-    let used = request.features_when(stream);
     let lacks = |feature| !capabilities.supports(feature);
     let structured = used.contains(&Feature::StructuredStreaming) && lacks(Feature::StructuredStreaming);
     if stream && (lacks(Feature::Streaming) || structured) {
@@ -205,6 +205,11 @@ impl Emulate for ChatRequest {
         {
             self.max_completion_tokens = Some(self.max_completion_tokens.map_or(max, |m| m.min(max)));
         }
+        // Before text parts are flattened, which keeps parts with a breakpoint.
+        let caching = self.features().contains(&PromptCaching);
+        drop_hint(capabilities, plan, PromptCaching, caching, || {
+            without_prompt_caching(self)
+        });
         for message in &mut self.messages {
             if lacks(DeveloperRole) && message.role == Role::Developer {
                 message.role = Role::System;
@@ -244,8 +249,6 @@ impl Emulate for ChatRequest {
         drop_hint(capabilities, p, MessageNames, names, || {
             s.messages.iter_mut().for_each(|m| m.name = None)
         });
-        let caching = s.features().contains(&PromptCaching);
-        drop_hint(capabilities, p, PromptCaching, caching, || without_prompt_caching(s));
     }
 }
 
@@ -390,13 +393,21 @@ pub(crate) trait Fix: Reported + Sized {
     fn as_function_call(&mut self) {}
     /// Gives all choices this index, for answers to one of several copies.
     fn reindex(&mut self, index: u32);
+}
+
+/// A whole answer, which the answers to copies of a request merge into.
+pub(crate) trait Whole: Fix {
+    /// Moves the choices of another answer into this one.
+    fn absorb(&mut self, other: Self);
+}
+
+/// A chunk of a streamed answer, of which the gateway makes more.
+pub(crate) trait Piece: Fix {
     fn set_id(&mut self, id: &str);
     /// The same object without choices and usage.
     fn empty_like(&self) -> Self;
-    /// Adds text to a choice.
+    /// Adds a choice with text.
     fn push_text(&mut self, index: u32, text: String);
-    /// Moves the choices of another answer into this one.
-    fn absorb(&mut self, other: Self);
 }
 
 /// Applies the plan to a whole answer.
@@ -418,7 +429,7 @@ pub(crate) fn fix_whole<T: Fix>(plan: &Plan, answer: &mut T) {
 }
 
 /// Answers to several copies of a request as one answer with several choices.
-pub(crate) fn merge<T: Fix>(answers: Vec<T>) -> Option<T> {
+pub(crate) fn merge<T: Whole>(answers: Vec<T>) -> Option<T> {
     let mut answers = answers.into_iter().zip(0..);
     let (mut merged, _) = answers.next()?;
     merged.reindex(0);
@@ -450,6 +461,9 @@ pub(crate) fn add_usage(into: &mut Usage, more: &Usage) {
         let into = into.completion_tokens_details.get_or_insert_default();
         add(&mut into.reasoning_tokens, details.reasoning_tokens);
         add(&mut into.audio_tokens, details.audio_tokens);
+    }
+    if let Some(cost) = more.cost {
+        *into.cost.get_or_insert(0.0) += cost;
     }
 }
 
@@ -537,7 +551,7 @@ pub(crate) struct Fixed<T> {
     done: bool,
 }
 
-impl<T: Fix> Fixed<T> {
+impl<T: Piece> Fixed<T> {
     pub(crate) fn new(chunks: Upstream<T>, plan: Plan, choices: u32, wants_usage: bool) -> Self {
         let stops = Stops {
             stops: plan.stops.clone(),
@@ -556,7 +570,7 @@ impl<T: Fix> Fixed<T> {
     }
 }
 
-impl<T: Fix + Unpin> Stream for Fixed<T> {
+impl<T: Piece + Unpin> Stream for Fixed<T> {
     type Item = Result<T, slopfarm_upstream::Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -646,7 +660,7 @@ impl<T> FanIn<T> {
     }
 }
 
-impl<T: Fix + Unpin> Stream for FanIn<T> {
+impl<T: Piece + Unpin> Stream for FanIn<T> {
     type Item = Result<T, slopfarm_upstream::Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -754,7 +768,9 @@ impl Fix for ChatCompletionChunk {
     fn reindex(&mut self, index: u32) {
         self.choices.iter_mut().for_each(|choice| choice.index = index);
     }
+}
 
+impl Piece for ChatCompletionChunk {
     fn set_id(&mut self, id: &str) {
         id.clone_into(&mut self.id);
     }
@@ -786,10 +802,6 @@ impl Fix for ChatCompletionChunk {
             logprobs: None,
             extra: Extra::new(),
         });
-    }
-
-    fn absorb(&mut self, other: Self) {
-        self.choices.extend(other.choices);
     }
 }
 
@@ -828,35 +840,9 @@ impl Fix for ChatCompletion {
     fn reindex(&mut self, index: u32) {
         self.choices.iter_mut().for_each(|choice| choice.index = index);
     }
+}
 
-    fn set_id(&mut self, id: &str) {
-        id.clone_into(&mut self.id);
-    }
-
-    fn empty_like(&self) -> Self {
-        Self {
-            id: self.id.clone(),
-            object: self.object.clone(),
-            created: self.created,
-            model: self.model.clone(),
-            choices: Vec::new(),
-            usage: None,
-            system_fingerprint: self.system_fingerprint.clone(),
-            service_tier: self.service_tier.clone(),
-            metadata: None,
-            moderation: None,
-            extra: Extra::new(),
-        }
-    }
-
-    fn push_text(&mut self, index: u32, text: String) {
-        if let Some(choice) = self.choices.iter_mut().find(|c| c.index == index)
-            && let Some(Content::Text(content)) = &mut choice.message.content
-        {
-            content.push_str(&text);
-        }
-    }
-
+impl Whole for ChatCompletion {
     fn absorb(&mut self, other: Self) {
         self.choices.extend(other.choices);
     }
@@ -872,7 +858,15 @@ impl Fix for Completion {
     fn reindex(&mut self, index: u32) {
         self.choices.iter_mut().for_each(|choice| choice.index = index);
     }
+}
 
+impl Whole for Completion {
+    fn absorb(&mut self, other: Self) {
+        self.choices.extend(other.choices);
+    }
+}
+
+impl Piece for Completion {
     fn set_id(&mut self, id: &str) {
         id.clone_into(&mut self.id);
     }
@@ -899,10 +893,6 @@ impl Fix for Completion {
             extra: Extra::new(),
         });
     }
-
-    fn absorb(&mut self, other: Self) {
-        self.choices.extend(other.choices);
-    }
 }
 
 #[cfg(test)]
@@ -910,9 +900,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn reported_costs_add_up() {
+        let usage = |cost: f64| -> Usage {
+            serde_json::from_value(json!({"prompt_tokens": 1, "completion_tokens": 2, "cost": cost})).unwrap()
+        };
+        let mut total = usage(0.25);
+        add_usage(&mut total, &usage(0.5));
+        assert_eq!((total.prompt_tokens, total.completion_tokens), (2, 4));
+        assert_eq!(total.cost, Some(0.75));
+    }
+
     fn stops(stops: &[&str]) -> Stops {
         Stops {
-            stops: stops.iter().map(|s| s.to_string()).collect(),
+            stops: stops.iter().map(ToString::to_string).collect(),
             ..Stops::default()
         }
     }
@@ -968,6 +969,18 @@ mod tests {
     }
 
     #[test]
+    fn breakpoints_go_before_text_parts_are_flattened() {
+        let request: ChatRequest = serde_json::from_value(json!({"model": "m", "messages": [{"role": "user",
+            "content": [{"type": "text", "text": "hi", "prompt_cache_breakpoint": {"mode": "explicit"}}]}]}))
+        .unwrap();
+        use Feature::*;
+        let (adapted, plan) =
+            super::plan(&request, &Capabilities::without([ContentParts, PromptCaching]), false).unwrap();
+        assert_eq!(adapted.unwrap().messages[0].content, Some(Content::Text("hi".into())));
+        assert_eq!(plan.ignored, [PromptCaching]);
+    }
+
+    #[test]
     fn plans_rewrite_drop_and_refuse() {
         let request: ChatRequest = serde_json::from_value(json!({
             "model": "m", "n": 3, "stop": "END", "seed": 1, "temperature": 0.2, "max_completion_tokens": 50,
@@ -1016,7 +1029,7 @@ mod tests {
         assert_eq!(adapted["messages"][2]["role"], "tool");
         assert_eq!(adapted["messages"][2]["tool_call_id"], "call_function_1");
 
-        let mut logprobs = request.clone();
+        let mut logprobs = request;
         logprobs.logprobs = Some(true);
         assert_eq!(
             super::plan(&logprobs, &Capabilities::without([Logprobs]), false).unwrap_err(),

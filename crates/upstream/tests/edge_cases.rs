@@ -1,5 +1,7 @@
 //! The client against providers that misbehave.
 
+mod common;
+
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -10,14 +12,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, post};
 use futures_util::{Stream, StreamExt};
 use serde_json::{Value, json};
-use slopfarm_types::{ChatRequest, FinishReason, Message, Role};
+use slopfarm_types::{FinishReason, Role};
 use slopfarm_upstream::{Client, Error, Method};
 
+use common::{chunk, request};
+
 async fn serve(router: Router) -> Client {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Client::new(&format!("http://{addr}/v1")).unwrap()
+    Client::new(&common::serve(router).await).unwrap()
 }
 
 fn chat(router_handler: axum::routing::MethodRouter) -> Router {
@@ -26,14 +27,6 @@ fn chat(router_handler: axum::routing::MethodRouter) -> Router {
 
 fn event_stream(body: impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(body)).into_response()
-}
-
-fn chunk(content: &str) -> String {
-    json!({"id": "c", "choices": [{"index": 0, "delta": {"content": content}}]}).to_string()
-}
-
-fn request() -> ChatRequest {
-    ChatRequest::new("m", vec![Message::user("hi")])
 }
 
 #[tokio::test]
@@ -82,26 +75,6 @@ async fn comments_keep_a_stream_alive() {
         chunks[0].as_ref().unwrap().choices[0].delta.content.as_deref(),
         Some("late")
     );
-}
-
-#[tokio::test]
-async fn rate_limits_keep_retry_after() {
-    let client = serve(chat(post(|| async {
-        let body = json!({"error": {"message": "slow down", "type": "rate_limit_error"}}).to_string();
-        (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "7")], body)
-    })))
-    .await;
-    let Err(Error::Api {
-        status,
-        retry_after,
-        body,
-    }) = client.send(&mut request()).await
-    else {
-        panic!()
-    };
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(retry_after.unwrap(), "7");
-    assert_eq!(body.message, "slow down");
 }
 
 #[tokio::test]
@@ -175,6 +148,12 @@ async fn error_object_in_a_successful_answer() {
         matches!(client.send(&mut request()).await, Err(Error::Reported(body)) if body.message == "quota exceeded")
     );
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Reported(_))));
+    let client = serve(Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async { axum::Json(json!({"error": {"message": "no key"}})) }),
+    ))
+    .await;
+    assert!(matches!(client.models().await, Err(Error::Reported(body)) if body.message == "no key"));
 }
 
 #[tokio::test]
@@ -233,7 +212,7 @@ async fn refusals_stream_as_typed_deltas() {
             json!({"id": "r", "choices": [{"index": 0, "delta": {"refusal": "I can't help with that."}}]}),
             json!({"id": "r", "choices": [{"index": 0, "delta": {}, "finish_reason": "content_filter"}]}),
         ];
-        let body: String = events.iter().map(|e| format!("data: {e}\n\n")).collect::<String>() + "data: [DONE]\n\n";
+        let body = events.iter().fold(String::new(), |body, e| body + &format!("data: {e}\n\n")) + "data: [DONE]\n\n";
         event_stream(futures_util::stream::iter([Ok(Bytes::from(body))]))
     })))
     .await;

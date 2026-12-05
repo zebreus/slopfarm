@@ -11,6 +11,26 @@ use serde::Deserialize;
 /// The configuration that applies when there is no configuration file.
 pub const BUILTIN: &str = include_str!("builtin.toml");
 
+/// Whether a name matches a pattern of the configuration: alternatives separated by
+/// `|`, in which `*` stands for any text, such as `smart|go/*` or `*/kimi-*`.
+pub(crate) fn matches(pattern: &str, name: &str) -> bool {
+    pattern.split('|').any(|alternative| {
+        let mut parts = alternative.split('*');
+        let Some(mut rest) = parts.next().and_then(|first| name.strip_prefix(first)) else {
+            return false;
+        };
+        let mut parts: Vec<_> = parts.collect();
+        let Some(last) = parts.pop() else {
+            return rest.is_empty();
+        };
+        for part in parts {
+            let Some(at) = rest.find(part) else { return false };
+            rest = &rest[at + part.len()..];
+        }
+        rest.ends_with(last)
+    })
+}
+
 /// The configuration of slopfarm. See [`BUILTIN`] for a commented example.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +41,10 @@ pub struct Config {
     /// The log filter, such as `info` or `info,slopfarm_core=debug`.
     #[serde(default = "info")]
     pub log: String,
+    /// Whether secrets in requests, such as API keys, are replaced by placeholders of
+    /// the same format before they reach a provider, and put back in the answers.
+    #[serde(default = "yes")]
+    pub hide_secrets: bool,
     #[serde(default)]
     pub database: Database,
     #[serde(default)]
@@ -32,6 +56,47 @@ pub struct Config {
     /// The consumers allowed to use the API. Without clients, the API is open.
     #[serde(default)]
     pub clients: BTreeMap<String, Client>,
+    /// What models cost, by patterns of `<provider>/<model>`. They take precedence over
+    /// the prices that providers publish, which slopfarm knows for some.
+    #[serde(default)]
+    pub prices: BTreeMap<String, Price>,
+    #[serde(default)]
+    pub budgets: Budgets,
+}
+
+/// Rolling budgets, by patterns of model names.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budgets {
+    /// For the `<provider>/<model>` that answers, such as to keep to a provider's own
+    /// limits: the most its requests may cost in USD within windows such as `1h`. Past a
+    /// limit, an alias tries its next target.
+    #[serde(default)]
+    pub upstream: BTreeMap<String, BTreeMap<String, f64>>,
+    /// For the models as consumers request them: aliases and `<provider>/<model>`.
+    #[serde(default)]
+    pub downstream: BTreeMap<String, Budget>,
+}
+
+/// The most the requests for some models may cost.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Budget {
+    /// Past a limit, the models answer at this pace in characters per second, one
+    /// request at a time, instead of refusing requests.
+    pub chars_per_second: Option<f64>,
+    /// The most the requests may cost in USD within windows such as `1m` or `1h`.
+    #[serde(flatten)]
+    pub limits: BTreeMap<String, f64>,
+}
+
+/// What a model costs, in USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    /// Input tokens from the provider's cache; the input price if not given.
+    pub cached_input: Option<f64>,
 }
 
 /// The request journal.
@@ -73,6 +138,30 @@ pub struct Provider {
     /// Features the provider has, although its dialect says otherwise.
     #[serde(default)]
     pub supports: Vec<slopfarm_upstream::Feature>,
+    /// How much the requests to the provider count against budgets, as a multiple of
+    /// what they cost.
+    #[serde(default)]
+    pub cost_multiplier: CostMultiplier,
+}
+
+/// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
+/// that costs a fifth of the API price.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CostMultiplier {
+    /// For costs estimated from prices, when the answer reports none.
+    pub estimated: f64,
+    /// For costs that answers report.
+    pub reported: f64,
+}
+
+impl Default for CostMultiplier {
+    fn default() -> Self {
+        Self {
+            estimated: 1.0,
+            reported: 1.0,
+        }
+    }
 }
 
 impl Provider {
@@ -250,6 +339,10 @@ pub(crate) fn instant(datetime: &toml::value::Datetime) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).ok()?))
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn localhost() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8484))
 }
@@ -269,6 +362,28 @@ fn five_minutes() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patterns_match_names() {
+        let cases = [
+            ("smart", "smart", true),
+            ("smart", "smarter", false),
+            ("go/*", "go/kimi-k3", true),
+            ("go/*", "openrouter/go/x", false),
+            ("*", "anything", true),
+            ("*/kimi-*", "go/kimi-k3", true),
+            ("*/kimi-*", "go/glm-5.3", false),
+            ("openrouter/*:free", "openrouter/x/y:free", true),
+            ("openrouter/*:free", "openrouter/x/y", false),
+            ("a*a", "a", false),
+            ("coder|go/*", "coder", true),
+            ("coder|go/*", "go/glm-5.3", true),
+            ("coder|go/*", "smart", false),
+        ];
+        for (pattern, name, expected) in cases {
+            assert_eq!(matches(pattern, name), expected, "{pattern} {name}");
+        }
+    }
 
     #[test]
     fn builtin_configuration_is_valid() {

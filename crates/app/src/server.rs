@@ -5,21 +5,25 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use axum::Extension;
-use axum::http::HeaderMap;
 use dioxus::cli_config;
-use slopfarm_core::{BUILTIN, Config, DatabaseError, Gateway, Source, Store};
+use slopfarm_core::{BUILTIN, Config, DatabaseError, Gateway, Source, Spending, Store};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::api::{ClientRow, Dashboard, ModelRow, ProviderRow, RequestRow, Setup, Totals};
+use crate::api::{BudgetRow, ClientRow, Dashboard, ModelRow, PriceRow, ProviderRow, RequestRow, Setup, Totals};
 
-const USAGE: &str = "usage: slopfarm [CONFIG]\n";
+const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub fn launch() {
-    let path = arguments().unwrap_or_else(|code| std::process::exit(code));
+    let (path, check) = arguments().unwrap_or_else(|code| std::process::exit(code));
     let (config, source) = Config::load(path.as_deref()).unwrap_or_else(|error| fail(error));
+    if check {
+        config.check().unwrap_or_else(|error| fail(error));
+        println!("{source} is valid");
+        return;
+    }
     init_logging(&config.log).unwrap_or_else(|error| fail(format!("invalid log filter {:?}: {error}", config.log)));
     let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|error| fail(error));
     if let Err(error) = runtime.block_on(serve(config, source)) {
@@ -28,16 +32,18 @@ pub fn launch() {
     }
 }
 
-/// The configuration file from the command line, or the exit code.
-fn arguments() -> Result<Option<PathBuf>, i32> {
+/// The configuration file from the command line, and whether only to check it; or
+/// the exit code.
+fn arguments() -> Result<(Option<PathBuf>, bool), i32> {
     let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
-        (None, _) => Ok(None),
-        (Some(arg), None) if arg == "-h" || arg == "--help" => {
+    match (args.next(), args.next(), args.next()) {
+        (None, ..) => Ok((None, false)),
+        (Some(arg), None, _) if arg == "-h" || arg == "--help" => {
             print!("{}", help());
             Err(0)
         }
-        (Some(arg), None) if !arg.to_string_lossy().starts_with('-') => Ok(Some(arg.into())),
+        (Some(arg), None, _) if !arg.to_string_lossy().starts_with('-') => Ok((Some(arg.into()), false)),
+        (Some(arg), Some(path), None) if arg == "--check" => Ok((Some(path.into()), true)),
         _ => {
             eprint!("{USAGE}");
             Err(2)
@@ -52,7 +58,8 @@ fn help() -> String {
     format!(
         "slopfarm, an OpenAI-compatible LLM gateway\n\n{USAGE}\n\
          CONFIG is a TOML file. Without it, slopfarm reads the first of\n{}\n\
-         and else uses the builtin configuration, which follows.\n\n{BUILTIN}",
+         and else uses the builtin configuration, which follows. --check checks\n\
+         CONFIG without reading or creating the files it names.\n\n{BUILTIN}",
         paths.join("\n"),
     )
 }
@@ -82,8 +89,8 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     let store = Store::open(&config.database_path()).await?;
     let (journal, writer) = store.journal(config.keep())?;
     let writer = tokio::spawn(writer);
-    let state = Arc::new(State::new(&config, &source, store.clone()));
-    let gateway = Gateway::new(&config, journal, store)?;
+    let gateway = Gateway::new(&config, journal, store.clone())?;
+    let state = Arc::new(State::new(&config, &source, store, gateway.spending()));
     let app = dioxus::server::router(crate::ui::App)
         .layer(Extension(state))
         .merge(slopfarm_downstream::router(gateway));
@@ -120,18 +127,26 @@ async fn shutdown() {
 /// What the dashboard needs on the server.
 pub struct State {
     store: Store,
-    source: String,
-    clients: Vec<ClientRow>,
-    providers: Vec<ProviderRow>,
-    aliases: Vec<(String, Vec<String>)>,
-    keep_days: Option<u32>,
+    spending: Spending,
+    setup: Setup,
 }
 
 impl State {
-    fn new(config: &Config, source: &Source, store: Store) -> Self {
-        Self {
-            store,
+    fn new(config: &Config, source: &Source, store: Store, spending: Spending) -> Self {
+        let setup = Setup {
             source: source.to_string(),
+            prices: config
+                .price_list()
+                .into_iter()
+                .map(|listed| PriceRow {
+                    pattern: listed.pattern,
+                    input: listed.price.input,
+                    output: listed.price.output,
+                    cached_input: listed.price.cached_input,
+                    published: listed.published,
+                })
+                .collect(),
+            hide_secrets: config.hide_secrets,
             clients: config
                 .clients
                 .iter()
@@ -151,6 +166,7 @@ impl State {
                     has_key: p.api_key_file.is_some(),
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
+                    cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                 })
                 .collect(),
             aliases: config
@@ -159,23 +175,17 @@ impl State {
                 .map(|(alias, targets)| (alias.clone(), targets.list().to_vec()))
                 .collect(),
             keep_days: config.database.keep_days,
-        }
+        };
+        Self { store, spending, setup }
     }
 
-    pub async fn dashboard(&self, headers: &HeaderMap) -> Result<Dashboard, DatabaseError> {
+    pub async fn dashboard(&self) -> Result<Dashboard, DatabaseError> {
         let now = SystemTime::now();
         let day = now - Duration::from_secs(24 * 60 * 60);
         let ms = |d: Duration| d.as_millis() as u64;
         let totals = self.store.totals(day).await?;
         Ok(Dashboard {
-            setup: Setup {
-                source: self.source.clone(),
-                base_url: base_url(headers),
-                clients: self.clients.clone(),
-                providers: self.providers.clone(),
-                aliases: self.aliases.clone(),
-                keep_days: self.keep_days,
-            },
+            setup: self.setup.clone(),
             day: Totals {
                 requests: totals.requests,
                 errors: totals.errors,
@@ -183,6 +193,7 @@ impl State {
                 completion_tokens: totals.completion_tokens,
                 mean_ttft_ms: totals.mean_ttft.map(ms),
                 mean_duration_ms: totals.mean_duration.map(ms),
+                cost: totals.cost,
             },
             models: self
                 .store
@@ -194,6 +205,7 @@ impl State {
                     requests: m.requests,
                     prompt_tokens: m.prompt_tokens,
                     completion_tokens: m.completion_tokens,
+                    cost: m.cost,
                 })
                 .collect(),
             recent: self
@@ -216,16 +228,26 @@ impl State {
                     ttft_ms: r.ttft.map(ms),
                     duration_ms: ms(r.duration),
                     attempts: r.attempts,
+                    cost: r.cost,
+                    throttled: r.throttled,
                 })
                 .collect(),
+            budgets: self
+                .spending
+                .status()
+                .await?
+                .into_iter()
+                .map(|b| BudgetRow {
+                    pattern: b.pattern,
+                    upstream: b.upstream,
+                    windows: b.windows,
+                    chars_per_second: b.chars_per_second,
+                    exceeded: b.exceeded,
+                    answering: b.answering,
+                    waiting: b.waiting,
+                })
+                .collect(),
+            hidden: self.store.hidden_secrets().await?,
         })
     }
-}
-
-/// The API's base URL as the browser reached the dashboard, also behind a proxy.
-fn base_url(headers: &HeaderMap) -> String {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let host = header("x-forwarded-host").or(header("host")).unwrap_or("localhost");
-    let scheme = header("x-forwarded-proto").unwrap_or("http");
-    format!("{scheme}://{host}/v1")
 }

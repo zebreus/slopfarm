@@ -5,17 +5,18 @@
 //! reaches a provider in a form its documentation rules out, and that the consumer gets
 //! a complete answer or a clear `unsupported_feature` refusal.
 
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Config, Gateway, Source, Store};
-use tower::ServiceExt;
+
+use common::{Setup, events, serve, sse, temp_dir};
 
 /// Why a provider's documentation rules out a request, if it does.
 type Rules = fn(&Value) -> Option<&'static str>;
@@ -334,6 +335,11 @@ fn openrouter(b: &Value) -> Option<&'static str> {
     )])
 }
 
+/// Seen live on 2026-12-05: `n` above 1 is rejected, on every model.
+fn opencode(b: &Value) -> Option<&'static str> {
+    first([(n_above_one(b), "`n` above 1 is rejected")])
+}
+
 /// [OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/).
 fn vllm(b: &Value) -> Option<&'static str> {
     first([(has(b, &["user"]), "`user` is ignored")])
@@ -394,6 +400,46 @@ fn cohere(b: &Value) -> Option<&'static str> {
         (
             has(b, &["reasoning_effort"]) && b["reasoning_effort"] != "none" && b["reasoning_effort"] != "high",
             "`reasoning_effort` is `none` or `high`",
+        ),
+    ])
+}
+
+/// [OpenAI SDK](https://platform.minimax.io/docs/api-reference/text-openai-api): request
+/// parameters, `n` only 1, text, image and video parts, function tools; `service_tier`
+/// from the [pricing](https://platform.minimax.io/docs/pricing/overview).
+fn minimax(b: &Value) -> Option<&'static str> {
+    let listed = [
+        "model",
+        "messages",
+        "thinking",
+        "reasoning_effort",
+        "reasoning_split",
+        "stream",
+        "stream_options",
+        "max_completion_tokens",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "tools",
+        "service_tier",
+    ];
+    let efforts = ["low", "medium", "high", "xhigh", "max"];
+    let parts = ["text", "image_url", "video_url"];
+    first([
+        (unlisted(b, &listed), "not a supported parameter"),
+        (
+            has(b, &["reasoning_effort"]) && !efforts.iter().any(|e| b["reasoning_effort"] == *e),
+            "`reasoning_effort` from `low` to `max`",
+        ),
+        (
+            part_types(b).iter().any(|t| !parts.contains(&t.as_str())),
+            "only text, image and video parts",
+        ),
+        (
+            b["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["type"] != "function")),
+            "only function tools",
         ),
     ])
 }
@@ -546,7 +592,7 @@ fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 20] = [
+const PROVIDERS: [(&str, Rules); 22] = [
     ("generic", generic),
     ("openai", openai),
     ("anthropic", anthropic),
@@ -558,9 +604,11 @@ const PROVIDERS: [(&str, Rules); 20] = [
     ("together", together),
     ("fireworks", fireworks),
     ("openrouter", openrouter),
+    ("opencode", opencode),
     ("vllm", vllm),
     ("perplexity", perplexity),
     ("cohere", cohere),
+    ("minimax", minimax),
     ("lmstudio", lmstudio),
     ("vercel", vercel),
     ("ollama", ollama),
@@ -602,6 +650,7 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
             json!({"prediction": {"type": "content", "content": "ok"}}),
         ),
         ("reasoning_effort", json!({"reasoning_effort": "medium"})),
+        ("no_reasoning", json!({"reasoning_effort": "none"})),
         ("verbosity", json!({"verbosity": "low"})),
         ("prompt_cache_key", json!({"prompt_cache_key": "k"})),
         ("web_search", json!({"web_search_options": {}})),
@@ -676,23 +725,13 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
 /// The URL of an image on a local server, for providers whose images the gateway fetches.
 async fn serve_image() -> String {
     let image = axum::routing::get(|| async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG"[..]) });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/a.png", image))
-            .await
-            .unwrap()
-    });
-    format!("http://{addr}/a.png")
-}
-
-fn sse(events: Vec<Value>) -> Response {
-    let body = events.iter().map(|e| format!("data: {e}\n\n")).collect::<String>() + "data: [DONE]\n\n";
-    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    serve(Router::new().route("/a.png", image))
+        .await
+        .replace("/v1", "/a.png")
 }
 
 /// A provider that answers what its documentation allows and records what it does not.
-async fn serve(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> String {
+fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
     let answer = move |axum::Json(body): axum::Json<Value>| async move {
         if let Some(reason) = rules(&body) {
             broken.lock().unwrap().push(format!("{reason}: {body}"));
@@ -720,14 +759,7 @@ async fn serve(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> String {
         axum::Json(json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m", "usage": usage, "choices": choices}))
             .into_response()
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/v1/chat/completions", post(answer)))
-            .await
-            .unwrap()
-    });
-    format!("http://{addr}/v1")
+    Router::new().route("/v1/chat/completions", post(answer))
 }
 
 /// What the consumer got, if it is neither a complete answer nor a clean refusal.
@@ -736,8 +768,8 @@ async fn check(response: Response, stream: bool, choices: u64) -> Option<String>
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes).into_owned();
     if status == StatusCode::BAD_REQUEST {
-        let error: Value = serde_json::from_str(&text).ok()?;
-        return (error["error"]["code"] != "unsupported_feature").then_some(text);
+        let refused = serde_json::from_str::<Value>(&text).is_ok_and(|e| e["error"]["code"] == "unsupported_feature");
+        return (!refused).then_some(text);
     }
     if status != StatusCode::OK {
         return Some(format!("{status}: {text}"));
@@ -746,9 +778,8 @@ async fn check(response: Response, stream: bool, choices: u64) -> Option<String>
         if !text.ends_with("data: [DONE]\n\n") {
             return Some(text);
         }
-        let mut seen: Vec<u64> = text
-            .split_terminator("\n\n")
-            .filter_map(|e| e.strip_prefix("data: "))
+        let mut seen: Vec<u64> = events(&text)
+            .into_iter()
             .filter(|e| *e != "[DONE]")
             .flat_map(|e| {
                 serde_json::from_str::<Value>(e).unwrap()["choices"]
@@ -773,48 +804,46 @@ async fn check(response: Response, stream: bool, choices: u64) -> Option<String>
     (indices != (0..choices).collect::<Vec<_>>()).then(|| format!("choices {indices:?}: {text}"))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn no_request_breaks_a_documented_rule() {
     let broken = Arc::new(Mutex::new(Vec::new()));
     let mut config = String::new();
     for (name, rules) in PROVIDERS {
-        let base = serve(rules, Arc::clone(&broken)).await;
+        let base = serve(provider(rules, Arc::clone(&broken))).await;
         config += &format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"{name}\"\n");
     }
-    let config = Config::parse(&config, Source::Builtin).unwrap();
-    let dir = std::env::temp_dir().join(format!("slopfarm-dialects-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let store = Store::open(&dir.join("journal.db")).await.unwrap();
-    let (journal, writer) = store.journal(None).unwrap();
-    tokio::spawn(writer);
-    let api = slopfarm_downstream::router(Gateway::new(&config, journal, store).unwrap());
+    let setup = Arc::new(Setup::new((), temp_dir(), &config).await);
     let image = serve_image().await;
 
-    let mut failures = Vec::new();
-    let mut refused = 0;
-    for (name, _) in PROVIDERS {
-        for (label, extra) in requests(&image) {
-            for stream in [false, true] {
-                if label == "stream_usage" && !stream {
-                    continue;
-                }
-                let mut body = json!({"model": format!("{name}/m"), "messages": [{"role": "user", "content": "hi"}], "stream": stream});
-                body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-                let choices = body["n"].as_u64().unwrap_or(1);
-                let request = Request::post("/v1/chat/completions")
-                    .body(Body::from(body.to_string()))
-                    .unwrap();
-                let response = api.clone().oneshot(request).await.unwrap();
-                refused += u32::from(response.status() == StatusCode::BAD_REQUEST);
-                if let Some(problem) = check(response, stream, choices).await {
-                    failures.push(format!("{name} {label} stream={stream}: {problem}"));
+    // The providers at once, each with its requests one after another.
+    let checks = PROVIDERS.map(|(name, _)| {
+        let (setup, image) = (Arc::clone(&setup), image.clone());
+        tokio::spawn(async move {
+            let (mut failures, mut refused) = (Vec::new(), 0);
+            for (label, extra) in requests(&image) {
+                for stream in [false, true] {
+                    if label == "stream_usage" && !stream {
+                        continue;
+                    }
+                    let mut body = json!({"model": format!("{name}/m"), "messages": [{"role": "user", "content": "hi"}], "stream": stream});
+                    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                    let choices = body["n"].as_u64().unwrap_or(1);
+                    let response = setup.post(None, &body).await;
+                    refused += u32::from(response.status() == StatusCode::BAD_REQUEST);
+                    if let Some(problem) = check(response, stream, choices).await {
+                        failures.push(format!("{name} {label} stream={stream}: {problem}"));
+                    }
                 }
             }
-        }
-        if name == "generic" {
-            assert_eq!(refused, 0, "a provider without quirks gets the whole API");
-        }
+            if name == "generic" {
+                assert_eq!(refused, 0, "a provider without quirks gets the whole API");
+            }
+            failures
+        })
+    });
+    let mut failures = Vec::new();
+    for check in checks {
+        failures.extend(check.await.unwrap());
     }
     let broken = broken.lock().unwrap();
     assert!(

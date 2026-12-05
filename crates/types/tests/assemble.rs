@@ -1,20 +1,11 @@
 //! A stream cut into small pieces assembles back into the whole answer.
 
+mod common;
+
 use serde_json::Value;
 use slopfarm_types::*;
 
-fn strip_nulls(value: Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(k, v)| (k, strip_nulls(v)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.into_iter().map(strip_nulls).collect()),
-        other => other,
-    }
-}
+use common::strip_nulls;
 
 /// Pieces of at most three characters.
 fn pieces(text: &str) -> Vec<String> {
@@ -129,11 +120,44 @@ fn streams_assemble_into_the_whole_answer() {
         .unwrap(),
     );
     for (i, answer) in answers.iter().enumerate() {
-        let assembled = ChatRequest::assemble(explode(answer)).unwrap();
+        let mut assembled = None;
+        for chunk in explode(answer) {
+            ChatRequest::accumulate(&mut assembled, chunk);
+        }
+        let assembled = assembled.unwrap();
         assert_eq!(
             strip_nulls(serde_json::to_value(&assembled).unwrap()),
             strip_nulls(serde_json::to_value(answer).unwrap()),
             "answer #{i}"
         );
     }
+}
+
+#[test]
+fn text_completion_streams_keep_each_choice_and_its_logprobs_once() {
+    let chunk = |index: u32, text: &str| -> Completion {
+        serde_json::from_value(serde_json::json!({
+            "id": "c", "object": "text_completion", "created": 1, "model": "m",
+            "choices": [{"index": index, "text": text, "finish_reason": null,
+                "logprobs": {"tokens": [text], "token_logprobs": [-0.5], "text_offset": [0]}}]
+        }))
+        .unwrap()
+    };
+    let mut whole = None;
+    for piece in [chunk(0, "Hel"), chunk(1, "Bye"), chunk(0, "lo")] {
+        CompletionRequest::accumulate(&mut whole, piece);
+    }
+    let choices: Vec<_> = whole
+        .unwrap()
+        .choices
+        .into_iter()
+        .map(|c| (c.text, c.logprobs.unwrap().tokens.unwrap()))
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("Hello".to_owned(), vec!["Hel".to_owned(), "lo".to_owned()]),
+            ("Bye".to_owned(), vec!["Bye".to_owned()])
+        ]
+    );
 }

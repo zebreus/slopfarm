@@ -1,0 +1,13 @@
+# The prices that providers publish for their APIs, in USD per million tokens, by the
+# dialect of the provider and by the model as the provider names it, or a pattern in
+# which `*` stands for any text. slopfarm estimates what a request cost from them when the answer does
+# not say, as with subscription keys. Prices under [prices] in the configuration take
+# precedence.
+
+# https://platform.minimax.io/docs/pricing/overview as of 2026-12-04. MiniMax-M3 costs
+# twice as much above 512k input tokens, and 1.5 times as much with the `priority`
+# service tier; these are its standard prices up to 512k. The M2 series is not listed.
+[minimax]
+"MiniMax-M4" = { input = 0.80, output = 3.10, cached_input = 0.05 }
+"MiniMax-M3.1-Flash" = { input = 0.15, output = 0.60, cached_input = 0.015 }
+"MiniMax-M3" = { input = 0.30, output = 1.20, cached_input = 0.06 }

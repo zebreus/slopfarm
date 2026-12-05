@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -32,7 +31,6 @@ enum Inner<T: Normalize> {
         state: State,
         /// What normalization remembers across chunks.
         normal: T::State,
-        chunk: PhantomData<fn() -> T>,
     },
     /// A provider that ignored the stream flag and answered in one piece.
     Whole(Option<T>),
@@ -60,7 +58,6 @@ impl<T: Normalize> EventStream<T> {
             idle_timeout,
             state: State::Open,
             normal: T::State::default(),
-            chunk: PhantomData,
         };
         Self { inner }
     }
@@ -85,7 +82,6 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
                 idle_timeout,
                 state,
                 normal,
-                ..
             } => (body, decoder, silence, *idle_timeout, state, normal),
         };
         loop {
@@ -98,7 +94,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
                 State::Done => return Poll::Ready(None),
             };
             if let Some(event) = event {
-                match decode::<T>(event) {
+                match decode::<T>(&event) {
                     Next::Skip => continue,
                     Next::Done => {
                         *state = State::Done;
@@ -148,7 +144,7 @@ enum Next<T> {
     Done,
 }
 
-fn decode<T: DeserializeOwned>(event: Event<'_>) -> Next<T> {
+fn decode<T: DeserializeOwned>(event: &Event<'_>) -> Next<T> {
     let data = event.data.trim_ascii();
     if data == b"[DONE]" {
         return Next::Done;

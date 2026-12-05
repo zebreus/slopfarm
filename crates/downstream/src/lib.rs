@@ -38,20 +38,6 @@ pub trait Service: Send + Sync + 'static {
     /// Establishes the caller from the bearer token of a request.
     fn authenticate(&self, api_key: Option<&str>) -> Result<Self::Caller, Error>;
 
-    /// Answers a chat completion request.
-    fn chat(
-        &self,
-        caller: Self::Caller,
-        request: ChatRequest,
-    ) -> impl Future<Output = Result<Reply<ChatRequest>, Error>> + Send;
-
-    /// Answers a legacy text completion request.
-    fn completion(
-        &self,
-        caller: Self::Caller,
-        request: CompletionRequest,
-    ) -> impl Future<Output = Result<Reply<CompletionRequest>, Error>> + Send;
-
     /// Lists the models that the caller can use.
     fn models(&self, caller: Self::Caller) -> impl Future<Output = Result<ModelList, Error>> + Send;
 
@@ -99,8 +85,14 @@ impl<E: Endpoint> From<Answer<E>> for Reply<E> {
 /// The chunks of a streamed reply. An error ends the stream with an error event.
 pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 
+/// What answers the requests of an endpoint that generates text: chat completions and
+/// legacy text completions.
+pub trait Generate<E: Endpoint>: Service {
+    fn generate(&self, caller: Self::Caller, request: E) -> impl Future<Output = Result<Reply<E>, Error>> + Send;
+}
+
 /// The routes of the API below `/v1`.
-pub fn router<S: Service>(service: S) -> Router {
+pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S) -> Router {
     Router::new()
         .route(
             "/v1/chat/completions",
@@ -125,46 +117,16 @@ pub fn router<S: Service>(service: S) -> Router {
         .with_state(Arc::new(service))
 }
 
-/// An endpoint that generates text, routed to its method of the service.
-trait Generate: Endpoint + Sized {
-    fn generate<S: Service>(
-        service: &S,
-        caller: S::Caller,
-        request: Self,
-    ) -> impl Future<Output = Result<Reply<Self>, Error>> + Send;
-}
-
-impl Generate for ChatRequest {
-    fn generate<S: Service>(
-        service: &S,
-        caller: S::Caller,
-        request: Self,
-    ) -> impl Future<Output = Result<Reply<Self>, Error>> + Send {
-        service.chat(caller, request)
-    }
-}
-
-impl Generate for CompletionRequest {
-    fn generate<S: Service>(
-        service: &S,
-        caller: S::Caller,
-        request: Self,
-    ) -> impl Future<Output = Result<Reply<Self>, Error>> + Send {
-        service.completion(caller, request)
-    }
-}
-
-async fn generate<S: Service, E: Generate>(
+async fn generate<S: Generate<E>, E: Endpoint>(
     State(service): State<Arc<S>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Error> {
     let caller = service.authenticate(bearer(&headers))?;
-    let body =
-        body.map_err(|rejection| Error::new(rejection.status(), "invalid_request_error", rejection.body_text()))?;
+    let body = body?;
     let request: E =
         serde_json::from_slice(&body).map_err(|e| Error::bad_request(format!("invalid request body: {e}")))?;
-    let Reply { answer, ignored } = E::generate(&*service, caller, request).await?;
+    let Reply { answer, ignored } = service.generate(caller, request).await?;
     let mut response = match answer {
         Answer::Complete(response) => axum::Json(response).into_response(),
         Answer::Stream(chunks) => sse::response(chunks),
@@ -201,8 +163,7 @@ async fn stored<S: Service>(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Error> {
     let caller = service.authenticate(bearer(&headers))?;
-    let body =
-        body.map_err(|rejection| Error::new(rejection.status(), "invalid_request_error", rejection.body_text()))?;
+    let body = body?;
     let path = uri
         .path()
         .strip_prefix("/v1/chat/completions")

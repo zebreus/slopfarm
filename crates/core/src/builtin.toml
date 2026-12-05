@@ -7,8 +7,13 @@
 # Where the API (below /v1) and the dashboard listen.
 # listen = "127.0.0.1:8484"
 
-# The log filter. Logs go to the systemd journal when it is available.
+# The log filter. Logs go to the systemd journal when slopfarm runs as a service,
+# else to stdout.
 # log = "info"
+
+# Secrets in requests, such as API keys, reach providers only as placeholders of the
+# same format, and answers get them back. The database keeps the replacements.
+# hide_secrets = true
 
 # The request journal: one record per request, without prompts or answers.
 # [database]
@@ -33,12 +38,47 @@ base_url = "http://127.0.0.1:11434/v1"
 # dialect = "ollama"
 # lacks = ["logprobs"]
 # supports = ["audio_output"]
+# How much the requests count against budgets, as a multiple of what they cost:
+# `estimated` from prices, when the answer reports no cost, and `reported` by answers.
+# A subscription key, for example, costs a fraction of the API price:
+# cost_multiplier = { estimated = 0.2, reported = 1 }
 
 # Aliases name a `<provider>/<model>`, or a list of them to try in order when a
 # provider fails: it is unreachable, too slow, overloaded, or rejects the key.
 # [aliases]
 # fast = "ollama/qwen3.5:2b"
 # smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]
+
+# Patterns of model names, under [prices] and [budgets] and in the `models` of clients:
+# alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
+# `*/kimi-*` or `fast|smart`.
+
+# What models cost, for budgets, in USD per million tokens, by patterns of
+# `<provider>/<model>`; the longest pattern that matches counts. The cost that
+# OpenRouter, Requesty and OpenCode report counts instead; a request that OpenCode Go's
+# subscription covers costs its share of the 10 USD a month. Without a price here, the
+# price the provider publishes counts, which slopfarm knows for MiniMax.
+# [prices]
+# "ollama/*" = { input = 0, output = 0 }
+# "openai/gpt-5" = { input = 1.25, output = 10, cached_input = 0.125 }
+
+# Rolling budgets: the most requests may cost within windows such as 30s, 1m, 10m, 1h
+# or 1d, in USD. The models that match a pattern share its budget, and every budget
+# that matches a request counts.
+#
+# Downstream budgets limit the models as consumers request them: aliases and
+# `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
+# `chars_per_second`, they are answered one at a time at that pace instead.
+# [budgets.downstream]
+# smart = { "1m" = 1, "10m" = 5 }
+# fast = { "1m" = 0.5, chars_per_second = 40 }
+# "*" = { "1d" = 20 }
+#
+# Upstream budgets limit the `<provider>/<model>` that answers, whatever consumers
+# requested, such as to keep to a subscription's own limits. Past a limit, an alias
+# tries its next target, and requests for the model alone get 429.
+# [budgets.upstream]
+# "go/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key

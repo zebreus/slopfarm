@@ -3,24 +3,15 @@
 //! typed fields only, without unknown values or leftover fields, and serialize back
 //! to the same JSON.
 
+mod common;
+
 use std::fmt::Debug;
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use slopfarm_types::*;
 
-fn strip_nulls(value: Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(k, v)| (k, strip_nulls(v)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.into_iter().map(strip_nulls).collect()),
-        other => other,
-    }
-}
+use common::strip_nulls;
 
 fn check<T: Serialize + DeserializeOwned + Debug>(name: &str, samples: &str) {
     let samples: Vec<Value> = serde_json::from_str(samples).unwrap();

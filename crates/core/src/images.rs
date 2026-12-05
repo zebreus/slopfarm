@@ -87,11 +87,23 @@ impl Images {
     }
 }
 
-/// Where a redirect from `from` to `location` leads.
+/// Where a redirect from `from` to `location` leads: an absolute URL, one without its
+/// scheme, a path, or a path relative to the directory of `from`.
 fn redirect(from: &Uri, location: &str) -> Result<Uri, String> {
-    let absolute = match (location.starts_with('/'), from.scheme_str(), from.authority()) {
-        (true, Some(scheme), Some(authority)) => format!("{scheme}://{authority}{location}"),
-        _ => location.to_owned(),
+    let scheme = from.scheme_str().unwrap_or("http");
+    let authority = from.authority().map_or("", |a| a.as_str());
+    let has_scheme = location.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty() && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    });
+    let absolute = if has_scheme {
+        location.to_owned()
+    } else if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{authority}{location}")
+    } else {
+        let directory = from.path().rsplit_once('/').map_or("", |(directory, _)| directory);
+        format!("{scheme}://{authority}{directory}/{location}")
     };
     absolute.parse().map_err(|e| format!("{e}"))
 }
@@ -105,5 +117,7 @@ mod tests {
         let from: Uri = "https://a.example/x/y.png?q".parse().unwrap();
         assert_eq!(redirect(&from, "/z.png").unwrap(), "https://a.example/z.png");
         assert_eq!(redirect(&from, "http://b.example/w").unwrap(), "http://b.example/w");
+        assert_eq!(redirect(&from, "//c.example/v.png").unwrap(), "https://c.example/v.png");
+        assert_eq!(redirect(&from, "u.png").unwrap(), "https://a.example/x/u.png");
     }
 }

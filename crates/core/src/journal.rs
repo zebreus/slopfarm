@@ -1,16 +1,21 @@
-//! The request journal: one record per answered request, kept in a turso database.
+//! The database, in turso: one record per request, the secrets hidden from providers,
+//! and settings.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
 
 use std::borrow::Cow;
+use std::fs;
 use std::future::Future;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use turso::{Connection, Database, Row};
+
+use crate::secret::random_hex;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS requests (
@@ -31,17 +36,32 @@ CREATE TABLE IF NOT EXISTS requests (
     ttft_ms INTEGER,
     duration_ms INTEGER NOT NULL,
     attempts INTEGER NOT NULL,
-    response_id TEXT
+    response_id TEXT,
+    cost REAL,
+    throttled INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
 CREATE INDEX IF NOT EXISTS requests_response_id ON requests (response_id);
+CREATE TABLE IF NOT EXISTS secrets (
+    placeholder TEXT PRIMARY KEY,
+    secret TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 ";
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
-    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id";
+    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, throttled";
 
 /// How often old records are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// How long a connection waits for another to release the database.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many records may wait for the writer before new ones are dropped.
 const BACKLOG: usize = 4096;
@@ -76,6 +96,11 @@ pub struct Record {
     pub attempts: u32,
     /// The ID that the provider gave the completion.
     pub response_id: Option<String>,
+    /// What the request cost in USD, as the provider reported it or by its price, times
+    /// the provider's cost multiplier.
+    pub cost: Option<f64>,
+    /// Whether it was answered at a throttled pace, past its budget.
+    pub throttled: bool,
 }
 
 /// Totals over a time span.
@@ -87,6 +112,8 @@ pub struct Totals {
     pub completion_tokens: u64,
     pub mean_ttft: Option<Duration>,
     pub mean_duration: Option<Duration>,
+    /// What the requests whose cost is known cost, in USD.
+    pub cost: f64,
 }
 
 /// Totals of one model over a time span.
@@ -96,9 +123,11 @@ pub struct ModelTotals {
     pub requests: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
+    /// In USD, of the requests whose cost is known.
+    pub cost: f64,
 }
 
-/// The database of records.
+/// The database: the records of requests, the hidden secrets and settings.
 #[derive(Debug, Clone)]
 pub struct Store {
     db: Database,
@@ -107,22 +136,125 @@ pub struct Store {
 /// Hands records to the writer. Cloning is cheap.
 #[derive(Debug, Clone)]
 pub struct Journal {
-    records: mpsc::Sender<Record>,
+    records: mpsc::Sender<Entry>,
 }
 
 impl Store {
-    /// Opens the database at `path`, creating it and its directory if needed.
+    /// Opens the database at `path`, creating it and its directory if needed. Only the
+    /// owner can read it, since it holds the hidden secrets.
     pub async fn open(path: &Path) -> Result<Self, turso::Error> {
+        let failed = |e: std::io::Error| turso::Error::Error(format!("cannot prepare {}: {e}", path.display()));
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| turso::Error::Error(format!("cannot create {}: {e}", dir.display())))?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(failed)?;
         }
-        let path = path
+        let name = path
             .to_str()
             .ok_or_else(|| turso::Error::Error(format!("{} is not UTF-8", path.display())))?;
-        let db = turso::Builder::new_local(path).build().await?;
-        db.connect()?.execute_batch(SCHEMA).await?;
-        Ok(Self { db })
+        let store = Self {
+            db: turso::Builder::new_local(name).build().await?,
+        };
+        let conn = store.connect()?;
+        conn.execute_batch(SCHEMA).await?;
+        for file in [name.to_owned(), format!("{name}-wal")] {
+            if Path::new(&file).exists() {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(failed)?;
+            }
+        }
+        Ok(store)
+    }
+
+    /// A connection that waits for the locks of others instead of failing at once, as
+    /// requests and the journal writer write at the same time.
+    fn connect(&self) -> Result<Connection, turso::Error> {
+        let conn = self.db.connect()?;
+        conn.busy_timeout(LOCK_TIMEOUT)?;
+        Ok(conn)
+    }
+
+    /// The key that placeholders of hidden secrets derive from, made on first use.
+    pub(crate) async fn hiding_key(&self) -> Result<String, turso::Error> {
+        let conn = self.connect()?;
+        let existing = {
+            let mut rows = conn
+                .query("SELECT value FROM settings WHERE name = 'hiding_key'", ())
+                .await?;
+            rows.next().await?.map(|row| row.get::<String>(0)).transpose()?
+        };
+        if let Some(key) = existing {
+            return Ok(key);
+        }
+        let key = random_hex(32).map_err(|e| turso::Error::Error(format!("no randomness for a key: {e}")))?;
+        conn.execute(
+            "INSERT INTO settings (name, value) VALUES ('hiding_key', ?1)",
+            (key.as_str(),),
+        )
+        .await?;
+        Ok(key)
+    }
+
+    /// What the requests that finished since `since` cost: the model requested, the
+    /// `<provider>/<model>` that answered, when they finished, and the cost.
+    pub(crate) async fn costs(
+        &self,
+        since: SystemTime,
+    ) -> Result<Vec<(String, String, SystemTime, f64)>, turso::Error> {
+        let conn = self.connect()?;
+        // A request finishes after it starts; none takes longer than a day.
+        let mut rows = conn
+            .query(
+                "SELECT model, provider || '/' || upstream_model, at + duration_ms, cost FROM requests \
+                 WHERE at >= ?1 - 86400000 AND at + duration_ms >= ?1 AND cost IS NOT NULL",
+                (millis(since),),
+            )
+            .await?;
+        let mut costs = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let finished = time(row.get(2)?);
+            costs.push((row.get(0)?, row.get(1)?, finished, row.get(3)?));
+        }
+        Ok(costs)
+    }
+
+    /// How many secrets of each kind were hidden, most first.
+    pub async fn hidden_secrets(&self) -> Result<Vec<(String, u64)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT kind, count(*) AS n FROM secrets GROUP BY kind ORDER BY n DESC, kind",
+                (),
+            )
+            .await?;
+        let mut kinds = Vec::new();
+        while let Some(row) = rows.next().await? {
+            kinds.push((row.get(0)?, count(&row, 1)?));
+        }
+        Ok(kinds)
+    }
+
+    /// Every placeholder made so far, with its secret.
+    pub(crate) async fn placeholders(&self) -> Result<Vec<(String, String)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn.query("SELECT placeholder, secret FROM secrets", ()).await?;
+        let mut placeholders = Vec::new();
+        while let Some(row) = rows.next().await? {
+            placeholders.push((row.get(0)?, row.get(1)?));
+        }
+        Ok(placeholders)
+    }
+
+    /// Remembers a placeholder and the secret it hides.
+    pub(crate) async fn remember(&self, kind: &str, placeholder: &str, secret: &str) -> Result<(), turso::Error> {
+        self.connect()?
+            .execute(
+                "INSERT OR IGNORE INTO secrets (placeholder, secret, kind, at) VALUES (?1, ?2, ?3, ?4)",
+                (placeholder, secret, kind, millis(SystemTime::now())),
+            )
+            .await?;
+        Ok(())
     }
 
     /// A journal and the writer that must run for its records to be stored. The
@@ -133,12 +265,12 @@ impl Store {
         keep: Option<Duration>,
     ) -> Result<(Journal, impl Future<Output = ()> + Send + use<>), turso::Error> {
         let (records, received) = mpsc::channel(BACKLOG);
-        Ok((Journal { records }, write(self.db.connect()?, received, keep)))
+        Ok((Journal { records }, write(self.connect()?, received, keep)))
     }
 
     /// The record of the completion with the given provider ID.
     pub async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
-        let conn = self.db.connect()?;
+        let conn = self.connect()?;
         let mut rows = conn
             .query(
                 format!("SELECT {COLUMNS} FROM requests WHERE response_id = ?1 LIMIT 1"),
@@ -150,7 +282,7 @@ impl Store {
 
     /// The latest records, newest first.
     pub async fn recent(&self, limit: u32) -> Result<Vec<Record>, turso::Error> {
-        let conn = self.db.connect()?;
+        let conn = self.connect()?;
         let mut rows = conn
             .query(
                 format!("SELECT {COLUMNS} FROM requests ORDER BY id DESC LIMIT ?1"),
@@ -166,11 +298,11 @@ impl Store {
 
     /// Totals of the records since `since`.
     pub async fn totals(&self, since: SystemTime) -> Result<Totals, turso::Error> {
-        let conn = self.db.connect()?;
+        let conn = self.connect()?;
         let mut rows = conn
             .query(
                 "SELECT count(*), sum(status >= 400), sum(prompt_tokens), sum(completion_tokens), \
-                 avg(ttft_ms), avg(duration_ms) FROM requests WHERE at >= ?1",
+                 avg(ttft_ms), avg(duration_ms), sum(cost) FROM requests WHERE at >= ?1",
                 (millis(since),),
             )
             .await?;
@@ -188,16 +320,17 @@ impl Store {
             completion_tokens: count(&row, 3)?,
             mean_ttft: mean(4)?,
             mean_duration: mean(5)?,
+            cost: usd(&row, 6)?,
         })
     }
 
     /// Totals per model since `since`, most used first.
     pub async fn models(&self, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
-        let conn = self.db.connect()?;
+        let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT model, count(*) AS n, sum(prompt_tokens), sum(completion_tokens) FROM requests \
-                 WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
+                "SELECT model, count(*) AS n, sum(prompt_tokens), sum(completion_tokens), sum(cost) \
+                 FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
                 (millis(since),),
             )
             .await?;
@@ -208,22 +341,39 @@ impl Store {
                 requests: count(&row, 1)?,
                 prompt_tokens: count(&row, 2)?,
                 completion_tokens: count(&row, 3)?,
+                cost: usd(&row, 4)?,
             });
         }
         Ok(models)
     }
 }
 
+/// What the journal hands to its writer.
+#[expect(clippy::large_enum_variant, reason = "the channel carries records; markers are rare")]
+enum Entry {
+    Record(Record),
+    /// Answered once the records handed over before are stored.
+    Synced(oneshot::Sender<()>),
+}
+
 impl Journal {
     /// Hands a record to the writer; drops it if the writer is far behind.
     pub fn record(&self, record: Record) {
-        if self.records.try_send(record).is_err() {
+        if self.records.try_send(Entry::Record(record)).is_err() {
             tracing::warn!("the request journal is behind; dropping a record");
+        }
+    }
+
+    /// Waits until the records handed over before are stored.
+    pub async fn sync(&self) {
+        let (synced, stored) = oneshot::channel();
+        if self.records.send(Entry::Synced(synced)).await.is_ok() {
+            let _ = stored.await;
         }
     }
 }
 
-async fn write(conn: Connection, mut received: mpsc::Receiver<Record>, keep: Option<Duration>) {
+async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, keep: Option<Duration>) {
     let mut batch = Vec::new();
     let mut next_prune = tokio::time::Instant::now();
     loop {
@@ -238,10 +388,23 @@ async fn write(conn: Connection, mut received: mpsc::Receiver<Record>, keep: Opt
                 if count == 0 {
                     return;
                 }
-                if let Err(error) = insert(&conn, &batch).await {
-                    tracing::error!(%error, records = batch.len(), "cannot store request records");
+                let mut synced = Vec::new();
+                let records: Vec<Record> = batch
+                    .drain(..)
+                    .filter_map(|entry| match entry {
+                        Entry::Record(record) => Some(record),
+                        Entry::Synced(waiter) => {
+                            synced.push(waiter);
+                            None
+                        }
+                    })
+                    .collect();
+                if let Err(error) = insert(&conn, &records).await {
+                    tracing::error!(%error, records = records.len(), "cannot store request records");
                 }
-                batch.clear();
+                for waiter in synced {
+                    let _ = waiter.send(());
+                }
             }
             _ = tokio::time::sleep_until(next_prune), if keep.is_some() => {}
         }
@@ -265,7 +428,7 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
-            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
         ))
         .await?;
     for r in batch {
@@ -288,6 +451,8 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
             (r.duration.as_millis() as i64).into(),
             r.attempts.into(),
             r.response_id.as_deref().into(),
+            r.cost.into(),
+            r.throttled.into(),
         ];
         insert.execute(values).await?;
     }
@@ -296,9 +461,8 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
 
 fn record(row: &Row) -> Result<Record, turso::Error> {
     let tokens = |idx| row.get::<Option<i64>>(idx).map(|n| n.map(|n| n as u64));
-    let millis = |ms: i64| Duration::from_millis(ms.max(0) as u64);
     Ok(Record {
-        at: UNIX_EPOCH + millis(row.get(0)?),
+        at: time(row.get(0)?),
         client: row.get::<Option<String>>(1)?.map(Into::into),
         endpoint: Cow::Owned(row.get(2)?),
         model: row.get(3)?,
@@ -311,16 +475,33 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         completion_tokens: tokens(10)?,
         cached_tokens: tokens(11)?,
         reasoning_tokens: tokens(12)?,
-        ttft: row.get::<Option<i64>>(13)?.map(millis),
-        duration: millis(row.get(14)?),
+        ttft: row.get::<Option<i64>>(13)?.map(duration),
+        duration: duration(row.get(14)?),
         attempts: row.get(15)?,
         response_id: row.get(16)?,
+        cost: row.get(17)?,
+        throttled: row.get(18)?,
     })
 }
 
 /// A sum or count, which is NULL when there are no rows.
 fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
     Ok(row.get::<Option<i64>>(idx)?.unwrap_or(0).max(0) as u64)
+}
+
+/// A sum of costs, which is NULL when no cost is known.
+fn usd(row: &Row, idx: usize) -> Result<f64, turso::Error> {
+    Ok(row.get::<Option<f64>>(idx)?.unwrap_or(0.0))
+}
+
+/// A stored number of milliseconds as a duration; a negative one as none.
+fn duration(ms: i64) -> Duration {
+    Duration::from_millis(ms.max(0) as u64)
+}
+
+/// A stored number of milliseconds since 1970 as a time.
+fn time(ms: i64) -> SystemTime {
+    UNIX_EPOCH + duration(ms)
 }
 
 fn millis(time: SystemTime) -> i64 {

@@ -41,3 +41,7 @@ server = [
 
 [lints]
 workspace = true
+
+# Only pinned, to match the wasm-bindgen-cli of `dx`; the code uses it through Dioxus.
+[package.metadata.cargo-machete]
+ignored = ["wasm-bindgen"]

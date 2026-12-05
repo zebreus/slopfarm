@@ -69,29 +69,20 @@ impl Endpoint for CompletionRequest {
         whole.system_fingerprint = chunk.system_fingerprint.or(whole.system_fingerprint.take());
         crate::merge_extra(&mut whole.extra, chunk.extra);
         for piece in chunk.choices {
-            let choice = match whole.choices.iter_mut().position(|c| c.index == piece.index) {
-                Some(at) => &mut whole.choices[at],
-                None => {
-                    whole.choices.push(CompletionChoice {
-                        text: String::new(),
-                        ..piece.clone()
-                    });
-                    whole.choices.last_mut().expect("just pushed")
-                }
+            let Some(at) = whole.choices.iter().position(|c| c.index == piece.index) else {
+                whole.choices.push(piece);
+                continue;
             };
+            let choice = &mut whole.choices[at];
             choice.text.push_str(&piece.text);
             choice.finish_reason = piece.finish_reason.or(choice.finish_reason.take());
+            crate::merge_extra(&mut choice.extra, piece.extra);
             if let Some(more) = piece.logprobs {
                 let logprobs = choice.logprobs.get_or_insert_default();
-                fn extend<T>(into: &mut Option<Vec<T>>, more: Option<Vec<T>>) {
-                    if let Some(more) = more {
-                        into.get_or_insert_default().extend(more);
-                    }
-                }
-                extend(&mut logprobs.tokens, more.tokens);
-                extend(&mut logprobs.token_logprobs, more.token_logprobs);
-                extend(&mut logprobs.top_logprobs, more.top_logprobs);
-                extend(&mut logprobs.text_offset, more.text_offset);
+                crate::extend(&mut logprobs.tokens, more.tokens);
+                crate::extend(&mut logprobs.token_logprobs, more.token_logprobs);
+                crate::extend(&mut logprobs.top_logprobs, more.top_logprobs);
+                crate::extend(&mut logprobs.text_offset, more.text_offset);
             }
         }
         whole.choices.sort_by_key(|c| c.index);

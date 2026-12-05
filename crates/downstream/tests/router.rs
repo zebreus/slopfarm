@@ -10,8 +10,8 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_downstream::{Answer, Error, Reply, Service, Stored, router};
-use slopfarm_types::{ChatCompletionChunk, ChatRequest, CompletionRequest, Endpoint, Model, ModelList};
+use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, Stored, router};
+use slopfarm_types::{ChatCompletionChunk, Endpoint, Model, ModelList};
 use tower::ServiceExt;
 
 /// Answers with the request's `model` as the content of each chunk.
@@ -25,14 +25,6 @@ impl Service for Echo {
             Some(key @ ("alice" | "bob")) => Ok(key.to_owned()),
             _ => Err(Error::unauthorized("who are you?")),
         }
-    }
-
-    async fn chat(&self, caller: String, request: ChatRequest) -> Result<Reply<ChatRequest>, Error> {
-        self.answer(caller, request).await
-    }
-
-    async fn completion(&self, caller: String, request: CompletionRequest) -> Result<Reply<CompletionRequest>, Error> {
-        self.answer(caller, request).await
     }
 
     async fn models(&self, caller: String) -> Result<ModelList, Error> {
@@ -50,8 +42,8 @@ impl Service for Echo {
     }
 }
 
-impl Echo {
-    async fn answer<E: Endpoint>(&self, caller: String, mut request: E) -> Result<Reply<E>, Error> {
+impl<E: Endpoint> Generate<E> for Echo {
+    async fn generate(&self, caller: String, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         if model == "fail" {
             return Err(Error::bad_gateway("upstream is down"));
@@ -217,19 +209,17 @@ impl Drop for DropFlag {
     }
 }
 
+impl<E: Endpoint> Generate<E> for Silent {
+    async fn generate(&self, _: (), _: E) -> Result<Reply<E>, Error> {
+        Ok(Answer::Stream(self.pending()).into())
+    }
+}
+
 impl Service for Silent {
     type Caller = ();
 
     fn authenticate(&self, _: Option<&str>) -> Result<(), Error> {
         Ok(())
-    }
-
-    async fn chat(&self, _: (), _: ChatRequest) -> Result<Reply<ChatRequest>, Error> {
-        Ok(Answer::Stream(self.pending()).into())
-    }
-
-    async fn completion(&self, _: (), _: CompletionRequest) -> Result<Reply<CompletionRequest>, Error> {
-        Ok(Answer::Stream(self.pending()).into())
     }
 
     async fn models(&self, _: ()) -> Result<ModelList, Error> {

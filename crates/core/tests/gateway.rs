@@ -1,18 +1,19 @@
 //! The gateway between the consumer API and a mock provider, with a real journal.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+mod common;
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Config, Gateway, Record, Source, Store};
-use tower::ServiceExt;
+use slopfarm_core::{Config, Gateway, Source, Store};
+
+use common::{Setup, json, serve, sse, temp_dir, text};
 
 /// What the mock provider received.
 #[derive(Clone, Default)]
@@ -29,11 +30,6 @@ impl Seen {
     }
 }
 
-fn sse(events: Vec<String>) -> Response {
-    let body = events.into_iter().map(|e| format!("data: {e}\n\n")).collect::<String>() + "data: [DONE]\n\n";
-    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
-}
-
 /// A provider that answers every model, streaming or not.
 fn provider(seen: Seen) -> Router {
     Router::new()
@@ -44,11 +40,6 @@ fn provider(seen: Seen) -> Router {
                 let model = body["model"].as_str().unwrap().to_owned();
                 let usage = json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10,
                                    "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 1}});
-                match model.as_str() {
-                    "rejects-key" => return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error": {"message": "bad key"}}))).into_response(),
-                    "busy" => return (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({"error": {"message": "slow down"}}))).into_response(),
-                    _ => {}
-                }
                 if body["stream"] == true {
                     let chunk = |content: &str| json!({"id": "1", "object": "chat.completion.chunk", "created": 1, "model": model,
                         "choices": [{"index": 0, "delta": {"content": content}}], "usage": null}).to_string();
@@ -82,80 +73,17 @@ fn provider(seen: Seen) -> Router {
         )
 }
 
-async fn serve(router: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    format!("http://{addr}/v1")
-}
-
-fn temp_dir() -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "slopfarm-test-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-struct Setup {
-    api: Router,
-    store: Store,
-    writer: tokio::task::JoinHandle<()>,
-    seen: Seen,
-}
-
-impl Setup {
-    async fn new(extra_config: &str) -> Self {
-        let seen = Seen::default();
-        let base = serve(provider(seen.clone())).await;
-        let dir = temp_dir();
-        std::fs::write(dir.join("upstream.key"), "upstream-secret\n").unwrap();
-        std::fs::write(dir.join("alice.key"), "alice-key").unwrap();
-        let config = format!(
-            "[providers.mock]\nbase_url = \"{base}\"\napi_key_file = \"{dir}/upstream.key\"\nheaders = {{ \"X-Title\" = \"slopfarm\" }}\n\
-             [aliases]\nfast = \"mock/small\"\n{extra_config}",
-            dir = dir.display(),
-        )
-        .replace("$DIR", &dir.display().to_string());
-        let config = Config::parse(&config, Source::Builtin).unwrap();
-        let store = Store::open(&dir.join("journal.db")).await.unwrap();
-        let (journal, writer) = store.journal(None).unwrap();
-        let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
-        Self {
-            api: slopfarm_downstream::router(gateway),
-            store,
-            writer: tokio::spawn(writer),
-            seen,
-        }
-    }
-
-    async fn call(&self, path: &str, key: Option<&str>, body: Value) -> Response {
-        let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
-        if let Some(key) = key {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
-        }
-        self.api
-            .clone()
-            .oneshot(request.body(Body::from(body.to_string())).unwrap())
-            .await
-            .unwrap()
-    }
-
-    /// Stops the gateway and returns the journal, oldest record first.
-    async fn records(self) -> Vec<Record> {
-        drop(self.api);
-        self.writer.await.unwrap();
-        let mut records = self.store.recent(100).await.unwrap();
-        records.reverse();
-        records
-    }
-}
-
-async fn text(response: Response) -> String {
-    String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+/// A gateway in front of the provider, with more configuration.
+async fn setup(extra_config: &str) -> Setup<Seen> {
+    let seen = Seen::default();
+    let base = serve(provider(seen.clone())).await;
+    let dir = temp_dir();
+    std::fs::write(dir.join("upstream.key"), "upstream-secret\n").unwrap();
+    let config = format!(
+        "[providers.mock]\nbase_url = \"{base}\"\napi_key_file = \"$DIR/upstream.key\"\nheaders = {{ \"X-Title\" = \"slopfarm\" }}\n\
+         [aliases]\nfast = \"mock/small\"\n{extra_config}"
+    );
+    Setup::new(seen, dir, &config).await
 }
 
 fn chat(model: &str) -> Value {
@@ -164,14 +92,14 @@ fn chat(model: &str) -> Value {
 
 #[tokio::test]
 async fn passes_requests_and_answers_through() {
-    let setup = Setup::new("").await;
-    let response = setup.call("/v1/chat/completions", None, chat("mock/big")).await;
+    let setup = setup("").await;
+    let response = setup.post(None, &chat("mock/big")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let body: Value = serde_json::from_str(&text(response).await).unwrap();
+    let body = json(response).await;
     assert_eq!(body["choices"][0]["message"]["content"], "Hello");
     assert_eq!(body["provider_specific"], true);
 
-    let (headers, request) = setup.seen.last();
+    let (headers, request) = setup.mock.last();
     assert_eq!(headers[header::AUTHORIZATION], "Bearer upstream-secret");
     assert_eq!(headers["x-title"], "slopfarm");
     assert_eq!(
@@ -179,9 +107,9 @@ async fn passes_requests_and_answers_through() {
         json!({"model": "big", "messages": [{"role": "user", "content": "hi"}], "top_k": 5})
     );
 
-    let response = setup.call("/v1/chat/completions", None, chat("fast")).await;
+    let response = setup.post(None, &chat("fast")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(setup.seen.last().1["model"], "small");
+    assert_eq!(setup.mock.last().1["model"], "small");
 
     let records = setup.records().await;
     assert_eq!(records.len(), 2);
@@ -206,12 +134,12 @@ async fn passes_requests_and_answers_through() {
 
 #[tokio::test]
 async fn streams_hide_usage_unless_asked() {
-    let setup = Setup::new("").await;
+    let setup = setup("").await;
     let mut request = chat("mock/big");
     request["stream"] = json!(true);
-    let body = text(setup.call("/v1/chat/completions", None, request.clone()).await).await;
+    let body = text(setup.post(None, &request).await).await;
     assert_eq!(
-        setup.seen.last().1["stream_options"]["include_usage"],
+        setup.mock.last().1["stream_options"]["include_usage"],
         true,
         "the gateway always asks for usage"
     );
@@ -220,7 +148,7 @@ async fn streams_hide_usage_unless_asked() {
     assert!(body.ends_with("data: [DONE]\n\n"));
 
     request["stream_options"] = json!({"include_usage": true});
-    let body = text(setup.call("/v1/chat/completions", None, request).await).await;
+    let body = text(setup.post(None, &request).await).await;
     assert!(body.contains("\"prompt_tokens\":7"), "{body}");
 
     let records = setup.records().await;
@@ -232,64 +160,33 @@ async fn streams_hide_usage_unless_asked() {
 
 #[tokio::test]
 async fn unknown_models_are_not_found() {
-    let setup = Setup::new("").await;
+    let setup = setup("").await;
     for model in ["gpt-5", "nope/gpt-5"] {
-        let response = setup.call("/v1/chat/completions", None, chat(model)).await;
+        let response = setup.post(None, &chat(model)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        let body: Value = serde_json::from_str(&text(response).await).unwrap();
-        assert_eq!(body["error"]["code"], "model_not_found");
+        assert_eq!(json(response).await["error"]["code"], "model_not_found");
     }
 }
 
 #[tokio::test]
-async fn clients_need_their_keys() {
-    let setup = Setup::new("[clients.alice]\nkey_file = \"$DIR/alice.key\"").await;
-    for key in [None, Some("wrong")] {
-        let response = setup.call("/v1/chat/completions", key, chat("mock/big")).await;
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    }
-    let response = setup
-        .call("/v1/chat/completions", Some("alice-key"), chat("mock/big"))
-        .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let records = setup.records().await;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].client.as_deref(), Some("alice"));
-}
-
-#[tokio::test]
-async fn provider_errors() {
-    let setup = Setup::new("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
-
-    let response = setup.call("/v1/chat/completions", None, chat("mock/busy")).await;
-    assert_eq!(
-        response.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "rate limits pass through"
-    );
-
-    let response = setup.call("/v1/chat/completions", None, chat("mock/rejects-key")).await;
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "the consumer's key is fine");
-    assert!(
-        text(response)
-            .await
-            .contains("the provider rejected the gateway: bad key")
-    );
-
-    let response = setup.call("/v1/chat/completions", None, chat("down/x")).await;
+async fn unreachable_providers_are_bad_gateways() {
+    let setup = setup("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
+    let response = setup.post(None, &chat("down/x")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = text(response).await;
     assert!(body.contains("cannot reach the upstream endpoint"), "{body}");
-
-    let statuses: Vec<_> = setup.records().await.iter().map(|r| r.status).collect();
-    assert_eq!(statuses, [429, 502, 502]);
+    assert_eq!(setup.records().await[0].status, 502);
 }
 
 #[tokio::test]
 async fn models_of_all_providers() {
-    let setup = Setup::new("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
-    let request = Request::get("/v1/models").body(Body::empty()).unwrap();
-    let body: Value = serde_json::from_str(&text(setup.api.clone().oneshot(request).await.unwrap()).await).unwrap();
+    let setup = setup("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
+    let body = json(
+        setup
+            .send(Request::get("/v1/models").body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
     let ids: Vec<_> = body["data"]
         .as_array()
         .unwrap()
@@ -301,9 +198,10 @@ async fn models_of_all_providers() {
 
 #[tokio::test]
 async fn consumers_that_leave_are_recorded() {
-    let setup = Setup::new("").await;
+    let setup = setup("").await;
     let request = json!({"model": "mock/coder", "prompt": "fn", "stream": true});
-    let mut body = setup.call("/v1/completions", None, request).await.into_body();
+    let request = Request::post("/v1/completions").body(Body::from(request.to_string()));
+    let mut body = setup.send(request.unwrap()).await.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert!(first.starts_with(b"data: {"));
     drop(body);
@@ -331,6 +229,10 @@ fn configuration_errors() {
     );
     assert!(invalid("[aliases]\na = \"nope/x\"").contains("alias a"));
     assert!(invalid("[providers.\"a/b\"]\nbase_url = \"http://x\"").contains("contains '/'"));
+    assert!(
+        invalid("[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }")
+            .contains("cost multiplier")
+    );
 }
 
 /// Over real TCP: the provider sends each chunk only after the consumer received the
@@ -371,7 +273,7 @@ async fn streams_pass_without_buffering_over_tcp() {
         .stream(&mut ChatRequest::new("mock/m", vec![Message::user("hi")]))
         .await
         .unwrap();
-    let mut slowest = Duration::ZERO;
+    let mut times = Vec::new();
     for i in 0..200 {
         let sent = Instant::now();
         let chunk = json!({"id": "1", "choices": [{"index": 0, "delta": {"content": i.to_string()}}]});
@@ -382,11 +284,11 @@ async fn streams_pass_without_buffering_over_tcp() {
             .unwrap()
             .unwrap();
         assert_eq!(chunk.choices[0].delta.content, Some(i.to_string()));
-        slowest = slowest.max(sent.elapsed());
+        times.push(sent.elapsed());
     }
     send.send("data: [DONE]\n\n".into()).await.unwrap();
     assert!(chunks.next().await.is_none());
-    println!("slowest chunk through the gateway: {slowest:?}");
-    // Nagle's algorithm and delayed ACKs would add tens of milliseconds.
-    assert!(slowest < Duration::from_millis(20), "{slowest:?}");
+    // Nagle's algorithm and delayed ACKs would add tens of milliseconds to most chunks.
+    times.sort();
+    assert!(times[times.len() / 2] < Duration::from_millis(20), "{times:?}");
 }

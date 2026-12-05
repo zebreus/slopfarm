@@ -35,9 +35,24 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# What code written turn by turn tends to leave behind.
+redundant_clone = "warn"
+unused_async = "warn"
+redundant_closure_for_method_calls = "warn"
+format_collect = "warn"
+ref_option = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 # Only debug info is stripped: `strip = true` would also remove the custom section
 # of the WASM client that wasm-bindgen reads, and DWARF crashes wasm-opt.
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+
+# Dependencies are optimized in development too: the secret scanner's regexes are many
+# times slower unoptimized, which the tests feel. They compile once; slopfarm's own
+# crates stay quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

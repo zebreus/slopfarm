@@ -1,0 +1,112 @@
+//! What the end-to-end tests share: mock providers on real ports, a gateway with a real
+//! journal, and readers of what it answers. Each test binary uses part of it.
+#![allow(dead_code)]
+
+use std::fmt::{Display, Write as _};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, header};
+use axum::response::{IntoResponse, Response};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use slopfarm_core::{Config, Gateway, Record, Source, Store};
+use tower::ServiceExt;
+
+/// Serves a mock provider on a free port; its base URL.
+pub async fn serve(router: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}/v1")
+}
+
+/// A stream of server-sent events with these data, ending with `[DONE]`.
+pub fn sse(events: impl IntoIterator<Item = impl Display>) -> Response {
+    let mut body = String::new();
+    for event in events {
+        let _ = write!(body, "data: {event}\n\n");
+    }
+    ([(header::CONTENT_TYPE, "text/event-stream")], body + "data: [DONE]\n\n").into_response()
+}
+
+/// A new, empty directory.
+pub fn temp_dir() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "slopfarm-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A gateway with a real journal, in front of mock providers.
+pub struct Setup<M> {
+    pub api: Router,
+    pub store: Store,
+    /// The test's directory, which holds the journal and which `$DIR` names in the
+    /// configuration.
+    pub dir: PathBuf,
+    /// What the test keeps of its mock provider.
+    pub mock: M,
+    writer: tokio::task::JoinHandle<()>,
+}
+
+impl<M> Setup<M> {
+    pub async fn new(mock: M, dir: PathBuf, config: &str) -> Self {
+        let config = config.replace("$DIR", &dir.display().to_string());
+        let config = Config::parse(&config, Source::Builtin).unwrap();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let (journal, writer) = store.journal(None).unwrap();
+        let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
+        Self {
+            api: slopfarm_downstream::router(gateway),
+            store,
+            dir,
+            mock,
+            writer: tokio::spawn(writer),
+        }
+    }
+
+    pub async fn send(&self, request: Request<Body>) -> Response {
+        self.api.clone().oneshot(request).await.unwrap()
+    }
+
+    /// Posts a body to the chat completions endpoint, with a client's key if given.
+    pub async fn post(&self, key: Option<&str>, body: &Value) -> Response {
+        let mut request = Request::post("/v1/chat/completions").header(header::CONTENT_TYPE, "application/json");
+        if let Some(key) = key {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
+        }
+        self.send(request.body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// Stops the gateway; the journal, oldest record first.
+    pub async fn records(self) -> Vec<Record> {
+        drop(self.api);
+        self.writer.await.unwrap();
+        let mut records = self.store.recent(1000).await.unwrap();
+        records.reverse();
+        records
+    }
+}
+
+pub async fn text(response: Response) -> String {
+    String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+pub async fn json(response: Response) -> Value {
+    serde_json::from_str(&text(response).await).unwrap()
+}
+
+/// The data of each server-sent event of a body.
+pub fn events(body: &str) -> Vec<&str> {
+    body.split_terminator("\n\n")
+        .filter_map(|e| e.strip_prefix("data: "))
+        .collect()
+}

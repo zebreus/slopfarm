@@ -59,6 +59,13 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A request body that could not be read, such as one over the size limit.
+impl From<axum::extract::rejection::BytesRejection> for Error {
+    fn from(rejection: axum::extract::rejection::BytesRejection) -> Self {
+        Self::new(rejection.status(), "invalid_request_error", rejection.body_text())
+    }
+}
+
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let mut response = (self.status, axum::Json(ErrorResponse { error: *self.body })).into_response();

@@ -19,7 +19,7 @@ mod dialect;
 mod error;
 mod features;
 mod normalize;
-pub mod sse;
+mod sse;
 mod stream;
 
 pub use client::Client;

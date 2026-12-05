@@ -1,0 +1,265 @@
+//! Rolling budgets behind the gateway: requests are charged by price or by the cost the
+//! provider reports, times the provider's multiplier, for the model requested and for
+//! the target that answered. Past a budget of the model, requests are refused or
+//! throttled; past one of a target, aliases try their next target. Also after a restart.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+
+use common::{Setup, json, serve, sse, temp_dir};
+
+/// The text of every answer: 50 characters.
+const TEXT: &str = "fifty characters of text, which take half a second";
+
+/// A provider whose every answer takes 1000 prompt and 1000 completion tokens, and
+/// that reports a cost of 0.75 USD if `reports` is set.
+fn provider(reports: bool) -> Router {
+    let answer = move |axum::Json(body): axum::Json<Value>| async move {
+        let mut usage = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
+        if reports {
+            usage["cost"] = json!(0.75);
+        }
+        let choice = |delta: Value, finish: Value| json!([{"index": 0, "delta": delta, "finish_reason": finish}]);
+        if body["stream"] == true {
+            let chunk = |choices: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": choices});
+            let mut events = vec![
+                chunk(choice(json!({"content": TEXT}), Value::Null)),
+                chunk(choice(json!({}), json!("stop"))),
+            ];
+            if body["stream_options"]["include_usage"] == true {
+                let mut last = chunk(json!([]));
+                last["usage"] = usage;
+                events.push(last);
+            }
+            return sse(events);
+        }
+        axum::Json(
+            json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m", "usage": usage,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": TEXT}}]}),
+        )
+        .into_response()
+    };
+    Router::new().route("/v1/chat/completions", post(answer))
+}
+
+async fn config() -> String {
+    let (priced, reporting) = (serve(provider(false)).await, serve(provider(true)).await);
+    let config = format!(
+        r#"
+        [providers.mock]
+        base_url = "{priced}"
+        [providers.unpriced]
+        base_url = "{priced}"
+        [providers.router]
+        base_url = "{reporting}"
+        dialect = "openrouter"
+        [providers.discounted]
+        base_url = "{reporting}"
+        dialect = "openrouter"
+        cost_multiplier = {{ reported = 0.1 }}
+        [providers.plan]
+        base_url = "{priced}"
+        dialect = "minimax"
+        cost_multiplier = {{ estimated = 0.5 }}
+
+        [prices]
+        "mock/*" = {{ input = 100, output = 400 }}
+
+        [aliases]
+        fallback = ["mock/up", "router/up"]
+
+        [budgets.upstream]
+        "mock/up" = {{ "1m" = 0.5 }}
+        "unpriced/u" = {{ "1m" = 1 }}
+
+        [budgets.downstream]
+        "mock/m" = {{ "1m" = 1, "10m" = 5 }}
+        "router/*" = {{ "1h" = 1.0 }}
+        "unpriced/m" = {{ "1m" = 1 }}
+        "mock/slow" = {{ "1m" = 0.5, chars_per_second = 100 }}
+        "mock/sl*" = {{ "1m" = 1.2 }}
+        "mock/paced" = {{ "1m" = 0.5, chars_per_second = 100 }}
+        "plan/MiniMax-M4" = {{ "1m" = 0.003 }}
+        "#
+    );
+    config
+}
+
+async fn ask(setup: &Setup<()>, model: &str, stream: bool) -> Response {
+    let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
+    let (parts, body) = setup.post(None, &body).await.into_parts();
+    // Reading the whole answer finishes the request, which charges its cost.
+    let bytes = body.collect().await.unwrap().to_bytes();
+    Response::from_parts(parts, Body::from(bytes))
+}
+
+#[tokio::test]
+async fn budgets_refuse_requests_once_used_up() {
+    let config = config().await;
+    let setup = Setup::new((), temp_dir(), &config).await;
+
+    // 1000 tokens at 100 and 1000 at 400 USD per million: 0.50 USD a request.
+    assert_eq!(ask(&setup, "mock/m", false).await.status(), StatusCode::OK);
+    assert_eq!(
+        ask(&setup, "mock/m", true).await.status(),
+        StatusCode::OK,
+        "streamed requests count too"
+    );
+    let refused = ask(&setup, "mock/m", false).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = refused.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&retry), "{retry}");
+    let body = json(refused).await;
+    assert_eq!(body["error"]["code"], "budget_exceeded");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("mock/m") && message.contains("100% of 1 USD per 1m"),
+        "{message}"
+    );
+    assert_eq!(
+        ask(&setup, "mock/other", false).await.status(),
+        StatusCode::OK,
+        "other models have no budget"
+    );
+
+    // The router reports 0.75 USD a request, without a price.
+    assert_eq!(ask(&setup, "router/a", false).await.status(), StatusCode::OK);
+    assert_eq!(
+        ask(&setup, "router/b", true).await.status(),
+        StatusCode::OK,
+        "the budget is shared"
+    );
+    assert_eq!(
+        ask(&setup, "router/c", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    for model in ["unpriced/m", "unpriced/u"] {
+        let unpriced = ask(&setup, model, false).await;
+        assert_eq!(unpriced.status(), StatusCode::INTERNAL_SERVER_ERROR, "{model}");
+        let message = json(unpriced).await["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains("[prices]"), "{message}");
+    }
+
+    // A target past its own budget is skipped: the alias falls back to its next target,
+    // and a request for the target itself is refused.
+    assert_eq!(ask(&setup, "fallback", false).await.status(), StatusCode::OK);
+    assert_eq!(ask(&setup, "fallback", true).await.status(), StatusCode::OK);
+    let refused = ask(&setup, "mock/up", false).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let message = json(refused).await["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("mock/up") && message.contains("0.5 USD per 1m"),
+        "{message}"
+    );
+
+    // MiniMax publishes its prices: 0.80 and 3.10 USD per million tokens, here counted
+    // at half, 0.00195 USD a request.
+    assert_eq!(ask(&setup, "plan/MiniMax-M4", false).await.status(), StatusCode::OK);
+    assert_eq!(ask(&setup, "plan/MiniMax-M4", true).await.status(), StatusCode::OK);
+    assert_eq!(
+        ask(&setup, "plan/MiniMax-M4", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(ask(&setup, "discounted/x", false).await.status(), StatusCode::OK);
+
+    // Past a budget that throttles, requests take turns at 100 characters a second,
+    // until the budget that refuses runs out while the last one waits.
+    assert_eq!(ask(&setup, "mock/slow", false).await.status(), StatusCode::OK);
+    let started = Instant::now();
+    let (whole, streamed, last) = tokio::join!(
+        ask(&setup, "mock/slow", false),
+        ask(&setup, "mock/slow", true),
+        ask(&setup, "mock/slow", false)
+    );
+    let mut statuses = [whole.status(), streamed.status(), last.status()];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(950),
+        "two answers of 50 characters, one after the other: {elapsed:?}"
+    );
+
+    // A consumer that leaves while its answer waits for the pace still pays for it.
+    assert_eq!(ask(&setup, "mock/paced", false).await.status(), StatusCode::OK);
+    let wait = Duration::from_millis(100);
+    assert!(
+        tokio::time::timeout(wait, ask(&setup, "mock/paced", false))
+            .await
+            .is_err(),
+        "the answer waits for the pace"
+    );
+    let body = json!({"model": "mock/paced", "stream": true, "messages": [{"role": "user", "content": "hi"}]});
+    let mut streamed = setup.post(None, &body).await.into_body();
+    let _ = tokio::time::timeout(wait, async { while streamed.frame().await.is_some() {} }).await;
+    drop(streamed);
+
+    // After a restart, the journal still knows what was spent.
+    let dir = setup.dir.clone();
+    let records = setup.records().await;
+    let refused = records
+        .iter()
+        .find(|r| r.model == "mock/m" && r.status == 429)
+        .expect("refusals are journaled");
+    assert!(refused.error.as_deref().unwrap().contains("budget"), "{refused:?}");
+    assert_eq!(
+        (refused.upstream_model.as_str(), refused.attempts),
+        ("m", 0),
+        "the target it was refused for, never tried"
+    );
+    let answered: Vec<_> = records
+        .iter()
+        .filter(|r| r.model == "fallback")
+        .map(|r| (&*r.provider, r.attempts))
+        .collect();
+    assert_eq!(answered, [("mock", 1), ("router", 1)], "skipped, not tried");
+    let throttled = records.iter().filter(|r| r.model == "mock/slow" && r.throttled).count();
+    assert_eq!(throttled, 2, "throttled requests are marked");
+    let cost = |model: &str| {
+        let record = records.iter().find(|r| r.model == model && r.status == 200).unwrap();
+        record.cost.unwrap()
+    };
+    assert!(
+        (cost("plan/MiniMax-M4") - 0.00195).abs() < 1e-12,
+        "{}",
+        cost("plan/MiniMax-M4")
+    );
+    assert!((cost("discounted/x") - 0.075).abs() < 1e-12, "{}", cost("discounted/x"));
+    let paced: Vec<_> = records
+        .iter()
+        .filter(|r| r.model == "mock/paced")
+        .map(|r| (r.status, r.cost))
+        .collect();
+    assert_eq!(paced, [(200, Some(0.5)); 3], "charged though the consumers left");
+    let setup = Setup::new((), dir, &config).await;
+    assert_eq!(
+        ask(&setup, "mock/m", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        ask(&setup, "router/d", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        ask(&setup, "mock/up", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "a target's spending too"
+    );
+}

@@ -1,7 +1,8 @@
 //! Secrets in files, which can change while slopfarm runs.
 
+use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -62,7 +63,7 @@ impl<T> Watched<T> {
     }
 
     fn refresh(&self, now: bool) -> (Arc<T>, bool) {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !now && state.checked.elapsed() < CHECK_INTERVAL {
             return (state.value.clone(), false);
         }
@@ -120,13 +121,7 @@ fn read_secret(path: &Path) -> Result<String, ConfigError> {
 /// Creates the file with a new random key if it does not exist; only the owner can
 /// read it. True if it created the file.
 pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
-    if path.exists() {
-        return Ok(false);
-    }
-    let failed = |source| ConfigError::Read {
-        path: path.to_owned(),
-        source,
-    };
+    let failed = |e: io::Error| ConfigError::Invalid(format!("cannot create {}: {e}", path.display()));
     if let Some(dir) = path.parent() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -134,17 +129,29 @@ pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
             .create(dir)
             .map_err(failed)?;
     }
-    let mut random = [0u8; 24];
-    getrandom::fill(&mut random).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
-    let key: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let mut file = fs::OpenOptions::new()
+    let key = random_hex(24).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
+    let mut file = match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
-        .map_err(failed)?;
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(failed(e)),
+    };
     writeln!(file, "sf-{key}").map_err(failed)?;
     Ok(true)
+}
+
+/// As many random bytes as asked for, in hexadecimal: the material of new keys.
+pub(crate) fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
+    let mut random = vec![0u8; bytes];
+    getrandom::fill(&mut random)?;
+    Ok(random.iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    }))
 }
 
 #[cfg(test)]
@@ -199,5 +206,7 @@ mod tests {
         );
         create_key(&dir.join("bob")).unwrap();
         assert_ne!(read_secret(&dir.join("bob")).unwrap(), key);
+        let error = create_key(&path.join("not-a-directory")).unwrap_err().to_string();
+        assert!(error.starts_with("cannot create"), "{error}");
     }
 }

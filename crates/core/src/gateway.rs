@@ -8,15 +8,18 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
-use slopfarm_downstream::{Answer, Error, Reply, Service, StatusCode, Stored};
-use slopfarm_types::{ChatRequest, CompletionRequest, Endpoint, Model, ModelList};
-use slopfarm_upstream::Feature;
+use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
+use slopfarm_types::{Endpoint, Model, ModelList};
+use slopfarm_upstream::{Dialect, Feature};
 
-use crate::config::{Config, ConfigError, instant};
+use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
+use crate::config::{self, Config, ConfigError, CostMultiplier, instant, matches};
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
+use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images::Images;
 use crate::journal::{Journal, Record, Store};
 use crate::meter::{Metered, Ticket};
+use crate::pricing::{Prices, Pricing};
 use crate::secret::{Watched, create_key};
 
 /// How long listing the models of one provider may take.
@@ -32,6 +35,10 @@ pub struct Gateway {
     journal: Journal,
     store: Store,
     images: Images,
+    /// Loaded from the database on first use; `None` if secrets are not hidden.
+    secrets: Option<tokio::sync::OnceCell<Secrets>>,
+    budgets: Arc<Budgets>,
+    prices: Prices,
 }
 
 /// The clients by API key.
@@ -40,6 +47,9 @@ type Clients = Watched<HashMap<String, Arc<Caller>>>;
 #[derive(Debug)]
 struct Provider {
     name: Arc<str>,
+    dialect: Dialect,
+    /// How much its requests count against budgets.
+    multiplier: CostMultiplier,
     client: Watched<slopfarm_upstream::Client>,
 }
 
@@ -60,12 +70,9 @@ pub struct Caller {
 
 impl Caller {
     fn may_use(&self, model: &str) -> bool {
-        self.models.as_ref().is_none_or(|patterns| {
-            patterns.iter().any(|pattern| match pattern.strip_suffix('*') {
-                Some(prefix) => model.starts_with(prefix),
-                None => model == pattern,
-            })
-        })
+        self.models
+            .as_ref()
+            .is_none_or(|patterns| patterns.iter().any(|pattern| matches(pattern, model)))
     }
 }
 
@@ -75,22 +82,8 @@ impl Gateway {
     pub fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, ConfigError> {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
-            if name.contains('/') {
-                return Err(ConfigError::Invalid(format!("provider name {name:?} contains '/'")));
-            }
-            let invalid =
-                |name: &str, e: slopfarm_upstream::Error| ConfigError::Invalid(format!("provider {name}: {e}"));
-            let mut base = slopfarm_upstream::Client::new(&provider.base_url)
-                .map_err(|e| invalid(name, e))?
-                .timeout(Duration::from_secs(provider.timeout))
-                .idle_timeout(Duration::from_secs(provider.idle_timeout));
-            base = base
-                .with_dialect(provider.dialect())
-                .with_capabilities(provider.capabilities());
+            let base = base_client(name, provider)?;
             tracing::debug!(provider = name, dialect = ?base.dialect(), lacks = ?base.capabilities().lacks().collect::<Vec<_>>(), "provider");
-            for (header, value) in &provider.headers {
-                base = base.header(header, value).map_err(|e| invalid(name, e))?;
-            }
             // The key file first, then the files of the secret headers, in this order.
             let has_key = provider.api_key_file.is_some();
             let secret_names: Vec<String> = provider.secret_headers.keys().cloned().collect();
@@ -101,14 +94,12 @@ impl Gateway {
                 .cloned()
                 .collect();
             let owner = name.clone();
+            let invalid =
+                |name: &str, e: slopfarm_upstream::Error| ConfigError::Invalid(format!("provider {name}: {e}"));
             let client = Watched::new(files, move |secrets| {
-                let (key, values) = if has_key {
-                    (secrets.first(), &secrets[1..])
-                } else {
-                    (None, secrets)
-                };
+                let (key, values) = secrets.split_at(usize::from(has_key));
                 let mut client = base.clone();
-                if let Some(key) = key {
+                if let Some(key) = key.first() {
                     client = client.api_key(key).map_err(|e| invalid(&owner, e))?;
                 }
                 for (header, value) in secret_names.iter().zip(values) {
@@ -120,42 +111,23 @@ impl Gateway {
                 name.clone(),
                 Provider {
                     name: name.as_str().into(),
+                    dialect: provider.dialect(),
+                    multiplier: provider.cost_multiplier,
                     client,
                 },
             );
         }
 
-        let mut aliases = HashMap::new();
-        for (alias, targets) in &config.aliases {
-            let targets = targets
-                .list()
-                .iter()
-                .map(|target| {
-                    target
-                        .split_once('/')
-                        .filter(|(provider, _)| providers.contains_key(*provider))
-                        .map(|(provider, model)| Target {
-                            provider: provider.into(),
-                            model: model.into(),
-                        })
-                        .ok_or_else(|| {
-                            ConfigError::Invalid(format!("alias {alias}: {target:?} is not <provider>/<model>"))
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            if targets.is_empty() {
-                return Err(ConfigError::Invalid(format!("alias {alias} has no targets")));
-            }
-            aliases.insert(alias.clone(), targets);
-        }
-
         Ok(Self {
             providers,
-            aliases,
+            aliases: aliases(config)?,
             clients: clients(config)?,
             journal,
             store,
             images: Images::new(),
+            secrets: config.hide_secrets.then(tokio::sync::OnceCell::new),
+            budgets: Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?),
+            prices: Prices(config.prices.clone()),
         })
     }
 
@@ -174,7 +146,7 @@ impl Gateway {
     }
 
     /// Where to list stored completions: the provider of the `model` query parameter.
-    fn stored_list(&self, caller: &Option<Arc<Caller>>, query: &str) -> Result<(&Provider, String), Error> {
+    fn stored_list(&self, caller: Option<&Arc<Caller>>, query: &str) -> Result<(&Provider, String), Error> {
         if caller.is_some() {
             // The provider's list holds the completions of all clients.
             return Err(Error::forbidden("with client keys, read stored chat completions by ID"));
@@ -196,6 +168,82 @@ impl Gateway {
 }
 
 /// The clients by key, creating keys that do not exist yet; `None` without clients.
+impl Config {
+    /// Checks the configuration as far as it can without the files it names, which
+    /// it neither reads nor creates; for example while a deployment is built.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        for (name, provider) in &self.providers {
+            base_client(name, provider)?;
+        }
+        aliases(self)?;
+        for (name, client) in &self.clients {
+            expiry(name, client)?;
+        }
+        Budgets::new(&self.budgets).map_err(ConfigError::Invalid)?;
+        Ok(())
+    }
+}
+
+/// A provider's client before its secrets: its URL, headers, dialect and timeouts.
+fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstream::Client, ConfigError> {
+    let invalid = |reason: String| ConfigError::Invalid(format!("provider {name}: {reason}"));
+    if name.contains('/') {
+        return Err(ConfigError::Invalid(format!("provider name {name:?} contains '/'")));
+    }
+    let CostMultiplier { estimated, reported } = provider.cost_multiplier;
+    if [estimated, reported].iter().any(|m| m.is_nan() || *m < 0.0) {
+        return Err(invalid("a cost multiplier is not a number of 0 or more".into()));
+    }
+    let mut base = slopfarm_upstream::Client::new(&provider.base_url)
+        .map_err(|e| invalid(e.to_string()))?
+        .timeout(Duration::from_secs(provider.timeout))
+        .idle_timeout(Duration::from_secs(provider.idle_timeout))
+        .with_dialect(provider.dialect())
+        .with_capabilities(provider.capabilities());
+    for (header, value) in &provider.headers {
+        base = base.header(header, value).map_err(|e| invalid(e.to_string()))?;
+    }
+    Ok(base)
+}
+
+/// The targets of each alias, each a model of a configured provider.
+fn aliases(config: &Config) -> Result<HashMap<String, Vec<Target>>, ConfigError> {
+    let mut aliases = HashMap::new();
+    for (alias, targets) in &config.aliases {
+        let targets = targets
+            .list()
+            .iter()
+            .map(|target| {
+                target
+                    .split_once('/')
+                    .filter(|(provider, _)| config.providers.contains_key(*provider))
+                    .map(|(provider, model)| Target {
+                        provider: provider.into(),
+                        model: model.into(),
+                    })
+                    .ok_or_else(|| ConfigError::Invalid(format!("alias {alias}: {target:?} is not <provider>/<model>")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if targets.is_empty() {
+            return Err(ConfigError::Invalid(format!("alias {alias} has no targets")));
+        }
+        aliases.insert(alias.clone(), targets);
+    }
+    Ok(aliases)
+}
+
+/// When a client's key stops working, if it does.
+fn expiry(name: &str, client: &config::Client) -> Result<Option<SystemTime>, ConfigError> {
+    client
+        .expires
+        .as_ref()
+        .map(|date| {
+            instant(date)
+                .ok_or_else(|| ConfigError::Invalid(format!("client {name}: expires needs a date, such as 2027-01-31")))
+        })
+        .transpose()
+}
+
 fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
     if config.clients.is_empty() {
         return Ok(None);
@@ -203,16 +251,11 @@ fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
     let mut files: Vec<PathBuf> = Vec::new();
     let mut callers = Vec::new();
     for (name, client) in &config.clients {
+        let expires = expiry(name, client)?;
         let file = config.key_file(name);
         if create_key(&file)? {
             tracing::info!(client = name, file = %file.display(), "created a new key");
         }
-        let expires = match &client.expires {
-            Some(date) => Some(instant(date).ok_or_else(|| {
-                ConfigError::Invalid(format!("client {name}: expires needs a date, such as 2027-01-31"))
-            })?),
-            None => None,
-        };
         files.push(file);
         callers.push(Arc::new(Caller {
             name: name.as_str().into(),
@@ -275,7 +318,7 @@ async fn call<E: Emulate>(
 }
 
 /// Checks that the caller may use the model.
-fn permit(caller: &Option<Arc<Caller>>, model: &str) -> Result<(), Error> {
+fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
     match caller {
         Some(caller) if !caller.may_use(model) => Err(Error::forbidden(format!(
             "client {} may not use the model {model:?}",
@@ -283,6 +326,29 @@ fn permit(caller: &Option<Arc<Caller>>, model: &str) -> Result<(), Error> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// The error for a request whose budget is used up.
+fn over_budget(exceeded: &Exceeded) -> Error {
+    let seconds = exceeded.retry.as_secs_f64().ceil().max(1.0) as u64;
+    let mut error = Error::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        format!(
+            "the budget of {} is used up: {:.0}% of {} USD per {} is spent; it has money again in {seconds} s",
+            exceeded.pattern,
+            100.0 * exceeded.spent / exceeded.limit,
+            exceeded.limit,
+            exceeded.window
+        ),
+    );
+    error.body.code = Some("budget_exceeded".into());
+    error.retry_after = Some(hyper::header::HeaderValue::from(seconds));
+    error
+}
+
+fn internal(message: String) -> Error {
+    Error::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
 }
 
 /// The error for an image that slopfarm could not fetch.
@@ -302,24 +368,25 @@ fn unsupported(provider: &str, feature: Feature) -> Error {
     error
 }
 
-impl Gateway {
+impl<E: Emulate> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
-    async fn generate<E: Emulate>(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
+    async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
-        permit(&caller, &model)?;
+        permit(caller.as_ref(), &model)?;
         let targets = self.route(&model)?;
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();
         let forward_usage = stream && stream_options.as_ref().and_then(|o| o.include_usage) == Some(true);
         let mut ticket = Ticket::new(
             self.journal.clone(),
+            self.budgets.clone(),
             Record {
                 at: SystemTime::now(),
                 client: caller.map(|c| c.name.clone()),
                 endpoint: E::PATH.into(),
-                model,
+                model: model.clone(),
                 provider: targets[0].0.name.clone(),
-                upstream_model: String::new(),
+                upstream_model: targets[0].1.clone(),
                 stream,
                 status: 0,
                 error: None,
@@ -331,14 +398,33 @@ impl Gateway {
                 duration: Duration::ZERO,
                 attempts: 0,
                 response_id: None,
+                cost: None,
+                throttled: false,
             },
         );
+        let (pace, hidden) = match self.prepare(&model, &targets, &mut request).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                ticket.finish(Err(&error));
+                return Err(error);
+            }
+        };
+        ticket.throttle(pace.is_some());
 
         let mut targets = targets.into_iter().peekable();
         while let Some((provider, upstream_model)) = targets.next() {
-            ticket.attempt(&provider.name, &upstream_model);
+            let target = format!("{}/{upstream_model}", provider.name);
+            if let Err(exceeded) = self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
+                let error = over_budget(&exceeded);
+                if targets.peek().is_none() {
+                    ticket.finish(Err(&error));
+                    return Err(error);
+                }
+                tracing::info!(target, budget = exceeded.pattern, "skipping a target past its budget");
+                continue;
+            }
+            ticket.attempt(&provider.name, &upstream_model, self.pricing(provider, &upstream_model));
             *request.model_mut() = upstream_model;
-            *request.stream_mut() = Some(stream);
             request.stream_options_mut().clone_from(&stream_options);
             let error = match self.attempt(provider, &mut request, stream).await {
                 Ok((produced, ignored)) => {
@@ -350,18 +436,39 @@ impl Gateway {
                         );
                     }
                     let answer = match produced {
+                        // The answer is metered before it is paced, so that it counts
+                        // against its budgets once the provider answered, and before the
+                        // next throttled request has its turn.
                         Produced::Stream(chunks) => {
-                            Answer::Stream(Box::pin(Metered::new(chunks, ticket, forward_usage)))
+                            let chunks: Upstream<_> = if hidden.is_empty() {
+                                chunks
+                            } else {
+                                Box::pin(Revealed::new(chunks, hidden))
+                            };
+                            let metered = Metered::new(chunks, ticket, forward_usage);
+                            Answer::Stream(match pace {
+                                Some(pace) => Box::pin(Paced::new(metered, pace)),
+                                None => Box::pin(metered),
+                            })
                         }
                         Produced::Whole(mut response) => {
+                            hidden.reveal(&mut response);
                             ticket.answer(&mut response);
                             ticket.finish(Ok(()));
+                            if let Some(pace) = &pace {
+                                pace.deliver(&response).await;
+                            }
                             Answer::Complete(response)
                         }
                     };
                     return Ok(Reply { answer, ignored });
                 }
-                Err(error) => error,
+                Err(mut error) => {
+                    if let Some(message) = hidden.reveal_text(&error.body.message) {
+                        error.body.message = message;
+                    }
+                    error
+                }
             };
             // A request that the consumer got wrong fails with every provider; one that
             // a provider cannot serve may work with the next.
@@ -373,6 +480,101 @@ impl Gateway {
             tracing::warn!(provider = &*provider.name, %error, "trying the next provider");
         }
         unreachable!("every model has a target")
+    }
+}
+
+impl Gateway {
+    /// Readies a request for its providers: admits it under its budgets, which may mean
+    /// waiting for a throttled turn, and hides its secrets.
+    async fn prepare<E: Emulate>(
+        &self,
+        model: &str,
+        targets: &[(&Provider, String)],
+        request: &mut E,
+    ) -> Result<(Option<Pace>, Hidden), Error> {
+        let pace = self.admit(model, targets).await?;
+        // Secrets never reach a provider; the answer gets them back.
+        let hidden = match self.secrets().await? {
+            Some(secrets) => secrets
+                .hide(request)
+                .map_err(|e| internal(format!("cannot hide the secrets of the request: {e}")))?,
+            None => Hidden::default(),
+        };
+        Ok((pace, hidden))
+    }
+
+    /// How the requests to a provider's model count against budgets.
+    fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
+        Pricing {
+            price: self.prices.of(&provider.name, provider.dialect, model),
+            multiplier: provider.multiplier,
+        }
+    }
+
+    /// Lets a request go ahead if the budgets of its model have money left, and if
+    /// slopfarm can tell what each target that a budget limits will cost; the budgets of
+    /// each target count when it is tried. Past a budget that throttles, the request
+    /// waits for its turn and gets the pace to answer at.
+    async fn admit(&self, model: &str, targets: &[(&Provider, String)]) -> Result<Option<Pace>, Error> {
+        let limited = self.budgets.limit(Layer::Downstream, model);
+        let budgeted: Vec<_> = targets
+            .iter()
+            .filter(|(provider, upstream)| {
+                limited
+                    || self
+                        .budgets
+                        .limit(Layer::Upstream, &format!("{}/{upstream}", provider.name))
+            })
+            .collect();
+        if budgeted.is_empty() {
+            return Ok(None);
+        }
+        let unpriced = budgeted.iter().find(|(provider, upstream)| {
+            self.pricing(provider, upstream).price.is_none() && !provider.dialect.reports_costs()
+        });
+        if let Some((provider, upstream)) = unpriced {
+            return Err(internal(format!(
+                "a budget limits {model} through {}/{upstream}, but slopfarm cannot tell what that \
+                 costs; give it a price under [prices]",
+                provider.name
+            )));
+        }
+        self.budgets
+            .load(&self.store)
+            .await
+            .map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
+        let Err(exceeded) = self.budgets.admit(Layer::Downstream, model, SystemTime::now()) else {
+            return Ok(None);
+        };
+        let Some(throttle) = exceeded.throttle.clone() else {
+            return Err(over_budget(&exceeded));
+        };
+        tracing::info!(model, budget = exceeded.pattern, "throttling a request past its budget");
+        let pace = Pace::take(throttle).await;
+        // After the wait, the budget may have money again, or a budget that refuses may
+        // have run out.
+        match self.budgets.admit(Layer::Downstream, model, SystemTime::now()) {
+            Ok(()) => Ok(None),
+            Err(exceeded) if exceeded.throttle.is_none() => Err(over_budget(&exceeded)),
+            Err(_) => Ok(Some(pace)),
+        }
+    }
+
+    /// The budgets, for the dashboard.
+    pub fn spending(&self) -> Spending {
+        Spending::new(self.budgets.clone(), self.store.clone())
+    }
+
+    /// The hider of secrets, if secrets are hidden.
+    async fn secrets(&self) -> Result<Option<&Secrets>, Error> {
+        let Some(cell) = &self.secrets else {
+            return Ok(None);
+        };
+        let secrets = cell
+            .get_or_try_init(|| Secrets::load(self.store.clone()))
+            .await
+            .map_err(|e| internal(format!("cannot read the hidden secrets: {e}")))?;
+        Ok(Some(secrets))
     }
 
     /// Fetches the images of a request and puts them in it, for a provider that takes
@@ -397,21 +599,23 @@ impl Gateway {
         request: &mut E,
         stream: bool,
     ) -> Result<(Produced<E>, Vec<String>), Error> {
-        let capabilities = provider.client.get().capabilities().clone();
+        let client = provider.client.get();
+        let capabilities = client.capabilities();
         if capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages) {
             self.inline_images(request).await?;
         }
         let choices = request.choices();
-        let (adapted, plan) =
-            emulate::plan(&*request, &capabilities, stream).map_err(|feature| unsupported(&provider.name, feature))?;
-        let mut adapted = adapted;
+        let (mut adapted, plan) =
+            emulate::plan(&*request, capabilities, stream).map_err(|feature| unsupported(&provider.name, feature))?;
         let target = match &mut adapted {
             Some(adapted) => adapted,
             None => request,
         };
         let upstream_streams = plan.upstream_streams(stream);
-        if upstream_streams && capabilities.supports(Feature::StreamUsage) {
-            // To record the usage; it is hidden again if the consumer did not ask.
+        // A stream ends with the usage, to record it; it is hidden again if the consumer
+        // did not ask.
+        let usage_at_end = upstream_streams && capabilities.supports(Feature::StreamUsage);
+        if usage_at_end {
             target.stream_options_mut().get_or_insert_default().include_usage = Some(true);
         }
 
@@ -442,36 +646,32 @@ impl Gateway {
             call(provider, target, upstream_streams).await.map_err(upstream_error)?
         };
 
-        // The answer in the form the consumer asked for.
+        // The answer in the form the consumer asked for, fixed as the plan says.
         let produced = match (produced, stream) {
-            (Produced::Whole(mut answer), false) => {
-                fix_whole(&plan, &mut answer);
-                Produced::Whole(answer)
-            }
             (Produced::Whole(answer), true) => {
-                let chunk = E::into_chunk(answer);
-                Produced::Stream(Box::pin(futures_util::stream::iter([Ok(chunk)])))
+                Produced::Stream(Box::pin(futures_util::stream::iter([Ok(E::into_chunk(answer))])))
             }
             (Produced::Stream(mut chunks), false) => {
                 let mut whole = None;
                 while let Some(chunk) = chunks.next().await {
                     E::accumulate(&mut whole, chunk.map_err(upstream_error)?);
                 }
-                let mut answer = whole.ok_or_else(|| Error::bad_gateway("the provider streamed no answer"))?;
+                Produced::Whole(whole.ok_or_else(|| Error::bad_gateway("the provider streamed no answer"))?)
+            }
+            (produced, _) => produced,
+        };
+        let ignored = plan.ignored.iter().map(ToString::to_string).collect();
+        let produced = match produced {
+            Produced::Whole(mut answer) => {
                 fix_whole(&plan, &mut answer);
                 Produced::Whole(answer)
             }
-            (Produced::Stream(chunks), true) => Produced::Stream(chunks),
-        };
-        let produced = match produced {
             Produced::Stream(chunks) if plan.fixes_answers() => {
-                let choices = plan.copies.max(choices);
-                let wants_usage = stream && capabilities.supports(Feature::StreamUsage);
-                Produced::Stream(Box::pin(Fixed::new(chunks, plan.clone(), choices, wants_usage)))
+                Produced::Stream(Box::pin(Fixed::new(chunks, plan, choices, usage_at_end)))
             }
             produced => produced,
         };
-        Ok((produced, plan.ignored.iter().map(ToString::to_string).collect()))
+        Ok((produced, ignored))
     }
 }
 
@@ -488,18 +688,6 @@ impl Service for Gateway {
             return Err(Error::unauthorized("the API key has expired"));
         }
         Ok(Some(caller.clone()))
-    }
-
-    async fn chat(&self, caller: Self::Caller, request: ChatRequest) -> Result<Reply<ChatRequest>, Error> {
-        self.generate(caller, request).await
-    }
-
-    async fn completion(
-        &self,
-        caller: Self::Caller,
-        request: CompletionRequest,
-    ) -> Result<Reply<CompletionRequest>, Error> {
-        self.generate(caller, request).await
     }
 
     async fn models(&self, caller: Self::Caller) -> Result<ModelList, Error> {
@@ -521,14 +709,14 @@ impl Service for Gateway {
         let aliases = self.aliases.keys().map(|alias| Model::new(alias, "slopfarm"));
         let mut models: Vec<_> = aliases
             .chain(listed.into_iter().flatten())
-            .filter(|model| permit(&caller, &model.id).is_ok())
+            .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(ModelList::new(models))
     }
 
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
-        permit(&caller, &id)?;
+        permit(caller.as_ref(), &id)?;
         if self.aliases.contains_key(&id) {
             return Ok(Model::new(id, "slopfarm"));
         }
@@ -544,7 +732,7 @@ impl Service for Gateway {
 
     async fn stored(&self, caller: Self::Caller, request: Stored) -> Result<Bytes, Error> {
         let (provider, path_and_query) = if request.path.trim_matches('/').is_empty() {
-            self.stored_list(&caller, request.query.as_deref().unwrap_or_default())?
+            self.stored_list(caller.as_ref(), request.query.as_deref().unwrap_or_default())?
         } else {
             let id = request
                 .path
@@ -552,11 +740,13 @@ impl Service for Gateway {
                 .split('/')
                 .next()
                 .unwrap_or_default();
+            // The record of a completion answered a moment ago may still wait for the writer.
+            self.journal.sync().await;
             let record = self
                 .store
                 .find(id)
                 .await
-                .map_err(|e| Error::bad_gateway(format!("cannot read the journal: {e}")))?;
+                .map_err(|e| internal(format!("cannot read the journal: {e}")))?;
             // Clients only see their own completions; others get the answer for unknown IDs.
             let owner = |record: &Record| {
                 caller
@@ -570,11 +760,21 @@ impl Service for Gateway {
             let query = request.query.map(|q| format!("?{q}")).unwrap_or_default();
             (provider, format!("{}{query}", request.path))
         };
-        let client = provider.client.get();
-        client
-            .stored(request.method, &path_and_query, request.body)
+        let secrets = self.secrets().await?;
+        let body = match secrets {
+            Some(secrets) => secrets.hide_body(request.body),
+            None => request.body,
+        };
+        let answer = provider
+            .client
+            .get()
+            .stored(request.method, &path_and_query, body)
             .await
-            .map_err(upstream_error)
+            .map_err(upstream_error)?;
+        Ok(match secrets {
+            Some(secrets) => secrets.reveal_body(answer),
+            None => answer,
+        })
     }
 }
 
@@ -632,4 +832,44 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = error.source();
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::{Config, Source};
+
+    #[test]
+    fn checking_neither_reads_nor_creates_files() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |text: &str| {
+            let text = text.replace("$DIR", &dir.display().to_string());
+            Config::parse(&text, Source::Builtin)
+                .unwrap()
+                .check()
+                .map_err(|e| e.to_string())
+        };
+        let valid = r#"
+            [providers.go]
+            base_url = "https://opencode.ai/inference/go/openai/v1"
+            api_key_file = "$DIR/missing.key"
+            [aliases]
+            coder = ["go/glm-5.3"]
+            [clients.alice]
+            key_file = "$DIR/alice"
+            [budgets.upstream]
+            "go/*" = { "5h" = 2 }
+        "#;
+        assert_eq!(check(valid), Ok(()));
+        assert!(!dir.join("alice").exists(), "no client key is created");
+        for (wrong, reason) in [
+            ("[aliases]\ncoder = [\"nowhere/m\"]", "is not <provider>/<model>"),
+            ("[providers.x]\nbase_url = \"ftp://x\"", "not an http(s) URL"),
+            ("[budgets.downstream]\nsmart = { \"1w\" = 1 }", "no window"),
+        ] {
+            let error = check(wrong).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -10,6 +10,7 @@ use slopfarm_types::{
 };
 
 use crate::Dialect;
+use crate::dialect::stable_hash;
 
 /// A part of the OpenAI API that an endpoint may lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -110,11 +111,6 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    /// Everything; what the OpenAI API offers.
-    pub fn full() -> Self {
-        Self::default()
-    }
-
     /// Everything except `features`.
     pub fn without(features: impl IntoIterator<Item = Feature>) -> Self {
         Self {
@@ -154,9 +150,14 @@ pub trait Wire: Endpoint + Sized {
     /// The features the request uses, apart from streaming, which depends on how it is sent.
     fn features(&self) -> BTreeSet<Feature>;
 
-    /// The request as the dialect spells it, if that differs. Spelling never changes
-    /// what the request means.
+    /// The request as the dialect spells it, if that differs: in the names and shapes
+    /// the provider takes, and where it takes fewer values, with the nearest it takes.
     fn spell(&self, dialect: Dialect) -> Option<Self>;
+
+    /// What identifies the conversation of the request, the same in each of its turns.
+    fn conversation(&self) -> Option<u64> {
+        None
+    }
 
     /// The features a request sent this way uses.
     fn features_when(&self, streaming: bool) -> BTreeSet<Feature> {
@@ -176,6 +177,19 @@ pub trait Wire: Endpoint + Sized {
 impl Wire for ChatRequest {
     fn spell(&self, dialect: Dialect) -> Option<Self> {
         dialect.spell_chat(self)
+    }
+
+    /// The consumer's `prompt_cache_key`, else the messages up to the first from the
+    /// user, which each later turn repeats.
+    fn conversation(&self) -> Option<u64> {
+        let start = match &self.prompt_cache_key {
+            Some(key) => key.as_bytes().to_vec(),
+            None => {
+                let first = self.messages.iter().position(|m| m.role == Role::User);
+                serde_json::to_vec(&self.messages[..first.map_or(self.messages.len(), |i| i + 1)]).ok()?
+            }
+        };
+        Some(stable_hash(&start))
     }
 
     fn features(&self) -> BTreeSet<Feature> {
@@ -204,7 +218,10 @@ impl Wire for ChatRequest {
         uses(Verbosity, self.verbosity.is_some());
         uses(ServiceTier, self.service_tier.is_some());
         uses(Prediction, self.prediction.is_some());
-        let breakpoints = self.messages.iter().any(|m| parts(&m.content).any(has_breakpoint));
+        let breakpoints = self
+            .messages
+            .iter()
+            .any(|m| parts(m.content.as_ref()).any(has_breakpoint));
         uses(
             PromptCaching,
             self.prompt_cache_key.is_some()
@@ -234,7 +251,7 @@ impl Wire for ChatRequest {
         uses(AllowedTools, allows_tools(self.tool_choice.as_ref()));
         uses(ParallelToolCalls, self.parallel_tool_calls.is_some());
         uses(Functions, self.functions.is_some() || self.function_call.is_some());
-        let all_parts = || self.messages.iter().flat_map(|m| parts(&m.content));
+        let all_parts = || self.messages.iter().flat_map(|m| parts(m.content.as_ref()));
         uses(Images, all_parts().any(|p| matches!(p, ContentPart::ImageUrl { .. })));
         let remote = |p: &ContentPart| matches!(p, ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:"));
         uses(RemoteImages, all_parts().any(remote));
@@ -301,7 +318,7 @@ fn stops(stop: Option<&slopfarm_types::Stop>) -> bool {
     }
 }
 
-fn parts(content: &Option<Content>) -> impl Iterator<Item = &ContentPart> {
+fn parts(content: Option<&Content>) -> impl Iterator<Item = &ContentPart> {
     match content {
         Some(Content::Parts(parts)) => parts.iter(),
         _ => [].iter(),

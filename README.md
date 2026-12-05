@@ -2,11 +2,10 @@
 
 An OpenAI-compatible LLM gateway. Consumers send requests to one endpoint; slopfarm
 passes each request to the provider that the model name selects and passes the answer
-back, chunk by chunk as it arrives. A read-only dashboard shows the configuration and
-the latest requests.
-
-For now slopfarm is a passthrough. The design leaves room for throttling, rolling
-quotas and automatic routing.
+back, chunk by chunk as it arrives. On the way it emulates what a provider lacks, hides
+secrets from providers and keeps models and providers within rolling budgets. A
+read-only dashboard shows the configuration, the budgets, what requests cost and the
+latest requests.
 
 ## Use
 
@@ -22,7 +21,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /v1/chat/completions` and `GET`, `POST`, `DELETE` below
   `/v1/chat/completions/{id}`: stored chat completions (`"store": true`). slopfarm
   sends a request about a completion to the provider that made it; clients only reach
-  their own completions.
+  their own completions. The list needs the `model` parameter, which selects the
+  provider, and is refused when clients are configured, since it holds the completions
+  of all clients.
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
 - `GET /v1/models` and `GET /v1/models/{model}`: the aliases and the models of every
@@ -30,20 +31,37 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /`: the dashboard.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, or an alias.
-slopfarm changes only the model name. Fields that slopfarm does not know, such as
-`top_k`, `provider` or `reasoning`, pass through unchanged in both directions.
+Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
+through unchanged in both directions.
 
 To record token usage, slopfarm asks the provider for usage in streams. Consumers get
 it the way the OpenAI API promises: in one final chunk without choices, and only if
 they asked for it.
 
 Providers support different parts of the API. slopfarm knows the quirks of the common
-providers and routers, and gives consumers the whole API anyway: it emulates what a
-provider lacks where it can do so exactly (streaming, `n`, stop sequences, the
-deprecated functions, image URLs it fetches itself, …), leaves out hints the provider lacks and names them in the
-`slopfarm-ignored` header, and refuses the rest with `unsupported_feature`, or tries
-the next provider of an alias. [docs/providers.md](docs/providers.md) has the details
-and the sources.
+providers and routers, and gives consumers the whole API anyway. It emulates what a
+provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
+deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
+the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
+with `unsupported_feature`, or tries the next provider of an alias.
+[docs/providers.md](docs/providers.md) has the details and the sources.
+
+Secrets in requests never reach a provider. slopfarm finds API keys, tokens, private
+keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI, OpenRouter,
+GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana, Sentry, npm,
+PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files, `.netrc`, JSON or YAML
+settings, bearer tokens and more. The list is
+[crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the rules
+of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license).
+
+slopfarm replaces each secret by a placeholder of the same format. The part that
+identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays; the rest comes
+from the secret through HMAC-SHA256, so a secret always gets the same placeholder. The
+model works with the placeholder as with a real key. slopfarm puts the secret back into
+the answer: into text, tool call arguments and streams, also when a placeholder is split
+over chunks. The database keeps the replacements and the key of the hash, and only its
+owner can read it. Image URLs pass as they are, since they must be fetched. Turn hiding
+off with `hide_secrets = false`.
 
 The [types](crates/types) cover every property of OpenAI's
 [OpenAPI description](https://github.com/openai/openai-openapi). A test parses samples
@@ -76,6 +94,15 @@ idle_timeout = 300                          # seconds a stream may be silent
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
 
+[providers.minimax]
+base_url = "https://api.minimax.io/v1"
+api_key_file = "/run/secrets/minimax-plan"  # an M Plan subscription key
+cost_multiplier = { estimated = 0.2 }       # counts a fifth of the API price; also `reported`
+
+[providers.go]
+base_url = "https://opencode.ai/inference/go/openai/v1"
+api_key_file = "/run/secrets/opencode-go"   # an OpenCode Go subscription key
+
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
 
@@ -89,7 +116,57 @@ smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
 key_file = "/run/secrets/slopfarm-bob"      # created if it does not exist
 models = ["fast", "ollama/*"]               # default: all models
 expires = 2027-06-30                        # default: never
+
+# USD per million tokens; OpenRouter, Requesty and OpenCode report the cost themselves.
+[prices]
+"ollama/*" = { input = 0, output = 0 }
+
+# The most requests may cost within rolling windows, in USD: for the models as
+# consumers request them, and for the provider's model that answers.
+[budgets.downstream]
+smart = { "1m" = 1, "10m" = 5 }
+"openrouter/*" = { "1d" = 20 }              # shared by all models that match
+fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of refusing
+
+[budgets.upstream]
+"go/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }  # OpenCode Go's own limits; aliases skip past them
 ```
+
+Budgets come in two layers. A downstream budget limits the models as consumers request
+them: an alias or a `<provider>/<model>`. An upstream budget limits the
+`<provider>/<model>` that answers, whatever the consumer requested, such as to keep to
+a provider's own limits: past it, an alias tries its next target, and a request for
+that model alone is refused. A pattern names the models that share a budget:
+alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
+`*/kimi-*` or `fast|smart`; `*` alone is every model. Prices and the `models` of
+clients take the same patterns.
+
+Every budget that matches a request counts. A request goes ahead while each window
+(`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
+answered, against both layers: the cost the provider reports, else its tokens at the
+model's price. A request that OpenCode Go's subscription covers costs its share of the
+10 USD a month, so the upstream budget above keeps to Go's limits of a fifth of the
+month's allowance per 5 hours and half of it per week, also for aliases that end up at
+Go.
+
+A price under `[prices]` counts first, by the longest pattern that matches, else the
+price that the provider publishes for its API, which slopfarm knows for
+[MiniMax](crates/core/src/prices.toml). A provider's
+`cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
+the provider. For example, it counts a subscription key at a fraction of the API price,
+or not at all with `0`. A request that a budget counts, through a provider that neither
+reports costs nor has a price, is refused.
+
+Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
+when enough spending is older than the window. A budget with `chars_per_second` throttles
+instead: requests wait in line and are answered one at a time, their text (content,
+reasoning and tool call arguments) no faster than that pace, streamed or whole, until
+the windows have money again. slopfarm still reads the provider's answer at full speed,
+so the provider never waits. A token is about four characters of English.
+
+Requests under way when a budget runs out still finish, so a budget can be exceeded by
+what they cost. Costs are kept in the journal, so budgets survive restarts. The
+dashboard shows the budgets, the prices that apply and the multipliers.
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;
 the database and created keys live there by default. Unknown keys in the file are
@@ -111,17 +188,19 @@ without a restart; other changes need one.
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
 | A key is unknown or expired, or a model is not allowed | 401 or 403, with an OpenAI-shaped error. |
 
-While a stream waits for its first token, slopfarm sends keep-alive comments every 15
-seconds so that proxies keep the connection open.
+When a stream is silent for 15 seconds, slopfarm sends a keep-alive comment so that
+proxies keep the connection open.
 
 ## Logs and the request journal
 
 Log lines, including one line per request, go to the systemd journal when slopfarm runs
 as a service, and to stdout otherwise. In addition, each request leaves a record in a
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
-status, tokens, time to first token, duration, attempts and the provider's completion
-ID. Prompts and answers are not stored. The dashboard reads this database. With
-`keep_days`, slopfarm deletes older records at start and every hour.
+status, tokens, time to first token, duration, attempts, the provider's completion ID,
+the cost as it counts against budgets, multiplier included, and whether the answer was
+throttled. Requests refused by a budget are recorded too. Prompts and answers are not
+stored. The dashboard reads this database. With `keep_days`, slopfarm deletes older
+records at start and every hour.
 
 ## Architecture
 
@@ -129,15 +208,18 @@ ID. Prompts and answers are not stored. The dashboard reads this database. With
 | --- | --- |
 | [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
 | [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, and brings answers into the OpenAI shape. |
-| [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: a `Service` trait behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
-| [`slopfarm-core`](crates/core) | The gateway: configuration, routing, emulation of what providers lack, metering and the request journal. |
+| [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
+| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, metering and the journal. |
 | [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging, server and dashboard. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or
-channels on the way: hyper body → `EventStream` (SSE decoding) → `Metered` (timing,
-usage) → `Events` (SSE encoding) → hyper. When a consumer disconnects, hyper drops this
-chain, which cancels the upstream request and records status 499. Journal records go
-over a channel to a writer task that stores them in batches.
+channels on the way: hyper body → `EventStream` (SSE decoding, normalization) →
+`FanIn` (copies of a request, for `n`) → `Fixed` (emulation) → `Revealed` (secrets
+back) → `Metered` (timing, usage, cost) → `Paced` (a throttled pace) → `Events` (SSE
+encoding) → hyper. A request leaves out the stages it does not need. When a consumer
+disconnects, hyper drops this chain, which cancels the upstream request and records
+status 499. Journal records go over a channel to a writer task that stores them in
+batches.
 
 ## Develop
 
@@ -150,31 +232,70 @@ cargo test --workspace --features slopfarm/server
 `cargo run` cannot build the dashboard; use `dx`. The `wasm-bindgen` crate is pinned to
 the version of the `wasm-bindgen-cli` that the `dx` of nixpkgs uses.
 
-`nix flake check` runs clippy, the tests, and a NixOS VM test of the service. The
+`nix flake check` runs rustfmt, clippy, cargo-machete for unused dependencies, the
+tests, and a NixOS VM test of the service. The
 tests run the gateway against mock providers that time out, stall, break streams,
 rate-limit, rotate keys, refuse, call tools, and ignore the stream flag.
 
 ## Deploy
 
 `nix build` produces the server and its web assets, built with `dx bundle`. The NixOS
-module runs slopfarm as a hardened service with a dynamic user:
+module runs slopfarm as a hardened service with a dynamic user. It checks the
+configuration while the system is built (`slopfarm --check`), so a mistake fails
+`nixos-rebuild` rather than the service.
+
+Add slopfarm to the inputs of the system's flake and import its module:
 
 ```nix
 {
-  imports = [ slopfarm.nixosModules.default ];
-  services.slopfarm = {
-    enable = true;
-    credentials.openrouter = "/run/secrets/openrouter";
-    settings = {
-      listen = "127.0.0.1:8484";
-      providers.openrouter = {
-        base_url = "https://openrouter.ai/api/v1";
-        api_key_file = "/run/credentials/slopfarm.service/openrouter";
-      };
+  inputs.slopfarm.url = "git+file:///home/me/slopfarm";  # or the repository's URL
+  outputs = { nixpkgs, slopfarm, ... }: {
+    nixosConfigurations.desktop = nixpkgs.lib.nixosSystem {
+      modules = [ slopfarm.nixosModules.default ./configuration.nix ];
     };
   };
 }
 ```
+
+Use a git URL and commit first: a `path:` input copies the whole directory into the
+world-readable Nix store, untracked key files included. `nix flake update slopfarm`
+picks up new commits. Leave slopfarm's nixpkgs alone rather than make it follow the
+system's: the `wasm-bindgen` crate is pinned to the version of its `dx`.
+
+`settings` is the configuration file as Nix, and `credentials` passes secret files to
+the service, which reads them below `/run/credentials/slopfarm.service/`:
+
+```nix
+{
+  services.slopfarm = {
+    enable = true;
+    credentials = {
+      opencode-go = "/etc/slopfarm/opencode-go.key";
+      minimax = "/etc/slopfarm/minimax.key";
+    };
+    settings = {
+      listen = "127.0.0.1:8484";
+      providers.go = {
+        base_url = "https://opencode.ai/inference/go/openai/v1";
+        api_key_file = "/run/credentials/slopfarm.service/opencode-go";
+      };
+      providers.minimax = {
+        base_url = "https://api.minimax.io/v1";
+        api_key_file = "/run/credentials/slopfarm.service/minimax";
+      };
+      aliases.coder = [ "go/kimi-k3" "minimax/MiniMax-M4" ];
+      budgets.upstream."go/*" = { "5h" = 2; "7d" = 5; "30d" = 10; };
+      budgets.downstream."*" = { "1d" = 5; };
+      # Its key appears in /var/lib/slopfarm/keys/agents, readable by root.
+      clients.agents = { };
+    };
+  };
+}
+```
+
+systemd copies the credentials when the service starts, so after a key changes, run
+`systemctl restart slopfarm`. The database and the keys that slopfarm creates live in
+`/var/lib/slopfarm`. Consumers use `http://127.0.0.1:8484/v1` with a client's key.
 
 The dashboard has no authentication. Expose slopfarm only behind a reverse proxy that
 protects `/` and passes `/v1`. slopfarm disables proxy buffering for streams with

@@ -20,7 +20,8 @@ http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "tokio"] }
-pin-project-lite.workspace = true
+regex = "1"
+ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -31,7 +32,7 @@ turso = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util.workspace = true
 

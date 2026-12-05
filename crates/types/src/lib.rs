@@ -103,6 +103,13 @@ pub(crate) fn append_extra(into: &mut Extra, from: Extra) {
     }
 }
 
+/// Extends a list with the items of a later piece.
+pub(crate) fn extend<T>(into: &mut Option<Vec<T>>, more: Option<Vec<T>>) {
+    if let Some(more) = more {
+        into.get_or_insert_default().extend(more);
+    }
+}
+
 /// Appends a streamed piece to an optional string.
 pub(crate) fn append(text: &mut Option<String>, piece: Option<String>) {
     if let Some(piece) = piece {
@@ -141,7 +148,7 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
     fn id(&self) -> &str;
     /// The token usage, if the object reports it.
     fn usage_mut(&mut self) -> &mut Option<Usage>;
-    /// Whether the object has no choices, as the final usage chunk of a stream.
+    /// Whether the object has choices; the final usage chunk of a stream has none.
     fn has_choices(&self) -> bool;
 }
 

@@ -9,39 +9,55 @@ use futures_core::Stream;
 use slopfarm_downstream::Error;
 use slopfarm_types::{Reported, Usage};
 
-use crate::emulate::{Fix, Upstream};
+use crate::budget::Budgets;
+use crate::emulate::{Piece, Upstream};
 
 use crate::gateway::upstream_error;
 use crate::journal::{Journal, Record};
+use crate::pricing::Pricing;
 
 /// A request in progress. It completes its record when the request finishes, or
 /// when it is dropped because the consumer went away.
 #[derive(Debug)]
 pub(crate) struct Ticket {
     journal: Journal,
+    /// The budgets that the request's cost counts against.
+    budgets: Arc<Budgets>,
     started: Instant,
+    /// How the request counts against budgets, by the model it went to last.
+    pricing: Pricing,
     record: Option<Record>,
 }
 
 impl Ticket {
-    pub(crate) fn new(journal: Journal, record: Record) -> Self {
+    pub(crate) fn new(journal: Journal, budgets: Arc<Budgets>, record: Record) -> Self {
         Self {
             journal,
+            budgets,
             started: Instant::now(),
+            pricing: Pricing::default(),
             record: Some(record),
         }
     }
 
     /// Notes that the request goes to a provider, again if an earlier one failed.
-    pub(crate) fn attempt(&mut self, provider: &Arc<str>, model: &str) {
+    pub(crate) fn attempt(&mut self, provider: &Arc<str>, model: &str, pricing: Pricing) {
         if let Some(record) = &mut self.record {
             record.provider = provider.clone();
             model.clone_into(&mut record.upstream_model);
             record.attempts += 1;
         }
+        self.pricing = pricing;
     }
 
-    /// Notes the provider's answer: the completion or the first chunk.
+    /// Notes that the request is answered at a throttled pace.
+    pub(crate) fn throttle(&mut self, throttled: bool) {
+        if let Some(record) = &mut self.record {
+            record.throttled = throttled;
+        }
+    }
+
+    /// Notes the provider's answer, whole or each chunk: its ID and usage.
     pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
         if let Some(record) = &mut self.record {
             if record.response_id.is_none() && !answer.id().is_empty() {
@@ -65,6 +81,7 @@ impl Ticket {
                 .completion_tokens_details
                 .as_ref()
                 .and_then(|d| d.reasoning_tokens);
+            record.cost = self.pricing.cost(usage);
         }
     }
 
@@ -75,6 +92,11 @@ impl Ticket {
             Ok(()) => (200, None),
             Err(error) => (error.status.as_u16(), Some(error.body.message.clone())),
         };
+        if let Some(cost) = record.cost {
+            let target = format!("{}/{}", record.provider, record.upstream_model);
+            self.budgets
+                .charge(&record.model, &target, record.at + record.duration, cost);
+        }
         let ms = |d: std::time::Duration| d.as_millis() as u64;
         tracing::info!(
             client = record.client.as_deref(),
@@ -86,6 +108,8 @@ impl Ticket {
             error = record.error,
             prompt_tokens = record.prompt_tokens,
             completion_tokens = record.completion_tokens,
+            cost = record.cost,
+            throttled = record.throttled,
             ttft_ms = record.ttft.map(ms),
             duration_ms = ms(record.duration),
             "{} {}",
@@ -98,8 +122,10 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        let gone = Error::new(http_499(), "cancelled", "the consumer went away");
-        self.finish(Err(&gone));
+        if self.record.is_some() {
+            let gone = Error::new(http_499(), "cancelled", "the consumer went away");
+            self.finish(Err(&gone));
+        }
     }
 }
 
@@ -134,7 +160,7 @@ impl<T> Metered<T> {
     }
 }
 
-impl<T: Fix + Unpin> Stream for Metered<T> {
+impl<T: Piece + Unpin> Stream for Metered<T> {
     type Item = Result<T, Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {

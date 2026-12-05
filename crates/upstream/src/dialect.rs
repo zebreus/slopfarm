@@ -36,6 +36,10 @@ pub enum Dialect {
     Perplexity,
     /// Cohere's compatibility API.
     Cohere,
+    /// MiniMax's OpenAI-compatible API.
+    MiniMax,
+    /// OpenCode's Console: Zen, paid as you go, and the Go subscription.
+    OpenCode,
     OpenRouter,
     Requesty,
     /// Vercel's AI Gateway.
@@ -92,6 +96,8 @@ impl Dialect {
             _ if on("api.fireworks.ai") => Self::Fireworks,
             _ if on("api.perplexity.ai") => Self::Perplexity,
             _ if on("api.cohere.ai") || on("api.cohere.com") => Self::Cohere,
+            _ if on("api.minimax.io") || on("api.minimaxi.com") => Self::MiniMax,
+            _ if on("opencode.ai") => Self::OpenCode,
             _ if on("openrouter.ai") => Self::OpenRouter,
             _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
             _ if on("ai-gateway.vercel.sh") => Self::Vercel,
@@ -228,6 +234,32 @@ impl Dialect {
                 WebSearch,
                 Functions,
             ],
+            // MiniMax lists the parameters it takes; of the others it ignores some, such
+            // as `stop` and `tool_choice`, and rejects others, such as `n` above 1.
+            Self::MiniMax => &[
+                MultipleChoices,
+                Stop,
+                Seed,
+                LogitBias,
+                Penalties,
+                Sampling,
+                Logprobs,
+                Verbosity,
+                Prediction,
+                PromptCaching,
+                EndUserIds,
+                Metadata,
+                WebSearch,
+                JsonObject,
+                JsonSchema,
+                StrictTools,
+                ToolChoice,
+                ParallelToolCalls,
+                Functions,
+                AudioInput,
+                AudioOutput,
+                Files,
+            ],
             Self::Vercel => &[
                 MultipleChoices,
                 Seed,
@@ -288,6 +320,9 @@ impl Dialect {
                 PromptCaching,
             ],
             Self::Fireworks => &[Verbosity, WebSearch, AudioOutput, AudioInput, Files],
+            // Seen live: `n` above 1 is rejected and `/completions` is not found. What
+            // else a model lacks, the model list says model by model.
+            Self::OpenCode => &[MultipleChoices, TextCompletions],
             // OpenRouter passes parameters it does not list to providers that may ignore them.
             // Some of its models have no endpoint that fetches image URLs.
             Self::OpenRouter => &[
@@ -327,6 +362,17 @@ impl Dialect {
         Capabilities::without(lacks.iter().chain(platform).copied())
     }
 
+    /// Whether answers report what they cost, as `usage.cost`.
+    pub fn reports_costs(self) -> bool {
+        matches!(self, Self::OpenRouter | Self::Requesty | Self::OpenCode)
+    }
+
+    /// The header that names the conversation of a request, for providers that route
+    /// and cache by it.
+    pub(crate) fn session_header(self) -> Option<http::HeaderName> {
+        matches!(self, Self::OpenCode).then_some(http::HeaderName::from_static("x-opencode-session"))
+    }
+
     /// The header that carries the API key, and whether the key needs a `Bearer` prefix.
     pub(crate) fn auth_header(self) -> (http::HeaderName, bool) {
         match self {
@@ -338,38 +384,26 @@ impl Dialect {
     /// A chat request as the dialect spells it, if that differs.
     pub(crate) fn spell_chat(self, request: &ChatRequest) -> Option<ChatRequest> {
         let text_format = matches!(request.response_format, Some(ResponseFormat::Text));
-        if !text_format
-            && !matches!(
-                self,
-                Self::Anthropic
-                    | Self::Mistral
-                    | Self::DeepSeek
-                    | Self::Cohere
-                    | Self::Vercel
-                    | Self::Cerebras
-                    | Self::Fireworks
-                    | Self::MistralRs
-            )
-        {
-            return None;
-        }
+        let spell: fn(&mut ChatRequest) = match self {
+            Self::Anthropic => spell_anthropic,
+            Self::Mistral => spell_mistral,
+            Self::DeepSeek => spell_deepseek,
+            Self::Cohere => spell_cohere,
+            Self::Vercel => spell_vercel,
+            Self::Cerebras => one_limit,
+            Self::Fireworks => spell_fireworks,
+            Self::MiniMax => spell_minimax,
+            // Seen live: text models fail on content parts, even text ones.
+            Self::MistralRs => |request| request.messages.iter_mut().for_each(flatten_text),
+            _ if text_format => |_| {},
+            _ => return None,
+        };
         let mut request = request.clone();
         // The default; some providers reject it when it is spelled out.
         if text_format {
             request.response_format = None;
         }
-        match self {
-            Self::Anthropic => spell_anthropic(&mut request),
-            Self::Mistral => spell_mistral(&mut request),
-            Self::DeepSeek => spell_deepseek(&mut request),
-            Self::Cohere => spell_cohere(&mut request),
-            Self::Vercel => spell_vercel(&mut request),
-            Self::Cerebras => one_limit(&mut request),
-            Self::Fireworks => spell_fireworks(&mut request),
-            // Seen live: text models fail on content parts, even text ones.
-            Self::MistralRs => request.messages.iter_mut().for_each(flatten_text),
-            _ => {}
-        }
+        spell(&mut request);
         Some(request)
     }
 }
@@ -413,10 +447,7 @@ fn mistral_id(id: &str) -> String {
         return id.to_owned();
     }
     const DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    // FNV-1a, which is stable, so an ID maps the same way in every request.
-    let mut hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
+    let mut hash = stable_hash(id.as_bytes());
     (0..9)
         .map(|_| {
             let digit = DIGITS[(hash % 62) as usize];
@@ -424,6 +455,13 @@ fn mistral_id(id: &str) -> String {
             char::from(digit)
         })
         .collect()
+}
+
+/// FNV-1a, which gives the same hash in every process and version.
+pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// DeepSeek takes `user_id` instead of `user`, system and assistant content only as
@@ -454,6 +492,24 @@ fn spell_deepseek(request: &mut ChatRequest) {
             // The least the API accepts when the consumer dropped the reasoning.
             message.extra.insert("reasoning_content".into(), " ".into());
         }
+    }
+}
+
+/// MiniMax leaves the thinking of older models in the content, between `<think>`
+/// tags, unless asked to split it off, as newer models always do. It takes a
+/// `reasoning_effort` from `low` to `max`, and turns thinking off with `thinking`,
+/// which its newer models refuse.
+fn spell_minimax(request: &mut ChatRequest) {
+    request.extra.entry("reasoning_split").or_insert(true.into());
+    match request.reasoning_effort {
+        Some(ReasoningEffort::None) => {
+            request.reasoning_effort = None;
+            request
+                .extra
+                .insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+        }
+        Some(ReasoningEffort::Minimal) => request.reasoning_effort = Some(ReasoningEffort::Low),
+        _ => {}
     }
 }
 
@@ -503,14 +559,7 @@ pub fn flatten_text(message: &mut Message) {
             )
         })
     {
-        let text = parts
-            .iter()
-            .map(|p| match p {
-                ContentPart::Text { text, .. } => text.as_str(),
-                _ => "",
-            })
-            .collect::<String>();
-        message.content = Some(Content::Text(text));
+        message.content = message.content.take().map(|content| Content::Text(content.into_text()));
     }
 }
 
@@ -533,6 +582,9 @@ mod tests {
             ("https://api.groq.com/openai/v1", Dialect::Groq),
             ("https://api.deepseek.com", Dialect::DeepSeek),
             ("https://api.cohere.ai/compatibility/v1", Dialect::Cohere),
+            ("https://api.minimax.io/v1", Dialect::MiniMax),
+            ("https://api.minimaxi.com/v1", Dialect::MiniMax),
+            ("https://opencode.ai/inference/go/openai/v1", Dialect::OpenCode),
             ("https://openrouter.ai/api/v1", Dialect::OpenRouter),
             ("https://router.eu.requesty.ai/v1", Dialect::Requesty),
             ("https://ai-gateway.vercel.sh/v1", Dialect::Vercel),
@@ -563,6 +615,8 @@ mod tests {
             "requesty",
             "koboldcpp",
             "mistralrs",
+            "minimax",
+            "opencode",
         ] {
             let parsed: Dialect = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(parsed.to_string(), name);
@@ -639,10 +693,43 @@ mod tests {
     }
 
     #[test]
+    fn minimax_spelling() {
+        let request = ChatRequest::new("MiniMax-M3", vec![Message::user("hi")]);
+        let spelled = Dialect::MiniMax.spell_chat(&request).unwrap();
+        assert_eq!(
+            spelled.extra["reasoning_split"], true,
+            "thinking apart from the content"
+        );
+        let mut inline = request.clone();
+        inline.extra.insert("reasoning_split".into(), false.into());
+        let spelled = Dialect::MiniMax.spell_chat(&inline).unwrap();
+        assert_eq!(spelled.extra["reasoning_split"], false);
+
+        let effort = |effort| {
+            let mut request = request.clone();
+            request.reasoning_effort = Some(effort);
+            Dialect::MiniMax.spell_chat(&request).unwrap()
+        };
+        let off = effort(ReasoningEffort::None);
+        assert_eq!(
+            (off.reasoning_effort, &off.extra["thinking"]),
+            (None, &json!({"type": "disabled"}))
+        );
+        assert_eq!(
+            effort(ReasoningEffort::Minimal).reasoning_effort,
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(
+            effort(ReasoningEffort::Max).reasoning_effort,
+            Some(ReasoningEffort::Max)
+        );
+    }
+
+    #[test]
     fn plain_requests_are_not_copied() {
         let request = ChatRequest::new("m", vec![Message::user("hi")]);
         assert!(Dialect::OpenAi.spell_chat(&request).is_none());
-        let mut text = request.clone();
+        let mut text = request;
         text.response_format = Some(ResponseFormat::Text);
         assert!(Dialect::Ollama.spell_chat(&text).unwrap().response_format.is_none());
     }
@@ -657,5 +744,12 @@ mod tests {
             Dialect::Mistral.capabilities().supports(Feature::MultipleChoices),
             "Mistral documents n"
         );
+    }
+
+    #[test]
+    fn only_routers_report_costs() {
+        assert!(Dialect::OpenRouter.reports_costs() && Dialect::Requesty.reports_costs());
+        assert!(Dialect::OpenCode.reports_costs());
+        assert!(!Dialect::MiniMax.reports_costs() && !Dialect::OpenAi.reports_costs());
     }
 }

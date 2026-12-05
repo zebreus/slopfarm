@@ -42,7 +42,12 @@
       });
 
       checks = forAllSystems (pkgs: {
-        inherit (slopfarmFor pkgs) clippy tests;
+        inherit (slopfarmFor pkgs)
+          clippy
+          tests
+          fmt
+          dependencies
+          ;
         vm = pkgs.testers.runNixOSTest (import ./nix/vm-test.nix self);
       });
 

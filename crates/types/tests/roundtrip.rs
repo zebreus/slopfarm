@@ -1,23 +1,13 @@
 //! Real-world payloads must survive a parse and serialize round trip unchanged (up to
 //! `null` members, which the types omit) and must land in the typed variants.
 
+mod common;
+
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use slopfarm_types::*;
 
-/// Removes `null` object members, recursively.
-fn strip_nulls(value: Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(k, v)| (k, strip_nulls(v)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.into_iter().map(strip_nulls).collect()),
-        other => other,
-    }
-}
+use common::strip_nulls;
 
 fn roundtrip<T: Serialize + DeserializeOwned>(value: Value) -> T {
     let parsed: T = serde_json::from_value(value.clone()).expect("parses");
@@ -218,7 +208,7 @@ fn chunks_from_openrouter() {
                   "prompt_tokens_details": {"cached_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 3}}
     }));
     assert!(!chunk.has_choices());
-    assert_eq!(chunk.usage.unwrap().extra["cost"], 0.0001);
+    assert_eq!(chunk.usage.unwrap().cost, Some(0.0001));
 }
 
 #[test]

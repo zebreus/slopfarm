@@ -25,7 +25,7 @@ body {
 }
 
 .wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
-code, pre, .num, .value, .url { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+code, pre, .num, .value { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 code { font-size: 0.92em; }
 .muted { color: var(--muted); }
 
@@ -66,14 +66,13 @@ pre {
   color: #cfd8cb;
 }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 18px; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
 .tile .value { font-size: 26px; font-weight: 700; }
 .tile .label { color: var(--muted); font-size: 12.5px; }
 .tile.warn .value { color: var(--bad); }
 
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
-.columns .card { margin-bottom: 18px; }
 
 .scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
@@ -88,6 +87,14 @@ td.muted { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
 .status.bad { color: var(--bad); border-color: rgba(255, 107, 107, 0.45); cursor: help; }
 .status.gone { color: var(--soil); border-color: rgba(192, 138, 75, 0.45); cursor: help; }
 .chip { margin-left: 8px; font-size: 11px; color: var(--soil); border: 1px solid rgba(192, 138, 75, 0.4); border-radius: 6px; padding: 0 5px; }
+
+.window { display: grid; grid-template-columns: 2.6em minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 2px 0; }
+.meter { height: 7px; border-radius: 999px; background: #0a0c0a; border: 1px solid var(--line); overflow: hidden; }
+.meter > div { height: 100%; background: var(--accent); transition: width 0.6s ease; }
+.meter.full > div { background: var(--bad); }
+.kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.kinds .chip { margin-left: 0; }
+.card > p:last-child { margin-bottom: 0; }
 
 .alert { margin: 40px 0; padding: 14px 16px; border: 1px solid var(--bad); border-radius: 10px; color: #ffd0d0; background: rgba(255, 107, 107, 0.08); }
 

@@ -15,6 +15,9 @@ pub struct Usage {
     pub total_tokens: u64,
     pub prompt_tokens_details: Option<PromptTokensDetails>,
     pub completion_tokens_details: Option<CompletionTokensDetails>,
+    /// What the request cost in USD, as routers such as OpenRouter report it; for a
+    /// subscription, its share of the subscription's price.
+    pub cost: Option<f64>,
     #[serde(flatten)]
     pub extra: Extra,
 }

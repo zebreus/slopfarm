@@ -9,6 +9,14 @@ self:
 let
   cfg = config.services.slopfarm;
   toml = pkgs.formats.toml { };
+  # Checked while the system is built, so that a mistake fails the build rather than
+  # the service.
+  configFile = pkgs.runCommand "slopfarm.toml" { } ''
+    cp ${toml.generate "slopfarm.toml" cfg.settings} $out
+    ${lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+      ${lib.getExe cfg.package} --check $out
+    ''}
+  '';
 in
 {
   options.services.slopfarm = {
@@ -25,7 +33,8 @@ in
       inherit (toml) type;
       default = { };
       description = ''
-        The configuration file; see `slopfarm --help`. Files default to the state
+        The configuration file; see `slopfarm --help`. It is checked while the system
+        is built, without the files it names. Files default to the state
         directory /var/lib/slopfarm: the database, and the keys that slopfarm creates
         for clients without `key_file`. Name secrets by path, for example a file from
         {option}`services.slopfarm.credentials` as
@@ -66,7 +75,7 @@ in
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       serviceConfig = {
-        ExecStart = "${lib.getExe cfg.package} ${toml.generate "slopfarm.toml" cfg.settings}";
+        ExecStart = "${lib.getExe cfg.package} ${configFile}";
         Restart = "on-failure";
         DynamicUser = true;
         StateDirectory = "slopfarm";

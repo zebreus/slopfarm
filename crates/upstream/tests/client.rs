@@ -1,5 +1,7 @@
 //! The client against a local mock of an OpenAI-compatible server.
 
+mod common;
+
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -10,17 +12,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use slopfarm_types::{ChatRequest, CompletionRequest, FinishReason, Message, Prompt, StreamOptions};
-use slopfarm_upstream::{Client, Error};
+use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
+use slopfarm_upstream::{Client, Dialect, Error};
 use tokio::sync::mpsc;
 
-/// Serves `router` on a free local port; returns the base URL of its `/v1` API.
-async fn serve(router: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    format!("http://{addr}/v1")
-}
+use common::{chunk, request, serve};
 
 /// A response that streams the given byte pieces, as a server sends them.
 fn sse<S: Into<String>>(pieces: impl IntoIterator<Item = S>) -> Response {
@@ -32,16 +28,6 @@ fn sse<S: Into<String>>(pieces: impl IntoIterator<Item = S>) -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(stream)).into_response()
 }
 
-fn chunk(content: &str) -> String {
-    json!({"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "m",
-           "choices": [{"index": 0, "delta": {"content": content}}]})
-    .to_string()
-}
-
-fn request() -> ChatRequest {
-    ChatRequest::new("m", vec![Message::user("hi")])
-}
-
 #[tokio::test]
 async fn send_posts_json_with_credentials() {
     let base = serve(Router::new().route(
@@ -50,6 +36,8 @@ async fn send_posts_json_with_credentials() {
             assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-test");
             assert_eq!(headers["x-title"], "slopfarm");
             assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+            assert!(headers[header::USER_AGENT].to_str().unwrap().starts_with("slopfarm/"));
+            assert!(headers.get("x-opencode-session").is_none(), "only OpenCode wants it");
             // `send` never streams, whatever the request says.
             assert_eq!(*body, json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}));
             axum::Json(json!({
@@ -77,6 +65,47 @@ async fn send_posts_json_with_credentials() {
     assert_eq!(completion.model, "m-2025");
     assert_eq!(completion.choices[0].finish_reason, Some(FinishReason::Stop));
     assert_eq!(completion.usage.unwrap().total_tokens, 4);
+}
+
+#[tokio::test]
+async fn opencode_gets_one_session_per_conversation() {
+    let sessions = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&sessions);
+    let base = serve(Router::new().route(
+        "/v1/chat/completions",
+        post(move |headers: HeaderMap| async move {
+            let session = headers["x-opencode-session"].to_str().unwrap().to_owned();
+            seen.lock().unwrap().push(session);
+            sse([format!("data: {}\n\n", chunk("ok")), "data: [DONE]\n\n".into()])
+        }),
+    ))
+    .await;
+    let client = Client::new(&base).unwrap().with_dialect(Dialect::OpenCode);
+    let chat = |messages: Value, key: Option<&str>| {
+        let mut request: slopfarm_types::ChatRequest =
+            serde_json::from_value(json!({"model": "m", "messages": messages})).unwrap();
+        request.prompt_cache_key = key.map(str::to_owned);
+        request
+    };
+    let system = json!({"role": "system", "content": "be brief"});
+    let user = |text: &str| json!({"role": "user", "content": text});
+    let requests = [
+        chat(json!([system, user("hi")]), None),
+        chat(
+            json!([system, user("hi"), {"role": "assistant", "content": "hello"}, user("more")]),
+            None,
+        ),
+        chat(json!([system, user("something else")]), None),
+        chat(json!([user("a")]), Some("conversation-1")),
+        chat(json!([user("b")]), Some("conversation-1")),
+    ];
+    for mut request in requests {
+        client.stream(&mut request).await.unwrap().count().await;
+    }
+    let sessions = sessions.lock().unwrap();
+    assert_eq!(sessions[0], sessions[1], "later turns of a conversation");
+    assert_ne!(sessions[0], sessions[2], "another conversation");
+    assert_eq!(sessions[3], sessions[4], "the consumer's prompt cache key");
 }
 
 #[tokio::test]
@@ -166,7 +195,11 @@ async fn error_status_keeps_status_and_message() {
         "/v1/chat/completions",
         post(|| async {
             let body = json!({"error": {"message": "slow down", "type": "rate_limit_error", "code": "rate_limit"}});
-            (StatusCode::TOO_MANY_REQUESTS, axum::Json(body))
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "7")],
+                axum::Json(body),
+            )
         }),
     ))
     .await;
@@ -175,10 +208,16 @@ async fn error_status_keeps_status_and_message() {
         client.send(&mut request()).await.err(),
         client.stream(&mut request()).await.err(),
     ] {
-        let Some(Error::Api { status, body, .. }) = result else {
+        let Some(Error::Api {
+            status,
+            body,
+            retry_after,
+        }) = result
+        else {
             panic!("expected an API error")
         };
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry_after.unwrap(), "7");
         assert_eq!(body.message, "slow down");
         assert_eq!(body.kind.as_deref(), Some("rate_limit_error"));
     }

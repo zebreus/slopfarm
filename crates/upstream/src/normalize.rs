@@ -54,8 +54,12 @@ impl Normalize for ChatCompletionChunk {
                     .filter(|id| !id.is_empty())
                     .map(|id| ids.iter().position(|k| k == id));
                 let index = match (known, call.index) {
-                    // A call that the stream already started, by ID.
-                    (Some(Some(at)), _) => at,
+                    // A call that the stream already started, by ID, which OpenAI
+                    // sends only with the first piece.
+                    (Some(Some(at)), _) => {
+                        call.id = None;
+                        at
+                    }
                     // A new call: a new ID, or a name without ID or known index.
                     (Some(None), _) => new_call(ids, call.id.clone()),
                     (None, Some(index)) if (index as usize) < ids.len() => index as usize,
@@ -139,9 +143,21 @@ impl Normalize for Completion {
     }
 }
 
+/// What a unit of OpenCode Go's `opencode.allowance` costs: seen live on 2026-12-05, a
+/// month of Go for 10 USD has 60 units.
+const GO_USD_PER_ALLOWANCE: f64 = 10.0 / 60.0;
+
 /// Puts cached prompt tokens where OpenAI reports them: Together has sent them flat as
-/// `cached_tokens`, DeepSeek as `prompt_cache_hit_tokens`.
+/// `cached_tokens`, DeepSeek as `prompt_cache_hit_tokens`. A request that OpenCode Go's
+/// subscription covers costs its share of the subscription, which OpenCode reports as
+/// `opencode.allowance`, with a `cost` of 0.
 fn normalize_usage(usage: &mut Usage) {
+    if let Some(opencode) = usage.extra.get("opencode")
+        && opencode["billing_source"] == "go"
+        && let Some(allowance) = opencode["allowance"].as_f64()
+    {
+        usage.cost = Some(allowance * GO_USD_PER_ALLOWANCE);
+    }
     let details = usage.prompt_tokens_details.get_or_insert_default();
     if details.cached_tokens.is_none() {
         details.cached_tokens = ["cached_tokens", "prompt_cache_hit_tokens"]
@@ -202,6 +218,7 @@ fn generated_id() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use slopfarm_types::{ChatRequest, Endpoint};
 
     fn normalized_stream(chunks: Vec<Value>) -> Vec<ChatCompletionChunk> {
         let mut state = Choices::default();
@@ -264,6 +281,24 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_call_id_is_sent_once() {
+        let chunks = normalized_stream(vec![
+            json!({"id": "x", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "a", "function": {"name": "f", "arguments": "{"}}]}}]}),
+            json!({"id": "x", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "a", "function": {"arguments": "}"}}]}}]}),
+        ]);
+        assert_eq!(calls(&chunks[1]), [(Some(0), None, None)]);
+        let mut whole = None;
+        for chunk in chunks {
+            ChatRequest::accumulate(&mut whole, chunk);
+        }
+        let message = &whole.unwrap().choices[0].message;
+        assert_eq!(
+            serde_json::to_value(message.tool_calls.as_ref().unwrap()).unwrap()[0]["id"],
+            "a"
+        );
+    }
+
+    #[test]
     fn well_formed_tool_calls_stay_as_they_are() {
         let chunks = normalized_stream(vec![
             json!({"id": "x", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "f", "arguments": ""}}]}}]}),
@@ -310,6 +345,21 @@ mod tests {
             plain.usage.unwrap().prompt_tokens_details.is_none(),
             "nothing added where nothing was"
         );
+    }
+
+    #[test]
+    fn go_requests_cost_their_share_of_the_subscription() {
+        let opencode = |source: &str| {
+            let mut answer: ChatCompletion = serde_json::from_value(json!({"id": "x", "choices": [], "usage": {
+                "prompt_tokens": 1, "cost": 0.25,
+                "opencode": {"billing_source": source, "list_cost": 0.1107, "allowance": 0.4428}
+            }}))
+            .unwrap();
+            answer.normalize(&mut ());
+            answer.usage.unwrap().cost.unwrap()
+        };
+        assert!((opencode("go") - 0.4428 / 6.0).abs() < 1e-12);
+        assert_eq!(opencode("balance"), 0.25, "money paid stays as reported");
     }
 
     #[test]

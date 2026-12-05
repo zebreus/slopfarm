@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::api::{self, ClientRow, Dashboard, ModelRow, ProviderRow, RequestRow, Setup, Totals};
+use crate::api::{self, BudgetRow, ClientRow, Dashboard, ModelRow, PriceRow, ProviderRow, RequestRow, Setup, Totals};
 
 const REFRESH: Duration = Duration::from_secs(3);
 
@@ -69,6 +69,8 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         day,
         models,
         recent,
+        budgets,
+        hidden,
     } = dashboard;
     rsx! {
         header { class: "top",
@@ -83,9 +85,16 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         main { class: "wrap",
             Connect { setup: setup.clone() }
             Tiles { day }
+            if !budgets.is_empty() {
+                Budgets { budgets }
+            }
             div { class: "columns",
                 Providers { setup: setup.clone() }
                 Models { models }
+            }
+            div { class: "columns",
+                Prices { prices: setup.prices.clone(), providers: setup.providers.clone() }
+                Secrets { on: setup.hide_secrets, hidden }
             }
             if !setup.clients.is_empty() {
                 Clients { clients: setup.clients.clone() }
@@ -109,18 +118,15 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
 /// How to point a client at the gateway.
 #[component]
 fn Connect(setup: Setup) -> Element {
-    // The API shares the dashboard's origin. The browser knows that origin even
-    // behind proxies that rewrite the Host header, which the server guessed from.
+    // The API shares the dashboard's origin, which the browser knows even behind a
+    // proxy; the server renders the path only.
     let origin = use_resource(|| async {
         document::eval("return window.location.origin")
             .join::<String>()
             .await
             .ok()
     });
-    let base_url = match &*origin.read() {
-        Some(Some(origin)) => format!("{origin}/v1"),
-        _ => setup.base_url.clone(),
-    };
+    let base_url = format!("{}/v1", origin.read().clone().flatten().unwrap_or_default());
     let model = setup
         .aliases
         .first()
@@ -168,6 +174,7 @@ fn Tiles(day: Totals) -> Element {
             Tile { label: "Completion tokens", value: count(day.completion_tokens) }
             Tile { label: "Mean time to first token", value: ms(day.mean_ttft_ms) }
             Tile { label: "Mean duration", value: ms(day.mean_duration_ms) }
+            Tile { label: "Cost", value: usd(day.cost) }
         }
     }
 }
@@ -182,6 +189,130 @@ fn Tile(label: String, value: String, #[props(default)] warn: bool) -> Element {
     }
 }
 
+/// The rolling budgets: what each window has left, and what happens past it.
+#[component]
+fn Budgets(budgets: Vec<BudgetRow>) -> Element {
+    rsx! {
+        section { class: "card",
+            h2 { "Budgets" }
+            p { class: "muted", "Budgets limit the models as consumers request them; upstream ones the provider's model that answers, which aliases skip once it is used up." }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Models" } th { "Windows" } th { "State" } } }
+                    tbody {
+                        for b in budgets {
+                            tr { key: "{b.upstream}{b.pattern}",
+                                td {
+                                    code { "{b.pattern}" }
+                                    if b.upstream { span { class: "chip", title: "the provider's model that answers", "upstream" } }
+                                }
+                                td {
+                                    for (window, spent, limit) in b.windows {
+                                        div { key: "{window}", class: "window",
+                                            span { class: "muted", "{window}" }
+                                            Meter { part: if limit > 0.0 { spent / limit } else { 1.0 } }
+                                            span { class: "num", "{usd(spent)} / {usd(limit)}" }
+                                        }
+                                    }
+                                }
+                                td {
+                                    match (b.exceeded, b.chars_per_second) {
+                                        (false, _) => rsx! { span { class: "status ok", "within" } },
+                                        (true, None) if b.upstream => rsx! {
+                                            span { class: "status bad", title: "aliases try their next target; else requests get 429", "skipped" }
+                                        },
+                                        (true, None) => rsx! { span { class: "status bad", title: "requests get 429", "refusing" } },
+                                        (true, Some(pace)) => rsx! {
+                                            span { class: "status gone", title: "one request at a time", "throttled · {pace} chars/s" }
+                                        },
+                                    }
+                                    if b.answering { span { class: "chip", "answering" } }
+                                    if b.waiting > 0 { span { class: "chip", "{b.waiting} waiting" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How much of a limit is used, as a bar.
+#[component]
+fn Meter(part: f64) -> Element {
+    let percent = (part * 100.0).clamp(0.0, 100.0);
+    rsx! {
+        div { class: if part >= 1.0 { "meter full" } else { "meter" },
+            div { style: "width: {percent:.0}%" }
+        }
+    }
+}
+
+/// What requests cost: the prices, and the providers whose costs count more or less.
+#[component]
+fn Prices(prices: Vec<PriceRow>, providers: Vec<ProviderRow>) -> Element {
+    let multiplied: Vec<_> = providers
+        .into_iter()
+        .filter(|p| p.cost_multiplier != (1.0, 1.0))
+        .map(|p| (p.name, p.cost_multiplier))
+        .collect();
+    if prices.is_empty() && multiplied.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "card",
+            h2 { "Prices · USD per million tokens" }
+            table {
+                thead { tr { th { "Models" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
+                tbody {
+                    for p in prices {
+                        tr { key: "{p.pattern}",
+                            td {
+                                code { "{p.pattern}" }
+                                if p.published { span { class: "chip", title: "as the provider publishes it", "published" } }
+                            }
+                            td { class: "num", "{p.input}" }
+                            td { class: "num", {p.cached_input.map_or("–".into(), |c| c.to_string())} }
+                            td { class: "num", "{p.output}" }
+                        }
+                    }
+                }
+            }
+            p { class: "muted", "OpenRouter, Requesty and OpenCode report what requests cost; that counts first, else the price." }
+            for (name, (estimated, reported)) in multiplied {
+                p { key: "{name}", class: "muted",
+                    code { "{name}" }
+                    " counts estimated costs ×{estimated} and reported costs ×{reported}."
+                }
+            }
+        }
+    }
+}
+
+/// What secret hiding did, by kind, without the secrets.
+#[component]
+fn Secrets(on: bool, hidden: Vec<(String, u64)>) -> Element {
+    let total: u64 = hidden.iter().map(|(_, n)| n).sum();
+    rsx! {
+        section { class: "card",
+            h2 { "Secrets" }
+            if !on {
+                p { class: "muted", "Secrets in requests reach providers as they are: hide_secrets is off." }
+            } else if hidden.is_empty() {
+                p { class: "muted", "No secret has reached slopfarm yet. Providers would see placeholders of the same format." }
+            } else {
+                p { {plural(total, "secret")} " reached providers only as placeholders." }
+                div { class: "kinds",
+                    for (kind, n) in hidden {
+                        span { key: "{kind}", class: "chip", "{kind} ×{n}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Providers(setup: Setup) -> Element {
     rsx! {
@@ -190,13 +321,13 @@ fn Providers(setup: Setup) -> Element {
             table {
                 thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } } }
                 tbody {
-                    for ProviderRow { name, base_url, has_key, dialect, lacks } in setup.providers {
+                    for ProviderRow { name, base_url, has_key, dialect, lacks, .. } in setup.providers {
                         tr { key: "{name}",
                             td { code { "{name}" } }
                             td { class: "muted", "{base_url}" }
                             td { "{dialect}" }
                             td { class: "muted", title: lacks.join(", "),
-                                if lacks.is_empty() { "nothing" } else { "{lacks.len()} features" }
+                                if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
                             }
                             td { if has_key { "file" } else { "none" } }
                         }
@@ -253,13 +384,14 @@ fn Models(models: Vec<ModelRow>) -> Element {
                 p { class: "muted", "No requests yet." }
             } else {
                 table {
-                    thead { tr { th { "Model" } th { class: "num", "Requests" } th { class: "num", "Tokens in / out" } } }
+                    thead { tr { th { "Model" } th { class: "num", "Requests" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } } }
                     tbody {
                         for m in models {
                             tr { key: "{m.model}",
                                 td { code { "{m.model}" } }
                                 td { class: "num", "{count(m.requests)}" }
                                 td { class: "num", "{count(m.prompt_tokens)} / {count(m.completion_tokens)}" }
+                                td { class: "num", "{usd(m.cost)}" }
                             }
                         }
                     }
@@ -288,6 +420,7 @@ fn Requests(recent: Vec<RequestRow>) -> Element {
                                 th { class: "num", "Tokens in / out" }
                                 th { class: "num", "First token" }
                                 th { class: "num", "Duration" }
+                                th { class: "num", "Cost" }
                             }
                         }
                         tbody {
@@ -320,11 +453,13 @@ fn Request(r: RequestRow) -> Element {
                 if r.model != routed { span { class: "muted", " → {routed}" } }
                 if r.stream { span { class: "chip", "stream" } }
                 if r.attempts > 1 { span { class: "chip", title: "providers tried", "fallback ×{r.attempts}" } }
+                if r.throttled { span { class: "chip", title: "answered at the pace of its used-up budget", "throttled" } }
             }
-            td { span { class: "status {class}", title: r.error.clone().unwrap_or_default(), "{label}" } }
+            td { span { class: "status {class}", title: r.error.unwrap_or_default(), "{label}" } }
             td { class: "num", "{tokens(r.prompt_tokens)} / {tokens(r.completion_tokens)}" }
             td { class: "num", {r.ttft_ms.map_or("–".into(), millis)} }
             td { class: "num", "{millis(r.duration_ms)}" }
+            td { class: "num", {r.cost.map_or("–".into(), usd)} }
         }
     }
 }
@@ -334,6 +469,29 @@ fn count(n: u64) -> String {
         0..1_000 => n.to_string(),
         1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
         _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// A count with a noun, such as "1 secret" or "3 secrets".
+fn plural(n: u64, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{} {noun}s", count(n)),
+    }
+}
+
+/// An amount in USD; below a cent with two significant digits, as subscription keys
+/// and cheap models cost fractions of one.
+fn usd(amount: f64) -> String {
+    if amount == 0.0 {
+        "$0".into()
+    } else if amount < 0.01 {
+        let decimals = (1.0 - amount.log10().floor()).min(12.0) as usize;
+        format!("${amount:.decimals$}")
+    } else if amount < 1000.0 {
+        format!("${amount:.2}")
+    } else {
+        format!("${amount:.0}")
     }
 }
 
@@ -351,5 +509,25 @@ fn age(secs: u64) -> String {
         60..3600 => format!("{}m", secs / 60),
         3600..86400 => format!("{}h", secs / 3600),
         _ => format!("{}d", secs / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usd;
+
+    #[test]
+    fn amounts_keep_two_significant_digits_below_a_cent() {
+        let cases = [
+            (0.0, "$0"),
+            (0.00002, "$0.000020"),
+            (0.0000429, "$0.000043"),
+            (0.0013, "$0.0013"),
+            (0.25, "$0.25"),
+            (1234.5, "$1234"),
+        ];
+        for (amount, text) in cases {
+            assert_eq!(usd(amount), text, "{amount}");
+        }
     }
 }
