@@ -12,6 +12,12 @@ pub struct Dashboard {
     pub recent: Vec<RequestRow>,
     /// The budgets as they stand.
     pub budgets: Vec<BudgetRow>,
+    /// What the providers report about the usage limits of their keys.
+    pub limits: Vec<LimitsRow>,
+    /// The targets that cool down after failing.
+    pub cooling: Vec<CoolingRow>,
+    /// The benchmarks of Artificial Analysis, if it is configured.
+    pub benchmarks: Option<BenchmarksView>,
     /// How many secrets of each kind were hidden from providers.
     pub hidden: Vec<(String, u64)>,
 }
@@ -46,6 +52,71 @@ pub struct PriceRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LimitsRow {
+    pub provider: String,
+    /// How long ago the provider reported them, in seconds.
+    pub age: u64,
+    /// Why they could not be read.
+    pub error: Option<String>,
+    pub windows: Vec<WindowRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowRow {
+    /// What it limits, such as `5 hours` or `free models per day`.
+    pub name: String,
+    /// How much of it is used, from 0 to 1.
+    pub used: f64,
+    /// What is used of what, such as `12 of 50 requests`.
+    pub detail: Option<String>,
+    /// Seconds until it is whole again.
+    pub resets_in: Option<u64>,
+    /// Whether the provider refuses the models it limits until then.
+    pub exhausted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarksView {
+    /// The version of the Intelligence Index in the latest list, such as 5.
+    pub version: Option<f64>,
+    /// Seconds since the list was fetched.
+    pub age: Option<u64>,
+    /// Why the latest fetch failed.
+    pub error: Option<String>,
+    /// How many models were ever listed, and how many the latest list has.
+    pub total: usize,
+    pub current: usize,
+    /// The most intelligent models.
+    pub top: Vec<BenchmarkRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkRow {
+    pub name: String,
+    pub creator: String,
+    /// The Intelligence Index, in the scale of the latest list.
+    pub intelligence: Option<f64>,
+    /// USD for one task of the index.
+    pub cost_per_task: Option<f64>,
+    /// Seconds for one task of the index.
+    pub time_per_task: Option<f64>,
+    /// Seconds since a list had the model, if the latest does not.
+    pub unlisted: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoolingRow {
+    /// The `<provider>/<model>`.
+    pub target: String,
+    /// How often it failed in a row.
+    pub failures: u32,
+    /// What the provider answered last.
+    pub reason: String,
+    /// Seconds until aliases try it again.
+    pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetRow {
     /// The models it limits, by a pattern such as `smart`, `go/*` or `coder|reviewer`.
     pub pattern: String,
@@ -71,6 +142,8 @@ pub struct ClientRow {
     /// The models the client may use; all without.
     pub models: Option<Vec<String>>,
     pub expires: Option<String>,
+    /// Whether it may also use `internal/<provider>/<model>`.
+    pub internal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

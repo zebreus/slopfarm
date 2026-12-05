@@ -6,11 +6,14 @@ use std::time::{Duration, SystemTime};
 
 use axum::Extension;
 use dioxus::cli_config;
-use slopfarm_core::{BUILTIN, Config, DatabaseError, Gateway, Source, Spending, Store};
+use slopfarm_core::{BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, Source, Spending, Store};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use crate::api::{BudgetRow, ClientRow, Dashboard, ModelRow, PriceRow, ProviderRow, RequestRow, Setup, Totals};
+use crate::api::{
+    BenchmarkRow, BenchmarksView, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow, PriceRow,
+    ProviderRow, RequestRow, Setup, Totals, WindowRow,
+};
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
 
@@ -90,7 +93,7 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     let (journal, writer) = store.journal(config.keep())?;
     let writer = tokio::spawn(writer);
     let gateway = Gateway::new(&config, journal, store.clone())?;
-    let state = Arc::new(State::new(&config, &source, store, gateway.spending()));
+    let state = Arc::new(State::new(&config, &source, store, &gateway));
     let app = dioxus::server::router(crate::ui::App)
         .layer(Extension(state))
         .merge(slopfarm_downstream::router(gateway));
@@ -128,11 +131,13 @@ async fn shutdown() {
 pub struct State {
     store: Store,
     spending: Spending,
+    limits: Limits,
+    benchmarks: Option<Benchmarks>,
     setup: Setup,
 }
 
 impl State {
-    fn new(config: &Config, source: &Source, store: Store, spending: Spending) -> Self {
+    fn new(config: &Config, source: &Source, store: Store, gateway: &Gateway) -> Self {
         let setup = Setup {
             source: source.to_string(),
             prices: config
@@ -155,6 +160,7 @@ impl State {
                     key_file: config.key_file(name).display().to_string(),
                     models: client.models.clone(),
                     expires: client.expires.map(|date| date.to_string()),
+                    internal: client.internal,
                 })
                 .collect(),
             providers: config
@@ -176,7 +182,13 @@ impl State {
                 .collect(),
             keep_days: config.database.keep_days,
         };
-        Self { store, spending, setup }
+        Self {
+            store,
+            spending: gateway.spending(),
+            limits: gateway.limits(),
+            benchmarks: gateway.benchmarks(),
+            setup,
+        }
     }
 
     pub async fn dashboard(&self) -> Result<Dashboard, DatabaseError> {
@@ -247,7 +259,74 @@ impl State {
                     waiting: b.waiting,
                 })
                 .collect(),
+            limits: self
+                .limits
+                .status()
+                .await
+                .into_iter()
+                .map(|p| LimitsRow {
+                    provider: p.provider,
+                    age: now.duration_since(p.at).unwrap_or_default().as_secs(),
+                    error: p.quota.as_ref().err().cloned(),
+                    windows: p.quota.map_or_else(
+                        |_| Vec::new(),
+                        |quota| {
+                            let windows = quota.windows.into_iter();
+                            windows
+                                .map(|w| WindowRow {
+                                    resets_in: w
+                                        .resets_at
+                                        .and_then(|at| at.duration_since(now).ok())
+                                        .map(|d| d.as_secs()),
+                                    name: w.name,
+                                    used: w.used,
+                                    detail: w.detail,
+                                    exhausted: w.exhausted,
+                                })
+                                .collect()
+                        },
+                    ),
+                })
+                .collect(),
+            cooling: self
+                .limits
+                .cooldowns()
+                .into_iter()
+                .map(|c| CoolingRow {
+                    seconds: c.until.duration_since(now).unwrap_or_default().as_secs(),
+                    target: c.target,
+                    failures: c.failures,
+                    reason: c.reason,
+                })
+                .collect(),
+            benchmarks: match &self.benchmarks {
+                Some(benchmarks) => Some(benchmarks_view(benchmarks, now).await),
+                None => None,
+            },
             hidden: self.store.hidden_secrets().await?,
         })
+    }
+}
+
+/// The benchmarks for the dashboard: the 25 most intelligent models.
+async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> BenchmarksView {
+    let status = benchmarks.status().await;
+    let since = |at: SystemTime| now.duration_since(at).unwrap_or_default().as_secs();
+    BenchmarksView {
+        version: status.version,
+        age: status.fetched.map(since),
+        error: status.error,
+        total: status.models.len(),
+        current: status.models.iter().filter(|b| b.current).count(),
+        top: (status.models.into_iter().take(25))
+            .map(|b| BenchmarkRow {
+                unlisted: (!b.current).then(|| since(b.listed)),
+                name: b.name,
+                creator: b.creator,
+                intelligence: b.intelligence,
+                cost_per_task: b.cost_per_task,
+                time_per_task: b.time_per_task,
+            })
+            .collect(),
     }
 }

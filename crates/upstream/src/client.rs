@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
@@ -12,8 +12,9 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use slopfarm_types::{ErrorBody, ModelList};
 
+use crate::quota::Api;
 use crate::stream::{parse, read_json};
-use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Wire};
+use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Quota, Wire};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -191,8 +192,23 @@ impl Client {
     /// Lists the models of the API.
     pub async fn models(&self) -> Result<ModelList, Error> {
         self.timed(async {
-            let response = self.execute(Method::GET, "/models", Full::default(), None).await?;
+            let response = self
+                .execute(Method::GET, &self.url("/models"), Full::default(), None)
+                .await?;
             parse(&response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
+        })
+        .await
+    }
+
+    /// The usage limits of the key, if the provider reports them.
+    pub async fn quota(&self) -> Result<Option<Quota>, Error> {
+        let Some((api, url)) = Api::of(self.dialect, &self.base) else {
+            return Ok(None);
+        };
+        self.timed(async {
+            let response = self.execute(Method::GET, &url, Full::default(), None).await?;
+            let body = response.into_body().collect().await.map_err(Error::Body)?.to_bytes();
+            api.read(&body, SystemTime::now()).map(Some)
         })
         .await
     }
@@ -201,8 +217,8 @@ impl Client {
     /// below `/chat/completions`, and returns the JSON answer.
     pub async fn stored(&self, method: Method, path_and_query: &str, body: Bytes) -> Result<Bytes, Error> {
         self.timed(async {
-            let path = format!("/chat/completions{path_and_query}");
-            let response = self.execute(method, &path, Full::new(body), None).await?;
+            let url = self.url(&format!("/chat/completions{path_and_query}"));
+            let response = self.execute(method, &url, Full::new(body), None).await?;
             Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
         })
         .await
@@ -212,8 +228,18 @@ impl Client {
     async fn post<E: Wire>(&self, request: &E) -> Result<Response<Incoming>, Error> {
         let spelled = request.spell(self.dialect);
         let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).map_err(Error::Encode)?;
-        self.execute(Method::POST, E::PATH, Full::from(body), request.conversation())
-            .await
+        self.execute(
+            Method::POST,
+            &self.url(E::PATH),
+            Full::from(body),
+            request.conversation(),
+        )
+        .await
+    }
+
+    /// The URL of a path below the base URL.
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
     }
 
     async fn timed<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
@@ -225,15 +251,13 @@ impl Client {
     async fn execute(
         &self,
         method: Method,
-        path: &str,
+        url: &str,
         body: Full<Bytes>,
         conversation: Option<u64>,
     ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
         *request.method_mut() = method;
-        *request.uri_mut() = format!("{}{path}", self.base)
-            .parse()
-            .map_err(|_| Error::Config(format!("invalid URL for {path}")))?;
+        *request.uri_mut() = url.parse().map_err(|_| Error::Config(format!("invalid URL {url}")))?;
         let headers = request.headers_mut();
         *headers = self.headers.clone();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

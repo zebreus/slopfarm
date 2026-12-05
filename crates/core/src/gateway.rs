@@ -10,16 +10,19 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList};
-use slopfarm_upstream::{Dialect, Feature};
+use slopfarm_upstream::{Dialect, Feature, Window};
 
+use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
-use crate::config::{self, Config, ConfigError, CostMultiplier, instant, matches};
+use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
+use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images::Images;
 use crate::journal::{Journal, Record, Store};
 use crate::meter::{Metered, Ticket};
 use crate::pricing::{Prices, Pricing};
+use crate::quota::{Limits, Quotas};
 use crate::secret::{Watched, create_key};
 
 /// How long listing the models of one provider may take.
@@ -28,7 +31,7 @@ const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The gateway. It serves the consumer API through [`slopfarm_downstream::router`].
 #[derive(Debug)]
 pub struct Gateway {
-    providers: HashMap<String, Provider>,
+    providers: HashMap<String, Arc<Provider>>,
     aliases: HashMap<String, Vec<Target>>,
     /// `None` if the API is open.
     clients: Option<Clients>,
@@ -38,19 +41,22 @@ pub struct Gateway {
     /// Loaded from the database on first use; `None` if secrets are not hidden.
     secrets: Option<tokio::sync::OnceCell<Secrets>>,
     budgets: Arc<Budgets>,
+    quotas: Arc<Quotas>,
+    cooldowns: Arc<Cooldowns>,
     prices: Prices,
+    benchmarks: Option<Benchmarks>,
 }
 
 /// The clients by API key.
 type Clients = Watched<HashMap<String, Arc<Caller>>>;
 
 #[derive(Debug)]
-struct Provider {
-    name: Arc<str>,
+pub(crate) struct Provider {
+    pub(crate) name: Arc<str>,
     dialect: Dialect,
     /// How much its requests count against budgets.
     multiplier: CostMultiplier,
-    client: Watched<slopfarm_upstream::Client>,
+    pub(crate) client: Watched<slopfarm_upstream::Client>,
 }
 
 /// A model of a provider.
@@ -66,13 +72,15 @@ pub struct Caller {
     pub name: Arc<str>,
     models: Option<Vec<String>>,
     expires: Option<SystemTime>,
+    internal: bool,
 }
 
 impl Caller {
     fn may_use(&self, model: &str) -> bool {
-        self.models
-            .as_ref()
-            .is_none_or(|patterns| patterns.iter().any(|pattern| matches(pattern, model)))
+        match model.starts_with(INTERNAL) {
+            true => self.internal,
+            false => (self.models.as_ref()).is_none_or(|patterns| patterns.iter().any(|p| matches(p, model))),
+        }
     }
 }
 
@@ -109,15 +117,17 @@ impl Gateway {
             })?;
             providers.insert(
                 name.clone(),
-                Provider {
+                Arc::new(Provider {
                     name: name.as_str().into(),
                     dialect: provider.dialect(),
                     multiplier: provider.cost_multiplier,
                     client,
-                },
+                }),
             );
         }
 
+        let benchmarks =
+            (config.artificial_analysis.as_ref()).map(|aa| Benchmarks::new(aa.api_key_file.clone(), store.clone()));
         Ok(Self {
             providers,
             aliases: aliases(config)?,
@@ -127,26 +137,44 @@ impl Gateway {
             images: Images::new(),
             secrets: config.hide_secrets.then(tokio::sync::OnceCell::new),
             budgets: Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?),
+            quotas: Arc::default(),
+            cooldowns: Arc::default(),
+            benchmarks,
             prices: Prices(config.prices.clone()),
         })
     }
 
-    /// The providers to try for a requested model, with the providers' model names.
-    fn route(&self, model: &str) -> Result<Vec<(&Provider, String)>, Error> {
-        if let Some(targets) = self.aliases.get(model) {
+    /// The providers to try for a requested model, with the providers' model names: an
+    /// alias, else the most specific alias with a `*` that matches, else a
+    /// `<provider>/<model>`. An `internal/<provider>/<model>` skips the aliases.
+    fn route(&self, model: &str) -> Result<Vec<(&Arc<Provider>, String)>, Error> {
+        if let Some(direct) = model.strip_prefix(INTERNAL) {
+            return self.direct(direct).ok_or_else(|| model_not_found(model));
+        }
+        let alias = self.aliases.get(model).map(|targets| (targets, "")).or_else(|| {
+            self.aliases
+                .iter()
+                .filter_map(|(pattern, targets)| Some((pattern, targets, capture(pattern, model)?)))
+                .max_by_key(|(pattern, ..)| pattern.len())
+                .map(|(_, targets, captured)| (targets, captured))
+        });
+        if let Some((targets, captured)) = alias {
             return Ok(targets
                 .iter()
-                .map(|t| (&self.providers[&t.provider], t.model.clone()))
+                .map(|t| (&self.providers[&t.provider], t.model.replacen('*', captured, 1)))
                 .collect());
         }
-        model
-            .split_once('/')
-            .and_then(|(provider, model)| Some(vec![(self.providers.get(provider)?, model.to_owned())]))
-            .ok_or_else(|| model_not_found(model))
+        self.direct(model).ok_or_else(|| model_not_found(model))
+    }
+
+    /// The provider of a `<provider>/<model>`, with its model name.
+    fn direct(&self, model: &str) -> Option<Vec<(&Arc<Provider>, String)>> {
+        let (provider, model) = model.split_once('/')?;
+        Some(vec![(self.providers.get(provider)?, model.to_owned())])
     }
 
     /// Where to list stored completions: the provider of the `model` query parameter.
-    fn stored_list(&self, caller: Option<&Arc<Caller>>, query: &str) -> Result<(&Provider, String), Error> {
+    fn stored_list(&self, caller: Option<&Arc<Caller>>, query: &str) -> Result<(&Arc<Provider>, String), Error> {
         if caller.is_some() {
             // The provider's list holds the completions of all clients.
             return Err(Error::forbidden("with client keys, read stored chat completions by ID"));
@@ -187,8 +215,10 @@ impl Config {
 /// A provider's client before its secrets: its URL, headers, dialect and timeouts.
 fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstream::Client, ConfigError> {
     let invalid = |reason: String| ConfigError::Invalid(format!("provider {name}: {reason}"));
-    if name.contains('/') {
-        return Err(ConfigError::Invalid(format!("provider name {name:?} contains '/'")));
+    if name.contains('/') || format!("{name}/") == INTERNAL {
+        return Err(ConfigError::Invalid(format!(
+            "provider name {name:?} contains '/' or is the reserved `internal`"
+        )));
     }
     let CostMultiplier { estimated, reported } = provider.cost_multiplier;
     if [estimated, reported].iter().any(|m| m.is_nan() || *m < 0.0) {
@@ -206,10 +236,23 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
     Ok(base)
 }
 
-/// The targets of each alias, each a model of a configured provider.
+/// The targets of each alias, each a model of a configured provider. An alias with a
+/// `*` stands for every name that matches it, and the `*` of its targets for what the
+/// alias's `*` matched.
 fn aliases(config: &Config) -> Result<HashMap<String, Vec<Target>>, ConfigError> {
     let mut aliases = HashMap::new();
     for (alias, targets) in &config.aliases {
+        let stars = alias.matches('*').count();
+        let wrong = match stars {
+            0 => targets.list().iter().find(|t| t.contains('*')),
+            1 => targets.list().iter().find(|t| t.matches('*').count() > 1),
+            _ => Some(alias),
+        };
+        if let Some(wrong) = wrong {
+            return Err(ConfigError::Invalid(format!(
+                "alias {alias}: {wrong:?} has a `*` that the alias does not match with one of its own"
+            )));
+        }
         let targets = targets
             .list()
             .iter()
@@ -261,6 +304,7 @@ fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
             name: name.as_str().into(),
             models: client.models.clone(),
             expires,
+            internal: client.internal,
         }));
     }
     let table = Watched::new(files, move |keys| {
@@ -326,6 +370,25 @@ fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// The error for a target whose provider reports its limit used up.
+fn quota_used_up(provider: &str, window: &Window) -> Error {
+    let seconds = (window.resets_at)
+        .and_then(|at| at.duration_since(SystemTime::now()).ok())
+        .map(|wait| wait.as_secs().max(1));
+    let resets = seconds.map_or(String::new(), |s| format!("; it resets in {s} s"));
+    let mut error = Error::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        format!(
+            "the provider {provider} reports its limit `{}` used up{resets}",
+            window.name
+        ),
+    );
+    error.body.code = Some("quota_exceeded".into());
+    error.retry_after = seconds.map(hyper::header::HeaderValue::from);
+    error
 }
 
 /// The error for a request whose budget is used up.
@@ -413,14 +476,32 @@ impl<E: Emulate> Generate<E> for Gateway {
 
         let mut targets = targets.into_iter().peekable();
         while let Some((provider, upstream_model)) = targets.next() {
+            // A target past its budget, or past a limit that its provider reports, is skipped.
             let target = format!("{}/{upstream_model}", provider.name);
-            if let Err(exceeded) = self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
-                let error = over_budget(&exceeded);
+            let past = match self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
+                Err(exceeded) => Some(over_budget(&exceeded)),
+                Ok(()) => (self.quotas)
+                    .used_up(provider, &upstream_model)
+                    .map(|window| quota_used_up(&provider.name, &window)),
+            };
+            if let Some(error) = past {
                 if targets.peek().is_none() {
                     ticket.finish(Err(&error));
                     return Err(error);
                 }
-                tracing::info!(target, budget = exceeded.pattern, "skipping a target past its budget");
+                tracing::info!(target, reason = error.body.message, "skipping a target");
+                continue;
+            }
+            // A target that failed recently is skipped while another is left; the last
+            // one is tried, since things change upstream.
+            if targets.peek().is_some()
+                && let Some(cooldown) = self.cooldowns.of(&target, SystemTime::now())
+            {
+                tracing::info!(
+                    target,
+                    reason = cooldown.reason,
+                    "skipping a target that failed recently"
+                );
                 continue;
             }
             ticket.attempt(&provider.name, &upstream_model, self.pricing(provider, &upstream_model));
@@ -428,6 +509,7 @@ impl<E: Emulate> Generate<E> for Gateway {
             request.stream_options_mut().clone_from(&stream_options);
             let error = match self.attempt(provider, &mut request, stream).await {
                 Ok((produced, ignored)) => {
+                    self.cooldowns.answered(&target);
                     if !ignored.is_empty() {
                         tracing::debug!(
                             provider = &*provider.name,
@@ -470,10 +552,21 @@ impl<E: Emulate> Generate<E> for Gateway {
                     error
                 }
             };
+            if matches!(error.status.as_u16(), 402 | 403 | 429) {
+                self.quotas.outdate(&provider.name);
+            }
             // A request that the consumer got wrong fails with every provider; one that
-            // a provider cannot serve may work with the next.
+            // a provider cannot serve may work with the next, and cools the target down.
             let lacking = error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature");
-            if targets.peek().is_none() || (matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking) {
+            let wrong = matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking;
+            if !wrong && !lacking {
+                let wait = (error.retry_after.as_ref())
+                    .and_then(|after| after.to_str().ok()?.parse().ok())
+                    .map(Duration::from_secs);
+                let reason = format!("{} {}", error.status.as_u16(), error.body.message);
+                self.cooldowns.failed(&target, wait, reason, SystemTime::now());
+            }
+            if targets.peek().is_none() || wrong {
                 ticket.finish(Err(&error));
                 return Err(error);
             }
@@ -489,7 +582,7 @@ impl Gateway {
     async fn prepare<E: Emulate>(
         &self,
         model: &str,
-        targets: &[(&Provider, String)],
+        targets: &[(&Arc<Provider>, String)],
         request: &mut E,
     ) -> Result<(Option<Pace>, Hidden), Error> {
         let pace = self.admit(model, targets).await?;
@@ -515,7 +608,7 @@ impl Gateway {
     /// slopfarm can tell what each target that a budget limits will cost; the budgets of
     /// each target count when it is tried. Past a budget that throttles, the request
     /// waits for its turn and gets the pace to answer at.
-    async fn admit(&self, model: &str, targets: &[(&Provider, String)]) -> Result<Option<Pace>, Error> {
+    async fn admit(&self, model: &str, targets: &[(&Arc<Provider>, String)]) -> Result<Option<Pace>, Error> {
         let limited = self.budgets.limit(Layer::Downstream, model);
         let budgeted: Vec<_> = targets
             .iter()
@@ -563,6 +656,20 @@ impl Gateway {
     /// The budgets, for the dashboard.
     pub fn spending(&self) -> Spending {
         Spending::new(self.budgets.clone(), self.store.clone())
+    }
+
+    /// The benchmarks of Artificial Analysis, if it is configured.
+    pub fn benchmarks(&self) -> Option<Benchmarks> {
+        self.benchmarks.clone()
+    }
+
+    /// The usage limits that the providers report, for the dashboard.
+    pub fn limits(&self) -> Limits {
+        Limits::new(
+            self.quotas.clone(),
+            self.cooldowns.clone(),
+            self.providers.values().cloned().collect(),
+        )
     }
 
     /// The hider of secrets, if secrets are hidden.
@@ -706,9 +813,44 @@ impl Service for Gateway {
                 .collect::<Vec<_>>()
         }))
         .await;
-        let aliases = self.aliases.keys().map(|alias| Model::new(alias, "slopfarm"));
+        let listed: Vec<_> = listed.into_iter().flatten().collect();
+        // An alias with a `*` lists the models of its first target with a `*`.
+        let expanded: Vec<_> = self
+            .aliases
+            .iter()
+            .filter(|(alias, _)| alias.contains('*'))
+            .flat_map(|(alias, targets)| {
+                let pattern = targets
+                    .iter()
+                    .find(|t| t.model.contains('*'))
+                    .map(|t| format!("{}/{}", t.provider, t.model));
+                listed.iter().filter_map(move |model| {
+                    let captured = capture(pattern.as_deref()?, &model.id)?;
+                    Some(Model {
+                        id: alias.replacen('*', captured, 1),
+                        ..model.clone()
+                    })
+                })
+            })
+            .collect();
+        let aliases = self
+            .aliases
+            .keys()
+            .filter(|alias| !alias.contains('*'))
+            .map(|alias| Model::new(alias, "slopfarm"));
+        // Internal clients also see each provider's models under `internal/`.
+        let internal = caller.as_ref().is_some_and(|c| c.internal);
+        let direct: Vec<_> = (listed.iter())
+            .filter(|_| internal)
+            .map(|model| Model {
+                id: format!("{INTERNAL}{}", model.id),
+                ..model.clone()
+            })
+            .collect();
         let mut models: Vec<_> = aliases
-            .chain(listed.into_iter().flatten())
+            .chain(expanded)
+            .chain(listed)
+            .chain(direct)
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));

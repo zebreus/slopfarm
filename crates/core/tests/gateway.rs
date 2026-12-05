@@ -196,6 +196,118 @@ async fn models_of_all_providers() {
     assert_eq!(ids, ["fast", "mock/big", "mock/small"]);
 }
 
+/// Several accounts of a provider, each configured as a provider of its own, behind an
+/// alias with a `*`: a model of the first account, else the same model of the next.
+#[tokio::test]
+async fn an_alias_with_a_star_tries_each_account() {
+    let setup = setup(
+        "\"acct/*\" = [\"down/*\", \"mock/*\"]\n\"m/*\" = \"mock/*\"\n\"m/s*\" = \"mock/big\"\n\
+         [providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"",
+    )
+    .await;
+    assert_eq!(setup.post(None, &chat("acct/big")).await.status(), StatusCode::OK);
+    assert_eq!(
+        setup.mock.last().1["model"],
+        "big",
+        "the account's own name of the model"
+    );
+    assert_eq!(setup.post(None, &chat("m/small")).await.status(), StatusCode::OK);
+    assert_eq!(setup.mock.last().1["model"], "big", "the most specific alias");
+
+    let body = json(
+        setup
+            .send(Request::get("/v1/models").body(Body::empty()).unwrap())
+            .await,
+    )
+    .await;
+    let ids: Vec<_> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["fast", "m/big", "m/small", "mock/big", "mock/small"]);
+
+    let records = setup.records().await;
+    let first = (
+        &records[0].model,
+        &*records[0].provider,
+        &records[0].upstream_model,
+        records[0].attempts,
+    );
+    assert_eq!(first, (&"acct/big".to_owned(), "mock", &"big".to_owned(), 2));
+}
+
+/// Internal clients reach every provider's model as `internal/<provider>/<model>`,
+/// past aliases and their own `models`; other clients do not.
+#[tokio::test]
+async fn internal_clients_reach_models_directly() {
+    let setup = setup(
+        "\"mock/small\" = \"mock/big\"\n\
+         [clients.agent]\nkey_file = \"$DIR/agent\"\nmodels = [\"fast\"]\n\
+         [clients.me]\nkey_file = \"$DIR/me\"\nmodels = [\"fast\"]\ninternal = true",
+    )
+    .await;
+    let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
+    let (agent, me) = (key("agent"), key("me"));
+    let status = |key: &str, model: &str| {
+        let (setup, key, model) = (&setup, key.to_owned(), model.to_owned());
+        async move { setup.post(Some(&key), &chat(&model)).await.status() }
+    };
+    assert_eq!(status(&agent, "internal/mock/small").await, StatusCode::FORBIDDEN);
+    assert_eq!(status(&me, "internal/mock/small").await, StatusCode::OK);
+    assert_eq!(setup.mock.last().1["model"], "small", "past the alias of the same name");
+    assert_eq!(
+        status(&me, "mock/small").await,
+        StatusCode::FORBIDDEN,
+        "other names as `models` says"
+    );
+    assert_eq!(status(&me, "internal/nowhere/x").await, StatusCode::NOT_FOUND);
+
+    let listed = |key: String| {
+        let setup = &setup;
+        async move {
+            let request = Request::get("/v1/models").header(header::AUTHORIZATION, format!("Bearer {key}"));
+            let body = json(setup.send(request.body(Body::empty()).unwrap()).await).await;
+            let ids = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].as_str().unwrap().to_owned());
+            ids.collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(listed(agent).await, ["fast"]);
+    assert_eq!(listed(me).await, ["fast", "internal/mock/big", "internal/mock/small"]);
+}
+
+/// An internal name changes only which target answers: the request takes the common
+/// path, with its secrets hidden and the budgets of its plain name counting it.
+#[tokio::test]
+async fn internal_names_take_the_common_path() {
+    let setup = setup(
+        "[clients.me]\nkey_file = \"$DIR/me\"\ninternal = true\n\
+         [prices]\n\"mock/*\" = { input = 1000, output = 1000 }\n\
+         [budgets.downstream]\n\"mock/small\" = { \"1m\" = 0.005 }",
+    )
+    .await;
+    let me = std::fs::read_to_string(setup.dir.join("me")).unwrap().trim().to_owned();
+    let github = format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM");
+    let body =
+        json!({"model": "internal/mock/small", "messages": [{"role": "user", "content": format!("token {github}")}]});
+    assert_eq!(setup.post(Some(&me), &body).await.status(), StatusCode::OK);
+    let (_, sent) = setup.mock.last();
+    assert!(!sent.to_string().contains(&github), "the secret is hidden: {sent}");
+    let refused = setup.post(Some(&me), &body).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(json(refused).await["error"]["code"], "budget_exceeded");
+    let records = setup.records().await;
+    assert_eq!(
+        (records[0].model.as_str(), records[0].cost.is_some()),
+        ("internal/mock/small", true)
+    );
+}
+
 #[tokio::test]
 async fn consumers_that_leave_are_recorded() {
     let setup = setup("").await;
@@ -228,7 +340,11 @@ fn configuration_errors() {
         invalid("[providers.x]\nbase_url = \"http://x\"\napi_key_file = \"/nonexistent\"").contains("/nonexistent")
     );
     assert!(invalid("[aliases]\na = \"nope/x\"").contains("alias a"));
+    let provider = "[providers.x]\nbase_url = \"http://x\"\n";
+    assert!(invalid(&format!("{provider}[aliases]\na = \"x/*\"")).contains("has a `*`"));
+    assert!(invalid(&format!("{provider}[aliases]\n\"a/*/*\" = \"x/*\"")).contains("has a `*`"));
     assert!(invalid("[providers.\"a/b\"]\nbase_url = \"http://x\"").contains("contains '/'"));
+    assert!(invalid("[providers.internal]\nbase_url = \"http://x\"").contains("reserved"));
     assert!(
         invalid("[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }")
             .contains("cost multiplier")

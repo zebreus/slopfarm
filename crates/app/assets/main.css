@@ -89,6 +89,7 @@ td.muted { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
 .chip { margin-left: 8px; font-size: 11px; color: var(--soil); border: 1px solid rgba(192, 138, 75, 0.4); border-radius: 6px; padding: 0 5px; }
 
 .window { display: grid; grid-template-columns: 2.6em minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 2px 0; }
+.limits .window { grid-template-columns: 10em minmax(120px, 1fr) auto 7em; }
 .meter { height: 7px; border-radius: 999px; background: #0a0c0a; border: 1px solid var(--line); overflow: hidden; }
 .meter > div { height: 100%; background: var(--accent); transition: width 0.6s ease; }
 .meter.full > div { background: var(--bad); }

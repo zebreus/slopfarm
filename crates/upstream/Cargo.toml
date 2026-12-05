@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 slopfarm-types.workspace = true
 bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-core.workspace = true
 http.workspace = true
 http-body-util.workspace = true

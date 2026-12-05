@@ -290,6 +290,13 @@ Fireworks document and the gateway emulates exactly.
   the MiniMax code at the end of the message, such as `(2013)` for invalid parameters.
 - Answers report no cost; slopfarm estimates it from the prices that MiniMax
   publishes per model, in [`prices.toml`](../crates/core/src/prices.toml).
+- [`GET /v1/token_plan/remains`](https://platform.minimax.io/docs/token-plan/faq) reports
+  the plan's windows for each group of models: `end_time`,
+  `current_interval_remaining_percent` and `current_interval_status` for the 5-hour
+  window, the same with `weekly` for the week. The status is 2 for a window that is used
+  up (seen live on 2026-12-05: the week at 0 % and status 2 while every model answered 402
+  code 2067). MiniMax-M4 counts toward the week alone. slopfarm shows the windows of the
+  `general` group and skips MiniMax at them.
 - M Plan keys (`sk-cp-…`) use the same endpoint. The plan limits usage per 5 hours and
   per week, not in money. MiniMax-M4 counts only toward the weekly limit, so past the
   5-hour limit only M4 answers, and other models get 402 `insufficient_balance_error`
@@ -334,6 +341,13 @@ Fireworks document and the gateway emulates exactly.
 - Free models (`:free`) are limited per minute and per day, and their upstream pools
   often answer 429 "Provider returned error" with the details in `metadata.raw`;
   slopfarm passes the 429, the metadata and `Retry-After` on.
+- [`GET /api/v1/key`](https://openrouter.ai/docs/api/reference/limits) reports the
+  key's `effective_budget` (`limit_usd`, `spend_usd`, `remaining_usd`, `resets_at`),
+  which blocks paid models at zero, and `free_model_daily_requests` (`used`, `limit`,
+  `remaining`) per UTC day: 50 a day before 10 USD of credits were ever bought, 1000
+  after. The 20 free requests per minute are not reported. slopfarm shows both limits
+  and skips paid or free models when theirs is used up; seen live on 2026-12-05 with a
+  key limited to 0 USD: `0.00 of 0.00 USD` and `0 of 1000 requests`.
 - Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
   `Retry-After` on 429 and 503.
 
@@ -354,7 +368,7 @@ Fireworks document and the gateway emulates exactly.
 - Go serves coding agents. It wants a stable `x-opencode-session` for each conversation
   and a user agent of the client's own, and refuses requests without the session with
   400 `MissingSessionID` (seen live). Its terms allow only your own use, not use on
-  behalf of others.
+  behalf of others, and forbid several accounts to get around usage limits.
 - `/v1/models` lists each model's API price, its monthly limit on each plan, and per
   model the tool choices, sampling, structured output and input it supports; many
   models take only `tool_choice: "auto"`. To keep to one model's gaps, configure it as a
@@ -373,7 +387,9 @@ Fireworks document and the gateway emulates exactly.
   Go's limits. Go Plus and Go Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
-  `percent` and `resetsAt`.
+  `percent` and `resetsAt`, which slopfarm shows and skips Go at; they also count
+  what was used outside slopfarm. Free models, which do not draw on the allowance, are
+  skipped too while a meter is used up. Zen reports no such limits.
 - Seen live on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: `n: 2` gets 400
   ("each request returns one choice"); `/completions` 404; `logprobs`, `stop`, both
   JSON response formats, the `developer` role, text parts and image URLs work;
@@ -588,6 +604,9 @@ Fireworks document and the gateway emulates exactly.
     emulated, `/completions` refused, and costs of `allowance / 6` in the answers, the
     journal and a budget that refuses; an upstream budget on `go/*` that made an alias
     fall back to MiniMax-M4.
+  - Provider limits on 2026-12-05: two OpenCode Go accounts, MiniMax and OpenRouter
+    read live; MiniMax's used-up week made an alias fall back to Go, and a request for
+    MiniMax alone got 429 `quota_exceeded` with `Retry-After` until the week resets.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no

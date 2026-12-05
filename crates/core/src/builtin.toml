@@ -44,10 +44,14 @@ base_url = "http://127.0.0.1:11434/v1"
 # cost_multiplier = { estimated = 0.2, reported = 1 }
 
 # Aliases name a `<provider>/<model>`, or a list of them to try in order when a
-# provider fails: it is unreachable, too slow, overloaded, or rejects the key.
+# provider fails: it is unreachable, too slow, overloaded, rejects the key, or is past
+# its upstream budget. An alias with a `*` stands for every model that matches it, and
+# the `*` of its targets for what matched, such as for several accounts of a provider,
+# each configured as a provider of its own.
 # [aliases]
 # fast = "ollama/qwen3.5:2b"
 # smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]
+# "go/*" = ["go-1/*", "go-2/*"]
 
 # Patterns of model names, under [prices] and [budgets] and in the `models` of clients:
 # alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
@@ -78,12 +82,27 @@ base_url = "http://127.0.0.1:11434/v1"
 # requested, such as to keep to a subscription's own limits. Past a limit, an alias
 # tries its next target, and requests for the model alone get 429.
 # [budgets.upstream]
-# "go/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
+# "go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
+# "go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
+
+# Benchmarks from Artificial Analysis (https://artificialanalysis.ai/), on the dashboard:
+# each model's Intelligence Index, and the cost and time of one task of it (the time
+# needs a Pro key). Its Insights Platform gives free keys. The list is fetched at most
+# every 10 minutes and within the key's daily quota; the database keeps every model ever
+# listed, with values scaled through later changes of the index.
+# [artificial_analysis]
+# api_key_file = "/run/secrets/artificial-analysis"
 
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key
 # file does not exist, slopfarm creates it with a new random key.
+# An internal client may also use every provider's models as
+# `internal/<provider>/<model>`, which go straight to the provider, past aliases and
+# whatever `models` says. Otherwise such a request takes the path of any other: its
+# secrets are hidden, budgets count it (downstream ones by its plain name too), and the
+# providers' limits and cooldowns apply.
 # [clients.alice]
 # key_file = "/var/lib/slopfarm/keys/alice"  # default: keys/<name> in the state directory
 # models = ["fast", "ollama/*"]              # default: all models
 # expires = 2027-06-30                       # default: never
+# internal = false

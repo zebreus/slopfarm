@@ -3,9 +3,10 @@
 An OpenAI-compatible LLM gateway. Consumers send requests to one endpoint; slopfarm
 passes each request to the provider that the model name selects and passes the answer
 back, chunk by chunk as it arrives. On the way it emulates what a provider lacks, hides
-secrets from providers and keeps models and providers within rolling budgets. A
-read-only dashboard shows the configuration, the budgets, what requests cost and the
-latest requests.
+secrets from providers and keeps models and providers within rolling budgets and the
+limits that providers report. A read-only dashboard shows the configuration, the
+budgets, the providers' limits, benchmarks of models, what requests cost and the latest
+requests.
 
 ## Use
 
@@ -31,6 +32,10 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /`: the dashboard.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, or an alias.
+Internal clients may also name `internal/<provider>/<model>`, which goes straight to
+the provider, past any alias of the same name; everything else applies as to
+`<provider>/<model>`. Every request that reaches a provider takes the same path:
+secret hiding, emulation, budgets, the providers' limits, cooldowns and the journal.
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
 through unchanged in both directions.
 
@@ -99,9 +104,13 @@ base_url = "https://api.minimax.io/v1"
 api_key_file = "/run/secrets/minimax-plan"  # an M Plan subscription key
 cost_multiplier = { estimated = 0.2 }       # counts a fifth of the API price; also `reported`
 
-[providers.go]
+# Two accounts of OpenCode Go, each a provider of its own.
+[providers.go-1]
 base_url = "https://opencode.ai/inference/go/openai/v1"
-api_key_file = "/run/secrets/opencode-go"   # an OpenCode Go subscription key
+api_key_file = "/run/secrets/opencode-go-1"
+[providers.go-2]
+base_url = "https://opencode.ai/inference/go/openai/v1"
+api_key_file = "/run/secrets/opencode-go-2"
 
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
@@ -109,6 +118,7 @@ base_url = "http://127.0.0.1:11434/v1"
 [aliases]
 fast = "openrouter/google/gemini-3.5-flash"
 smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
+"go/*" = ["go-1/*", "go-2/*"]     # go/kimi-k3: go-1/kimi-k3, else go-2/kimi-k3
 
 # Without clients, the API is open. With clients, each request needs a client's key.
 [clients.alice]                             # key created in <state>/keys/alice
@@ -116,6 +126,8 @@ smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
 key_file = "/run/secrets/slopfarm-bob"      # created if it does not exist
 models = ["fast", "ollama/*"]               # default: all models
 expires = 2027-06-30                        # default: never
+[clients.me]
+internal = true                             # also internal/<provider>/<model>, past aliases
 
 # USD per million tokens; OpenRouter, Requesty and OpenCode report the cost themselves.
 [prices]
@@ -128,12 +140,20 @@ smart = { "1m" = 1, "10m" = 5 }
 "openrouter/*" = { "1d" = 20 }              # shared by all models that match
 fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of refusing
 
-[budgets.upstream]
-"go/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }  # OpenCode Go's own limits; aliases skip past them
+[budgets.upstream]                          # OpenCode Go's own limits, for each account
+"go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
+"go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 ```
 
+An alias with a `*` stands for every model that matches it, and the `*` of its targets
+for what matched; the most specific alias counts. That puts several accounts of one
+provider behind one name: each account is a provider with its own key and upstream
+budget, and a request for `go/kimi-k3` goes to the first account that has budget left
+and answers. `/v1/models` lists such an alias with the models of its first target.
+
 Budgets come in two layers. A downstream budget limits the models as consumers request
-them: an alias or a `<provider>/<model>`. An upstream budget limits the
+them: an alias or a `<provider>/<model>`, which an `internal/<provider>/<model>` counts
+as too. An upstream budget limits the
 `<provider>/<model>` that answers, whatever the consumer requested, such as to keep to
 a provider's own limits: past it, an alias tries its next target, and a request for
 that model alone is refused. A pattern names the models that share a budget:
@@ -145,9 +165,9 @@ Every budget that matches a request counts. A request goes ahead while each wind
 (`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
 answered, against both layers: the cost the provider reports, else its tokens at the
 model's price. A request that OpenCode Go's subscription covers costs its share of the
-10 USD a month, so the upstream budget above keeps to Go's limits of a fifth of the
-month's allowance per 5 hours and half of it per week, also for aliases that end up at
-Go.
+10 USD a month, so the upstream budgets above keep each account to Go's limits of a
+fifth of the month's allowance per 5 hours and half of it per week, also for aliases
+that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
 price that the provider publishes for its API, which slopfarm knows for
@@ -168,6 +188,38 @@ Requests under way when a budget runs out still finish, so a budget can be excee
 what they cost. Costs are kept in the journal, so budgets survive restarts. The
 dashboard shows the budgets, the prices that apply and the multipliers.
 
+Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
+monthly allowance, MiniMax the windows of a plan, and OpenRouter the key's budget and its
+free-model requests per day. slopfarm reads them at most once a minute, and again after
+a provider refused a request, so they also count what was used outside slopfarm. A
+target whose provider reports its limit for the model used up is skipped like one past
+its budget; a request for that model alone gets `429` with `code: "quota_exceeded"` and
+a `Retry-After` for when the limit resets. The dashboard shows each provider's limits.
+
+A target that fails in a way the next request would likely repeat, such as a free model
+whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
+provider's `Retry-After`, else for 10 minutes, twice as long with each failure in a row,
+and never longer than 3 hours, since things change upstream. An answer ends the cooldown.
+A request for the target alone is still tried. This covers what providers do not report,
+and overrides what they report for that target alone while it lasts. The dashboard lists
+the targets that cool down.
+
+With an API key of [Artificial Analysis](https://artificialanalysis.ai/) under
+`[artificial_analysis]`, the dashboard shows its benchmarks: each model's Intelligence
+Index, and the cost and time of one task of the index (the time needs a Pro key). slopfarm
+fetches the list at most every 10 minutes, and no more often than the key's daily quota
+allows with a fifth to spare: about every 72 minutes for a free key, whose quota is 100
+requests a day, while the list has four pages (777 models on 2026-12-06). The database keeps every model ever listed and each
+value from when it changed. When Artificial Analysis rescales its index, or a model drops
+out of the list, the values stay comparable: each change is measured on the models listed
+before and after it, as the median ratio of new to old values, and a model that is no
+longer listed keeps its last value times the ratios of every change since.
+
+```toml
+[artificial_analysis]
+api_key_file = "/run/secrets/artificial-analysis"
+```
+
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;
 the database and created keys live there by default. Unknown keys in the file are
 errors. slopfarm reads key files again within a second when they change, so keys rotate
@@ -177,13 +229,14 @@ without a restart; other changes need one.
 
 | Situation | What slopfarm does |
 | --- | --- |
-| A provider is unreachable, overloaded (5xx, 429), too slow, or rejects its key | An alias with several targets tries the next one. The journal records the number of attempts. |
+| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see below). The journal records the number of attempts. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request once. |
 | A provider does not answer within `timeout` | 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
-| A provider rate-limits | Its status and `Retry-After` reach the consumer. |
+| A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
+| A provider reports a limit used up | An alias skips it; a request for its model alone gets 429 until the limit resets. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
 | A key is unknown or expired, or a model is not allowed | 401 or 403, with an OpenAI-shaped error. |
@@ -207,9 +260,9 @@ records at start and every hour.
 | Crate | Purpose |
 | --- | --- |
 | [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
-| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, and brings answers into the OpenAI shape. |
+| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits that a provider reports in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
-| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, metering and the journal. |
+| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering and the journal. |
 | [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging, server and dashboard. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or

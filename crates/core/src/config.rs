@@ -31,6 +31,17 @@ pub(crate) fn matches(pattern: &str, name: &str) -> bool {
     })
 }
 
+/// The prefix of the model names that go straight to a provider, for internal clients:
+/// `internal/<provider>/<model>`.
+pub(crate) const INTERNAL: &str = "internal/";
+
+/// What the `*` of a pattern with one `*` stands for in a name that matches it, such as
+/// `kimi-k3` for `go/*` and `go/kimi-k3`.
+pub(crate) fn capture<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    let (prefix, suffix) = pattern.split_once('*')?;
+    name.strip_prefix(prefix)?.strip_suffix(suffix)
+}
+
 /// The configuration of slopfarm. See [`BUILTIN`] for a commented example.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +73,16 @@ pub struct Config {
     pub prices: BTreeMap<String, Price>,
     #[serde(default)]
     pub budgets: Budgets,
+    /// Benchmarks from Artificial Analysis, if it is configured.
+    pub artificial_analysis: Option<ArtificialAnalysis>,
+}
+
+/// Where the benchmarks of Artificial Analysis come from.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtificialAnalysis {
+    /// The file that holds an API key of its Insights Platform.
+    pub api_key_file: PathBuf,
 }
 
 /// Rolling budgets, by patterns of model names.
@@ -205,9 +226,14 @@ pub struct Client {
     /// The file that holds the client's key. If it does not exist, slopfarm creates it
     /// with a new random key. Defaults to `keys/<name>` in the state directory.
     pub key_file: Option<PathBuf>,
-    /// The models that the client may use: names, or prefixes ending in `*`.
+    /// The models that the client may use, by patterns such as `fast` or `go/*`.
     /// Without it, the client may use all models.
     pub models: Option<Vec<String>>,
+    /// Whether the client may also use every provider's models as
+    /// `internal/<provider>/<model>`, which go straight to the provider, past aliases
+    /// and whatever `models` says.
+    #[serde(default)]
+    pub internal: bool,
     /// When the key stops working, as a TOML date or date-time; dates are UTC.
     pub expires: Option<toml::value::Datetime>,
 }
@@ -383,6 +409,10 @@ mod tests {
         for (pattern, name, expected) in cases {
             assert_eq!(matches(pattern, name), expected, "{pattern} {name}");
         }
+        assert_eq!(capture("go/*", "go/kimi-k3"), Some("kimi-k3"));
+        assert_eq!(capture("*:free", "x/y:free"), Some("x/y"));
+        assert_eq!(capture("go/*", "other/kimi-k3"), None);
+        assert_eq!(capture("go", "go"), None, "no *");
     }
 
     #[test]

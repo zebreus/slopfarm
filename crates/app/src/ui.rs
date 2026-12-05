@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use dioxus::prelude::*;
 
-use crate::api::{self, BudgetRow, ClientRow, Dashboard, ModelRow, PriceRow, ProviderRow, RequestRow, Setup, Totals};
+use crate::api::{
+    self, BenchmarksView, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow, PriceRow, ProviderRow,
+    RequestRow, Setup, Totals,
+};
 
 const REFRESH: Duration = Duration::from_secs(3);
 
@@ -70,6 +73,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         models,
         recent,
         budgets,
+        limits,
+        cooling,
+        benchmarks,
         hidden,
     } = dashboard;
     rsx! {
@@ -88,6 +94,12 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !budgets.is_empty() {
                 Budgets { budgets }
             }
+            if !limits.is_empty() {
+                Limits { limits }
+            }
+            if !cooling.is_empty() {
+                Cooling { cooling }
+            }
             div { class: "columns",
                 Providers { setup: setup.clone() }
                 Models { models }
@@ -95,6 +107,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             div { class: "columns",
                 Prices { prices: setup.prices.clone(), providers: setup.providers.clone() }
                 Secrets { on: setup.hide_secrets, hidden }
+            }
+            if let Some(view) = benchmarks {
+                Benchmarks { view }
             }
             if !setup.clients.is_empty() {
                 Clients { clients: setup.clients.clone() }
@@ -238,6 +253,125 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
     }
 }
 
+/// What the providers report about the usage limits of their keys.
+#[component]
+fn Limits(limits: Vec<LimitsRow>) -> Element {
+    rsx! {
+        section { class: "card limits",
+            h2 { "Upstream limits" }
+            p { class: "muted", "What providers report about the limits of their keys, at most a minute old. slopfarm skips a provider whose limit for a model is used up." }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Provider" } th { "Limits" } } }
+                    tbody {
+                        for l in limits {
+                            tr { key: "{l.provider}",
+                                td {
+                                    code { "{l.provider}" }
+                                    div { class: "muted", "{age(l.age)} ago" }
+                                }
+                                td {
+                                    if let Some(error) = l.error {
+                                        span { class: "status bad", "{error}" }
+                                    }
+                                    for w in l.windows {
+                                        div { key: "{w.name}", class: "window",
+                                            span { class: "muted", "{w.name}" }
+                                            Meter { part: if w.exhausted { 1.0 } else { w.used } }
+                                            span { class: "num",
+                                                match w.detail {
+                                                    Some(detail) => detail,
+                                                    None => format!("{:.0}%", w.used * 100.0),
+                                                }
+                                            }
+                                            span { class: "muted",
+                                                match w.resets_in {
+                                                    Some(seconds) => format!("resets in {}", age(seconds)),
+                                                    None => String::new(),
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The most intelligent models, as Artificial Analysis benchmarks them.
+#[component]
+fn Benchmarks(view: BenchmarksView) -> Element {
+    let version = view.version.map_or(String::new(), |v| format!(" v{v}"));
+    let fetched = view.age.map_or("not fetched yet".into(), |seconds| {
+        format!("fetched {} ago", age(seconds))
+    });
+    rsx! {
+        section { class: "card",
+            h2 { "Benchmarks" }
+            p { class: "muted",
+                "The Intelligence Index{version}, and the cost and time of one task of it, by "
+                a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
+                ". Models no longer listed keep their values, scaled through every change since. "
+                "{view.current} of {view.total} models listed now; {fetched}."
+            }
+            if let Some(error) = view.error {
+                p { span { class: "status bad", "{error}" } }
+            }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Model" } th { class: "num", "Index" } th { class: "num", "Cost per task" } th { class: "num", "Time per task" } } }
+                    tbody {
+                        for b in view.top {
+                            tr { key: "{b.name}{b.creator}",
+                                td {
+                                    "{b.name}"
+                                    span { class: "muted", " · {b.creator}" }
+                                    if let Some(seconds) = b.unlisted {
+                                        span { class: "chip", title: "scaled through the changes since", "unlisted for {age(seconds)}" }
+                                    }
+                                }
+                                td { class: "num", {b.intelligence.map_or("–".into(), |i| format!("{i:.1}"))} }
+                                td { class: "num", {b.cost_per_task.map_or("–".into(), usd)} }
+                                td { class: "num", {b.time_per_task.map_or("–".into(), |s| age(s.round() as u64))} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The targets that failed recently, which aliases skip for a while.
+#[component]
+fn Cooling(cooling: Vec<CoolingRow>) -> Element {
+    rsx! {
+        section { class: "card",
+            h2 { "Cooling down" }
+            p { class: "muted", "Targets that failed recently. Aliases skip them until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it." }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Target" } th { "Last answer" } th { class: "num", "Failures" } th { class: "num", "Tried again in" } } }
+                    tbody {
+                        for c in cooling {
+                            tr { key: "{c.target}",
+                                td { code { "{c.target}" } }
+                                td { class: "muted", "{c.reason}" }
+                                td { class: "num", "{c.failures}" }
+                                td { class: "num", "{age(c.seconds)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// How much of a limit is used, as a bar.
 #[component]
 fn Meter(part: f64) -> Element {
@@ -360,9 +494,14 @@ fn Clients(clients: Vec<ClientRow>) -> Element {
                 table {
                     thead { tr { th { "Name" } th { "Key file" } th { "Models" } th { "Expires" } } }
                     tbody {
-                        for ClientRow { name, key_file, models, expires } in clients {
+                        for ClientRow { name, key_file, models, expires, internal } in clients {
                             tr { key: "{name}",
-                                td { code { "{name}" } }
+                                td {
+                                    code { "{name}" }
+                                    if internal {
+                                        span { class: "chip", title: "may also use internal/<provider>/<model>, past aliases", "internal" }
+                                    }
+                                }
                                 td { class: "muted", code { "{key_file}" } }
                                 td { {models.map_or("all".into(), |models| models.join(", "))} }
                                 td { {expires.unwrap_or_else(|| "never".into())} }

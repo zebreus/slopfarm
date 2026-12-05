@@ -3,7 +3,7 @@
 # 1. If Rust sources or manifests changed, formatting, clippy, unused dependencies and
 #    the tests must pass; else the turn goes on with their output. They run again after
 #    every fix, up to three failures in a row. Cargo builds incrementally, so this takes
-#    seconds; `nix flake check`, which builds from scratch, is left for commits.
+#    seconds; `nix flake check`, which builds from scratch, is only for changes to Nix.
 # 2. Once per set of changes, one pass that fits them into the rest of the project.
 set -euo pipefail
 
@@ -54,7 +54,7 @@ if [ "$active" != true ] && [ "$fingerprint" != "$(cat "$state/reviewed" 2>/dev/
 - README.md, builtin.toml and docs/ describe what the code does now.
 - Tests cover the new behaviour and would fail without it.
 - The touched code and its neighbours are as small as they can be: no duplication, dead code, leftovers or workarounds. Prefer deleting to adding.
-- Run nix flake check only if flake.nix, flake.lock or nix/ changed. (fmt, clippy, unused dependencies and the tests are checked for you.)
+- Run nix build or nix flake check only if flake.nix, flake.lock or nix/ changed; to see the dashboard, use dx serve. (fmt, clippy, unused dependencies and the tests are checked for you.)
 If all of this already holds, say so in one line and stop."}'
     exit 0
 fi

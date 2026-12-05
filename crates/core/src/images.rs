@@ -18,25 +18,30 @@ const MAX_BYTES: usize = 20 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const REDIRECTS: usize = 5;
 
+/// A client for GET requests to the web, over http or https.
+pub(crate) type Web = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
+
+pub(crate) fn web() -> Web {
+    let mut connector = HttpConnector::new();
+    connector.enforce_http(false);
+    let connector = HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_http1()
+        .enable_http2()
+        .wrap_connector(connector);
+    Client::builder(TokioExecutor::new()).build(connector)
+}
+
 /// Fetches images to send them inline.
 #[derive(Debug)]
 pub(crate) struct Images {
-    http: Client<HttpsConnector<HttpConnector>, Empty<Bytes>>,
+    http: Web,
 }
 
 impl Images {
     pub(crate) fn new() -> Self {
-        let mut connector = HttpConnector::new();
-        connector.enforce_http(false);
-        let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_http1()
-            .enable_http2()
-            .wrap_connector(connector);
-        Self {
-            http: Client::builder(TokioExecutor::new()).build(connector),
-        }
+        Self { http: web() }
     }
 
     /// The image at an http(s) URL as a data URL.

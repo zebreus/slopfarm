@@ -269,13 +269,12 @@ async fn fallbacks_get_past_outages() {
         assert!(text(response).await.contains("Hel"));
     }
     let records = setup.records().await;
-    for r in &records {
-        // Unreachable, then too slow, then rate limited, then fine.
-        assert_eq!(
-            (r.status, r.attempts, &*r.provider, r.upstream_model.as_str()),
-            (200, 4, "mock", "ok")
-        );
-    }
+    let seen: Vec<_> = (records.iter())
+        .map(|r| (r.status, r.attempts, &*r.provider, r.upstream_model.as_str()))
+        .collect();
+    // Unreachable, then too slow, then rate limited, then fine; the next request skips
+    // the three, which cool down.
+    assert_eq!(seen, [(200, 4, "mock", "ok"), (200, 1, "mock", "ok")]);
 }
 
 #[tokio::test]

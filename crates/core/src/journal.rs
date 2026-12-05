@@ -1,5 +1,5 @@
 //! The database, in turso: one record per request, the secrets hidden from providers,
-//! and settings.
+//! settings, and the benchmarks of models.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
@@ -51,6 +51,21 @@ CREATE TABLE IF NOT EXISTS secrets (
 CREATE TABLE IF NOT EXISTS settings (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS benchmark_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS benchmark_values (
+    model TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    since INTEGER NOT NULL,
+    value REAL NOT NULL,
+    PRIMARY KEY (model, metric, since)
 );
 ";
 
@@ -127,7 +142,7 @@ pub struct ModelTotals {
     pub cost: f64,
 }
 
-/// The database: the records of requests, the hidden secrets and settings.
+/// The database: the records of requests, the hidden secrets, settings and benchmarks.
 #[derive(Debug, Clone)]
 pub struct Store {
     db: Database,
@@ -169,7 +184,7 @@ impl Store {
 
     /// A connection that waits for the locks of others instead of failing at once, as
     /// requests and the journal writer write at the same time.
-    fn connect(&self) -> Result<Connection, turso::Error> {
+    pub(crate) fn connect(&self) -> Result<Connection, turso::Error> {
         let conn = self.db.connect()?;
         conn.busy_timeout(LOCK_TIMEOUT)?;
         Ok(conn)
@@ -500,10 +515,10 @@ fn duration(ms: i64) -> Duration {
 }
 
 /// A stored number of milliseconds since 1970 as a time.
-fn time(ms: i64) -> SystemTime {
+pub(crate) fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + duration(ms)
 }
 
-fn millis(time: SystemTime) -> i64 {
+pub(crate) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }

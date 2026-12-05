@@ -19,6 +19,7 @@ mod dialect;
 mod error;
 mod features;
 mod normalize;
+mod quota;
 mod sse;
 mod stream;
 
@@ -28,4 +29,5 @@ pub use error::Error;
 pub use features::{Capabilities, Feature, Wire};
 pub use http::Method;
 pub use normalize::{Choices, Normalize};
+pub use quota::{Quota, Window};
 pub use stream::EventStream;

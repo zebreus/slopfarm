@@ -12,12 +12,12 @@ This is NixOS: run tools in the dev shell, `nix develop --command sh -c "<comman
   dashboard's WASM side `cargo clippy -p slopfarm --target wasm32-unknown-unknown --features web -- -D warnings`
 - Unused dependencies: `cargo machete`
 - Test: `cargo test --workspace --features server`
-- Everything CI would check: `nix flake check` (fmt, clippy, unused dependencies, tests, a NixOS
-  VM test). It builds from scratch and takes minutes, so run it before a commit and when
-  `flake.nix`, `flake.lock` or `nix/` change, not after every change. Flakes see only files
-  git knows: `git add -A` first.
-- Release build: `nix build .#default` runs `dx bundle` for the server and the WASM dashboard;
+- See the app with the dashboard: `dx serve -p slopfarm --platform web --args <config.toml>`;
   `cargo run` cannot build the dashboard.
+- `nix build` and `nix flake check` (fmt, clippy, unused dependencies, tests, a NixOS VM test)
+  build from scratch and take many minutes. Run them only when `flake.nix`, `flake.lock` or
+  `nix/` changed; for everything else, cargo and dx build incrementally. Flakes see only
+  files git knows: `git add -A` first.
 
 The Stop hook (`.claude/hooks/stop.sh`) runs fmt, clippy, cargo machete and the tests when Rust
 files changed, and asks once per set of changes to fit them into the project.
@@ -25,9 +25,12 @@ files changed, and asks once per set of changes to fit them into the project.
 ## Where things go
 
 - `types`: the OpenAI wire types. `upstream`: the provider client; `Dialect` holds what each
-  provider lacks, how it spells the API and whether it reports costs. `downstream`: the API
+  provider lacks, how it spells the API and whether it reports costs, and `quota.rs` reads
+  the usage limits a provider reports. Provider-specific APIs stay in `upstream` behind
+  types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
-  emulation of what providers lack, secret hiding, budgets, pricing, the journal. `app`:
+  emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits,
+  cooldowns of targets that failed, the benchmarks of Artificial Analysis, the journal. `app`:
   command line, server and the Dioxus dashboard.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
@@ -35,6 +38,10 @@ files changed, and asks once per set of changes to fit them into the project.
 ## Conventions
 
 - Less code is better. Fix root causes. No compatibility shims unless asked.
+- Every consumer request that reaches a provider takes one path, `Gateway::generate`:
+  permission, routing, budgets, the providers' limits, cooldowns, secret hiding,
+  emulation, metering and the journal. New ways to name or pick models (aliases,
+  `internal/`, a future autorouter) change only routing.
 - A feature is done when it is configured in `config.rs` and `builtin.toml`, shown on the
   dashboard, described in `README.md` and `docs/`, and tested: unit tests next to the code,
   end-to-end tests in `crates/core/tests` against mock providers.
@@ -47,6 +54,8 @@ files changed, and asks once per set of changes to fit them into the project.
 
 ## Live tests
 
+- Artificial Analysis with the free key in `artificial-analysis.key`: 100 requests a day, and
+  a fetch of the list takes five (the Pro list refuses it, then four pages).
 - OpenRouter free models with `openrouter-free.key`, and MiniMax with the M Plan key in
   `minimax-plan.key` (after its 5-hour quota only `MiniMax-M4` answers; send
   `reasoning_effort: "low"`). Not the local Ollama.

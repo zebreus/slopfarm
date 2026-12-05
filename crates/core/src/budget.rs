@@ -16,7 +16,7 @@ use slopfarm_types::Value;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
-use crate::config::{self, matches};
+use crate::config::{self, INTERNAL, matches};
 use crate::journal::Store;
 
 /// A window such as `30s`, `1m`, `10m`, `1h` or `1d`.
@@ -143,10 +143,14 @@ impl Budgets {
         })
     }
 
+    /// The budgets of the layer that limit a name. An internal name counts for those of
+    /// its plain `<provider>/<model>` too.
     fn of<'a>(&'a self, layer: Layer, name: &'a str) -> impl Iterator<Item = &'a Ledger> {
-        self.ledgers
-            .iter()
-            .filter(move |ledger| ledger.layer == layer && matches(&ledger.pattern, name))
+        let plain = name.strip_prefix(INTERNAL);
+        self.ledgers.iter().filter(move |ledger| {
+            let named = |name| matches(&ledger.pattern, name);
+            ledger.layer == layer && (named(name) || plain.is_some_and(named))
+        })
     }
 
     /// Counts the spending from before slopfarm started, once.
