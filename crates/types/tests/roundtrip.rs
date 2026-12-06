@@ -291,3 +291,22 @@ fn constructors_serialize_minimally() {
         ]})
     );
 }
+
+/// Models fill the properties of a schema in the order it lists them, so a schema that
+/// asks for the reasoning before the answer must reach the provider that way.
+#[test]
+fn schemas_keep_the_order_of_their_properties() {
+    let schema = json!({"type": "object", "properties": {"reasoning": {}, "answer": {}}});
+    let request: ChatRequest = roundtrip(json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function", "function": {"name": "f", "parameters": schema}}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "s", "schema": schema}},
+    }));
+    let sent = serde_json::to_string(&request).unwrap();
+    let order: Vec<_> = sent
+        .match_indices("reasoning")
+        .zip(sent.match_indices("answer"))
+        .collect();
+    assert!(order.len() == 2 && order.iter().all(|((r, _), (a, _))| r < a), "{sent}");
+}
