@@ -219,7 +219,7 @@ pub struct ProviderRow {
     pub cost_multiplier: (f64, f64),
     /// Whether it is configured as paid by a subscription.
     pub plan: bool,
-    /// The routing models that may pick its models.
+    /// The routing models that may pick its models, of those that exist.
     pub routing_models: Vec<String>,
 }
 

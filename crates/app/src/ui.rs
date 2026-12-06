@@ -92,7 +92,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             }
         }
         main { class: "wrap",
-            Connect { setup: setup.clone() }
+            Connect { setup: setup.clone(), routing_model: routing_models.first().map(|view| view.name.clone()) }
             Tiles { day }
             Models { models }
             for view in routing_models {
@@ -138,9 +138,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
     }
 }
 
-/// How to point a client at the gateway.
+/// How to point a client at the gateway, with a routing model as an example if one exists.
 #[component]
-fn Connect(setup: Setup) -> Element {
+fn Connect(setup: Setup, routing_model: Option<String>) -> Element {
     // The API shares the dashboard's origin, which the browser knows even behind a
     // proxy; the server renders the path only.
     let origin = use_resource(|| async {
@@ -173,8 +173,12 @@ fn Connect(setup: Setup) -> Element {
                 p { class: "muted",
                     "Request models as "
                     code { "<provider>/<model>" }
-                    ", by alias, or as a routing model such as "
-                    code { "slopfarm/recommended-option" }
+                    if let Some(name) = routing_model {
+                        ", by alias, or as a routing model such as "
+                        code { "{name}" }
+                    } else {
+                        " or by alias"
+                    }
                     ". "
                     if setup.clients.is_empty() {
                         "The API is open: no client keys are configured."

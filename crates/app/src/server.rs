@@ -144,6 +144,7 @@ pub struct State {
 
 impl State {
     fn new(config: &Config, source: &Source, store: Store, gateway: &Gateway) -> Self {
+        let routers = gateway.routers();
         let setup = Setup {
             source: source.to_string(),
             prices: config
@@ -180,7 +181,10 @@ impl State {
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.plan,
-                    routing_models: p.routing_models.iter().map(|m| m.name().into()).collect(),
+                    routing_models: (p.routing_models.iter())
+                        .filter(|m| routers.iter().any(|router| router.model() == **m))
+                        .map(|m| m.name().into())
+                        .collect(),
                 })
                 .collect(),
             aliases: config
@@ -198,7 +202,7 @@ impl State {
             limits: gateway.limits(),
             fetched: gateway.fetched_prices(),
             benchmarks: gateway.benchmarks(),
-            routers: gateway.routers(),
+            routers,
             setup,
         }
     }
@@ -458,5 +462,33 @@ async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> Benchmarks
                 time_per_task: b.time_per_task,
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Providers card names only the routing models that exist: none without the
+    /// benchmarks.
+    #[tokio::test]
+    async fn providers_show_the_routing_models_that_exist() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-server-test-{}", std::process::id()));
+        let providers = "[providers.a]\nbase_url = \"http://a/v1\"\n\
+                         [providers.b]\nbase_url = \"http://b/v1\"\nrouting_models = []\n";
+        let benchmarks = format!("[artificial_analysis]\napi_key_file = \"{}/aa.key\"\n", dir.display());
+        let recommended = vec!["slopfarm/recommended-option".to_owned()];
+        for (at, (benchmarks, expected)) in [("", vec![]), (benchmarks.as_str(), recommended)]
+            .into_iter()
+            .enumerate()
+        {
+            let config = Config::parse(&format!("{benchmarks}{providers}"), Source::Builtin).unwrap();
+            let store = Store::open(&dir.join(format!("{at}.db"))).await.unwrap();
+            let (journal, _) = store.journal(config.retention()).unwrap();
+            let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
+            let state = State::new(&config, &Source::Builtin, store, &gateway);
+            let shown: Vec<_> = state.setup.providers.into_iter().map(|p| p.routing_models).collect();
+            assert_eq!(shown, [expected, vec![]], "{benchmarks}");
+        }
     }
 }
