@@ -57,8 +57,9 @@ impl Dialect {
                     .and_then(|go| number(&go["monthly_usage"]["go"]))
                     .filter(|limit| *limit > 0.0)
                     .map(|limit| GO_PRICE / limit);
-                // A model whose every API takes only some tool choices cannot be made to
-                // call a tool; seen live: glm-5.4 ignored a required call.
+                // A model whose every API takes only some tool choices, or names none,
+                // cannot be made to call a tool. Seen live: glm-5.4, longcat-2.5 and step-5
+                // ignored a required call, and Muse Spark Contributor refused it.
                 let apis = extra.get("api").and_then(Value::as_object);
                 let choices = apis
                     .into_iter()
@@ -68,7 +69,7 @@ impl Dialect {
                     let list = choice
                         .as_array()
                         .map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-                    list.is_none_or(|l| l.contains(&"required") && l.contains(&"tool"))
+                    list.is_some_and(|l| l.contains(&"required") && l.contains(&"tool"))
                 };
                 if apis.is_some_and(|apis| !apis.is_empty()) && !choices.clone().any(forced) {
                     offer.lacks.push(Feature::ToolChoice);
@@ -131,6 +132,11 @@ mod tests {
             "api": {"chat-completions": {"capabilities": {"tools": {"choice": ["auto"]}}}},
             "go": {"monthly_usage": {"go": 15}}}));
         assert_eq!(Dialect::OpenCode.offer(&glm).lacks, [Feature::ToolChoice]);
+        // An API that names no tool choices takes only `auto`.
+        let muse = model(json!({"id": "muse-spark-1.3-contributor", "object": "model",
+            "api": {"responses": {"capabilities": {"tools": {"updates": []}}}},
+            "go": {"monthly_usage": {"go": 60}}}));
+        assert_eq!(Dialect::OpenCode.offer(&muse).lacks, [Feature::ToolChoice]);
         let free = model(json!({"id": "beam-contributor", "object": "model",
             "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "go": {"monthly_usage": null}}));
         let offer = Dialect::OpenCode.offer(&free);

@@ -185,7 +185,8 @@ fn measured(name: &str, slug: &str) -> Option<(String, Option<ReasoningEffort>)>
 
 /// A model name as a key that a provider's name and Artificial Analysis's slug share:
 /// the last path segment in lower case, with `-` for `.`, `_` and spaces, without
-/// OpenRouter's `:free` and OpenCode's `-free`.
+/// OpenRouter's `:free`, OpenCode's `-free` and the `-contributor` of variants that
+/// train on requests.
 fn key(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let key = last.to_lowercase().replace(['.', '_', ' '], "-");
@@ -193,7 +194,7 @@ fn key(name: &str) -> String {
         .strip_suffix(":free")
         .or_else(|| key.strip_suffix("-free"))
         .unwrap_or(&key);
-    key.to_owned()
+    key.strip_suffix("-contributor").unwrap_or(key).to_owned()
 }
 
 /// A provider's models, with how its requests count against budgets.
@@ -830,6 +831,9 @@ mod tests {
         assert_eq!(key("moonshotai/kimi-k3.1-pro"), "kimi-k3-1-pro");
         assert_eq!(key("nvidia/nemotron-3.5-lightning:free"), "nemotron-3-5-lightning");
         assert_eq!(key("hy4-flash-free"), "hy4-flash", "OpenCode's free models");
+        assert_eq!(key("muse-spark-1.3-contributor"), "muse-spark-1-3", "OpenCode Go");
+        assert_eq!(key("meta/muse-spark-1.3-contributor"), "muse-spark-1-3", "OpenRouter");
+        assert_eq!(key("iceman-contributor-free"), "iceman");
         assert_eq!(key("MiniMax-M4"), "minimax-m4");
         assert_eq!(key("openai/gpt-6:batch"), "gpt-6:batch", "never matches");
     }

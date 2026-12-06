@@ -454,10 +454,11 @@ and an empty `tools` list.
   plan, and per model the tool choices, sampling, structured output and input it
   supports. Some models also list their default effort, as
   `capabilities.reasoning.default: {"type": "effort", "value": "max"}`, which slopfarm
-  does not read. Many models take only `tool_choice: "auto"`.
-  `slopfarm/recommended-option` reads the efforts and tool choices, and refuses or
-  emulates a forced tool choice for such a model. Elsewhere, to keep to one model's
-  gaps, configure it as a provider of its own with `lacks`.
+  does not read. Many models take only `tool_choice: "auto"`; a model whose list names
+  no tool choices counts as one of them. `slopfarm/recommended-option` reads the efforts
+  and tool choices, and refuses or emulates a forced tool choice for such a model.
+  Elsewhere, to keep to one model's gaps, configure it as a provider of its own with
+  `lacks`.
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
   of it. A model's monthly limit is the API price of the usage that takes the whole
   allowance, such as 15 USD for Kimi K3 and 200 USD for GLM-5.3. Past a limit Go
@@ -486,9 +487,21 @@ and an empty `tools` list.
 - Seen live on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: `n: 2` gets 400
   ("each request returns one choice"); `/completions` 404; `logprobs`, `stop`, both
   JSON response formats, the `developer` role, text parts and image URLs work;
-  Qwen3.8-Flash ignores a forced tool choice. Models hosted outside Europe and the
-  United States, such as DeepSeek, need the Global region in the workspace's privacy
-  settings, else 400. Usage comes in a last chunk without choices.
+  Qwen3.8-Flash ignores a forced tool choice. Usage comes in a last chunk without
+  choices.
+- The workspace's privacy settings gate some models; without them Go answers 400. The
+  Global region gates DeepSeek V4.1 Flash, DeepSeek V4 Pro and LongCat 2.5, and "Allow
+  paid endpoints that train on request data" gates Muse Spark 1.2 and 1.3 Contributor
+  and Beam Contributor. The model list is the same for every key, so slopfarm lists
+  these models also where a workspace blocks them.
+- Seen live on 2026-12-06 on both accounts: DeepSeek V4.1 Flash, DeepSeek V4 Pro, Muse
+  Spark 1.2 and 1.3 Contributor, LongCat 2.5, Beam Contributor and Iceman Contributor
+  answer chat completions. Muse Spark takes only `tool_choice: "auto"` (400 for `none`
+  and `required`); LongCat 2.5 and Step 5 ignore `required`, and Hy4 Flash makes the
+  call. None of these lists tool choices. Through Go, DeepSeek takes a forced tool choice
+  and needs no `reasoning_content` back. Go has no free DeepSeek; the free one belongs
+  to Zen. DeepSeek's list price doubles on weekdays from 01:00 to 04:00 and from 06:00
+  to 10:00 UTC (`cost.multipliers`), which slopfarm does not read.
 - Usage reports cache writes as `prompt_tokens_details.cache_write_tokens` and again as
   `cache_creation_input_tokens`, and `prompt_tokens` includes cache reads and writes.
   Seen live on 2026-12-06 with Qwen3.8-Flash and `cache_control`: a prompt of 7,389
