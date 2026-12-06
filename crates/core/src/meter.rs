@@ -64,11 +64,6 @@ impl Ticket {
         pricing: Pricing,
         routed: Option<Routed>,
     ) -> Option<Tape> {
-        if let Some(record) = &mut self.record {
-            record.provider = provider.clone();
-            model.clone_into(&mut record.upstream_model);
-            record.attempts += 1;
-        }
         self.trail.attempts.push(Attempt {
             provider: provider.clone(),
             model: model.to_owned(),
@@ -178,6 +173,10 @@ impl Ticket {
         let Some(mut record) = self.record.take() else { return };
         record.duration = self.started.elapsed();
         (record.status, record.error) = outcome(result);
+        if let Some(last) = self.trail.attempts.last() {
+            (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
+        }
+        record.attempts = self.trail.attempts.len() as u32;
         let target = format!("{}/{}", record.provider, record.upstream_model);
         let finished = record.at + record.duration;
         (self.budgets).charge(&record.model, &target, finished, record.charged, record.cost);

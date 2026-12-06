@@ -253,13 +253,15 @@ async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     assert!(got.iter().all(|(a, m, _)| *a != "router" && m == "kimi-k3.1-pro"));
 
     // At low effort, Kimi is estimated at 35, ten points below high, and MiniMax-M4 at 40; such
-    // a refusal is not journaled.
+    // a refusal is journaled without a provider.
     let response = setup.post(None, &ask("two", Some("low"))).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     // The routing model's budget counts the list price, the account's what Go reports.
     let records = setup.records().await;
-    assert!((records.iter()).all(|r| {
+    let (refused, answered) = records.split_last().unwrap();
+    assert_eq!((refused.status, &*refused.provider, refused.attempts), (503, "", 0));
+    assert!((answered.iter()).all(|r| {
         r.model == "slopfarm/recommended-option"
             && r.status == 200
             && r.charged == Some(0.003)

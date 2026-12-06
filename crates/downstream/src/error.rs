@@ -49,6 +49,12 @@ impl Error {
     pub fn gateway_timeout(message: impl Into<String>) -> Self {
         Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout_error", message)
     }
+
+    /// The error with a code that programs can tell apart.
+    pub fn with_code(mut self, code: &str) -> Self {
+        self.body.code = Some(code.into());
+        self
+    }
 }
 
 impl std::fmt::Display for Error {

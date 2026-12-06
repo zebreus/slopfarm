@@ -256,7 +256,6 @@ impl Gateway {
     }
 }
 
-/// The clients by key, creating keys that do not exist yet; `None` without clients.
 impl Config {
     /// Checks the configuration as far as it can without the files it names, which
     /// it neither reads nor creates; for example while a deployment is built.
@@ -303,9 +302,9 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
 fn aliases(config: &Config) -> Result<HashMap<String, Vec<AliasTarget>>, ConfigError> {
     let mut aliases = HashMap::new();
     for (alias, targets) in &config.aliases {
-        if alias.starts_with("slopfarm/") {
+        if [INTERNAL, "slopfarm/"].iter().any(|own| alias.starts_with(own)) {
             return Err(ConfigError::Invalid(format!(
-                "alias {alias}: names below slopfarm/ are slopfarm's own"
+                "alias {alias}: names below internal/ and slopfarm/ are slopfarm's own"
             )));
         }
         let stars = alias.matches('*').count();
@@ -353,6 +352,7 @@ fn expiry(name: &str, client: &config::Client) -> Result<Option<SystemTime>, Con
         .transpose()
 }
 
+/// The clients by key, creating keys that do not exist yet; `None` without clients.
 fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
     if config.clients.is_empty() {
         return Ok(None);
@@ -452,8 +452,8 @@ fn quota_used_up(provider: &str, window: &Window) -> Error {
             "the provider {provider} reports its limit `{}` used up{resets}",
             window.name
         ),
-    );
-    error.body.code = Some("quota_exceeded".into());
+    )
+    .with_code("quota_exceeded");
     error.retry_after = seconds.map(hyper::header::HeaderValue::from);
     error
 }
@@ -471,8 +471,8 @@ fn over_budget(exceeded: &Exceeded) -> Error {
             exceeded.limit,
             exceeded.window
         ),
-    );
-    error.body.code = Some("budget_exceeded".into());
+    )
+    .with_code("budget_exceeded");
     error.retry_after = Some(hyper::header::HeaderValue::from(seconds));
     error
 }
@@ -483,17 +483,15 @@ pub(crate) fn internal(message: String) -> Error {
 
 /// The error for an image that slopfarm could not fetch.
 fn invalid_image(url: &str, reason: &str) -> Error {
-    let mut error = Error::bad_request(format!("could not fetch the image {url}: {reason}"));
-    error.body.code = Some("invalid_image_url".into());
-    error
+    Error::bad_request(format!("could not fetch the image {url}: {reason}")).with_code("invalid_image_url")
 }
 
 /// The error for a feature that a provider lacks and slopfarm cannot emulate.
 fn unsupported(provider: &str, feature: Feature) -> Error {
     let mut error = Error::bad_request(format!(
         "the provider {provider} does not support {feature}, and slopfarm cannot emulate it"
-    ));
-    error.body.code = Some("unsupported_feature".into());
+    ))
+    .with_code("unsupported_feature");
     error.body.param = Some(feature.to_string());
     error
 }
@@ -502,20 +500,10 @@ impl<E: Emulate> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
     async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
-        permit(caller.as_ref(), &model)?;
         // What the consumer sent, before routing changes it.
         let sent = (self.journal.keeps_bodies())
             .then(|| serde_json::to_vec(&request).ok())
             .flatten();
-        // The routing model sends its targets an effort of its own: the consumer's, in
-        // whatever spelling, or the nearest the target takes.
-        let (targets, asked) = match &self.recommender {
-            Some(recommender) if model == RECOMMENDED => {
-                let asked = request.take_reasoning();
-                (recommender.route(&request, asked.clone().flatten()).await?, asked)
-            }
-            _ => (self.route(&model)?, None),
-        };
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();
         let forward_usage = stream && stream_options.as_ref().and_then(|o| o.include_usage) == Some(true);
@@ -524,11 +512,11 @@ impl<E: Emulate> Generate<E> for Gateway {
             self.budgets.clone(),
             Record {
                 at: SystemTime::now(),
-                client: caller.map(|c| c.name.clone()),
+                client: caller.as_ref().map(|c| c.name.clone()),
                 endpoint: E::PATH.into(),
                 model: model.clone(),
-                provider: targets[0].provider.name.clone(),
-                upstream_model: targets[0].model.clone(),
+                provider: "".into(),
+                upstream_model: String::new(),
                 stream,
                 status: 0,
                 error: None,
@@ -546,7 +534,21 @@ impl<E: Emulate> Generate<E> for Gateway {
             },
             sent,
         );
-        let (pace, hidden) = match self.prepare(&model, &targets, &mut request).await {
+        let prepared = async {
+            permit(caller.as_ref(), &model)?;
+            // The routing model sends its targets an effort of its own: the consumer's, in
+            // whatever spelling, or the nearest the target takes.
+            let (targets, asked) = match &self.recommender {
+                Some(recommender) if model == RECOMMENDED => {
+                    let asked = request.take_reasoning();
+                    (recommender.route(&request, asked.clone().flatten()).await?, asked)
+                }
+                _ => (self.route(&model)?, None),
+            };
+            let (pace, hidden) = self.prepare(&model, &targets, &mut request).await?;
+            Ok((targets, asked, pace, hidden))
+        };
+        let (targets, asked, pace, hidden) = match prepared.await {
             Ok(prepared) => prepared,
             Err(error) => {
                 ticket.finish(Err(&error));
@@ -609,13 +611,13 @@ impl<E: Emulate> Generate<E> for Gateway {
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another, or the provider left it out.
                     if let Some(sent) = &effort {
-                        let dropped = ignored.iter().any(|i| i == "reasoning_effort");
-                        ignored.retain(|i| i != "reasoning_effort");
+                        let dropped = ignored.contains(&Feature::ReasoningEffort);
+                        ignored.retain(|i| *i != Feature::ReasoningEffort);
                         if asked
                             .as_ref()
                             .is_some_and(|asked| dropped || asked.as_ref() != Some(sent))
                         {
-                            ignored.push("reasoning_effort".into());
+                            ignored.push(Feature::ReasoningEffort);
                         }
                     }
                     if !ignored.is_empty() {
@@ -652,6 +654,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                             Answer::Complete(response)
                         }
                     };
+                    let ignored = ignored.iter().map(ToString::to_string).collect();
                     return Ok(Reply { answer, ignored });
                 }
                 Err(mut error) => {
@@ -662,7 +665,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
             };
             ticket.fail(&error);
-            if matches!(error.status.as_u16(), 402 | 403 | 429) {
+            if matches!(error.status.as_u16(), 402 | 429) {
                 self.quotas.outdate(&provider.name);
             }
             // A request that the consumer got wrong fails with every provider; one that
@@ -820,7 +823,7 @@ impl Gateway {
         request: &mut E,
         stream: bool,
         tape: Option<&Tape>,
-    ) -> Result<(Produced<E>, Vec<String>), Error> {
+    ) -> Result<(Produced<E>, Vec<Feature>), Error> {
         let client = provider.client.get();
         let mut capabilities = Cow::Borrowed(client.capabilities());
         if !lacks.is_empty() {
@@ -888,7 +891,7 @@ impl Gateway {
             }
             (produced, _) => produced,
         };
-        let ignored = plan.ignored.iter().map(ToString::to_string).collect();
+        let ignored = plan.ignored.clone();
         let produced = match produced {
             Produced::Whole(mut answer) => {
                 fix_whole(&plan, &mut answer);
@@ -987,11 +990,8 @@ impl Service for Gateway {
         if self.aliases.contains_key(&id) {
             return Ok(Model::new(id, "slopfarm"));
         }
-        let (provider, name) = id
-            .split_once('/')
-            .and_then(|(provider, name)| Some((self.providers.get(provider)?, name)))
-            .ok_or_else(|| model_not_found(&id))?;
-        let found = list_models(provider).await?.into_iter().find(|model| model.id == name);
+        let target = self.route(&id)?.swap_remove(0);
+        let found = (list_models(&target.provider).await?.into_iter()).find(|model| model.id == target.model);
         let mut model = found.ok_or_else(|| model_not_found(&id))?;
         model.id = id;
         Ok(model)
@@ -1061,9 +1061,8 @@ pub(crate) async fn list_models(provider: &Provider) -> Result<Vec<Model>, Error
 }
 
 fn model_not_found(model: &str) -> Error {
-    let mut error = Error::not_found(format!("unknown model {model:?}; use <provider>/<model> or an alias"));
-    error.body.code = Some("model_not_found".into());
-    error
+    Error::not_found(format!("unknown model {model:?}; use <provider>/<model> or an alias"))
+        .with_code("model_not_found")
 }
 
 /// The error that consumers see for a failed upstream request.
@@ -1140,6 +1139,8 @@ mod tests {
             ("[aliases]\ncoder = [\"nowhere/m\"]", "is not <provider>/<model>"),
             ("[providers.x]\nbase_url = \"ftp://x\"", "not an http(s) URL"),
             ("[budgets.downstream]\nsmart = { \"1w\" = 1 }", "no window"),
+            ("[aliases]\n\"internal/x\" = \"nowhere/m\"", "slopfarm's own"),
+            ("[aliases]\n\"slopfarm/x\" = \"nowhere/m\"", "slopfarm's own"),
         ] {
             let error = check(wrong).unwrap_err();
             assert!(error.contains(reason), "{error}");

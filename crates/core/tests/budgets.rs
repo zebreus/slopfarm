@@ -220,9 +220,9 @@ async fn budgets_refuse_requests_once_used_up() {
         .expect("refusals are journaled");
     assert!(refused.error.as_deref().unwrap().contains("budget"), "{refused:?}");
     assert_eq!(
-        (refused.upstream_model.as_str(), refused.attempts),
-        ("m", 0),
-        "the target it was refused for, never tried"
+        (&*refused.provider, refused.attempts),
+        ("", 0),
+        "refused before any provider"
     );
     let answered: Vec<_> = records
         .iter()

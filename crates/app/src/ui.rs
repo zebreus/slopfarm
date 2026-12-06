@@ -728,7 +728,10 @@ fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, bo
 #[component]
 fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
     let tokens = |n: Option<u64>| n.map_or("–".into(), count);
-    let routed = format!("{}/{}", r.provider, r.upstream_model);
+    let routed = match r.attempts {
+        0 => "no provider".into(),
+        _ => format!("{}/{}", r.provider, r.upstream_model),
+    };
     let id = r.id;
     let shown = open() == Some(id);
     rsx! {

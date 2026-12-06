@@ -387,15 +387,15 @@ impl Store {
         model_totals(&mut rows).await
     }
 
-    /// Totals since `since` of the requests for a model, by the `<provider>/<model>` that
-    /// answered them last, most used first.
+    /// Totals since `since` of the requests for a model that reached a provider, by the
+    /// `<provider>/<model>` that answered them last, most used first.
     pub async fn targets(&self, model: &str, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
                 "SELECT provider || '/' || upstream_model AS target, count(*) AS n, sum(status >= 400), \
                  sum(prompt_tokens), sum(completion_tokens), sum(cost), sum(charged) FROM requests \
-                 WHERE at >= ?1 AND model = ?2 GROUP BY target ORDER BY n DESC",
+                 WHERE at >= ?1 AND model = ?2 AND attempts > 0 GROUP BY target ORDER BY n DESC",
                 (millis(since), model),
             )
             .await?;

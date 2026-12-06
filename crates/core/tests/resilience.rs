@@ -429,14 +429,14 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
         .records()
         .await
         .into_iter()
-        .map(|r| r.client.unwrap().to_string())
+        .map(|r| format!("{} {}", r.client.unwrap(), r.status))
         .collect();
-    assert_eq!(clients, ["alice", "alice", "bob"]);
+    assert_eq!(clients, ["alice 200", "alice 200", "alice 403", "bob 200"]);
 }
 
 #[tokio::test]
 async fn models_can_be_looked_up_one_by_one() {
-    let setup = setup("").await;
+    let setup = setup("\"m/*\" = \"mock/*\"").await;
     let model = json(setup.call(Method::GET, "/v1/models/mock/ok", None, None).await).await;
     assert_eq!(
         (model["id"].as_str(), model["owned_by"].as_str()),
@@ -444,7 +444,20 @@ async fn models_can_be_looked_up_one_by_one() {
     );
     let model = json(setup.call(Method::GET, "/v1/models/fast", None, None).await).await;
     assert_eq!(model["owned_by"], "slopfarm");
-    for missing in ["/v1/models/mock/nope", "/v1/models/nope/x", "/v1/models/gpt-5"] {
+    // As the list shows them under an alias with a `*`, and under `internal/`.
+    for id in ["m/ok", "internal/mock/ok"] {
+        let model = json(setup.call(Method::GET, &format!("/v1/models/{id}"), None, None).await).await;
+        assert_eq!(
+            (model["id"].as_str(), model["owned_by"].as_str()),
+            (Some(id), Some("mock"))
+        );
+    }
+    for missing in [
+        "/v1/models/mock/nope",
+        "/v1/models/nope/x",
+        "/v1/models/gpt-5",
+        "/v1/models/m/nope",
+    ] {
         let response = setup.call(Method::GET, missing, None, None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
     }

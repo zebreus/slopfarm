@@ -686,8 +686,8 @@ impl Recommender {
         if tokens > MAX_INPUT_TOKENS {
             let mut error = Error::bad_request(format!(
                 "the input takes about {tokens} tokens; {RECOMMENDED} takes at most {MAX_INPUT_TOKENS}"
-            ));
-            error.body.code = Some("context_length_exceeded".into());
+            ))
+            .with_code("context_length_exceeded");
             error.body.param = Some("messages".into());
             return Err(error);
         }
@@ -707,15 +707,12 @@ impl Recommender {
         let Some(first) = ranked.first() else {
             let errors = self.0.lock().errors.join("; ");
             let at = asked.map_or(String::new(), |effort| format!(" at the effort {effort}"));
-            let mut error = Error::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "server_error",
-                format!(
-                    "no model for {RECOMMENDED} scores over {MIN_INTELLIGENCE}{at} and takes {MAX_INPUT_TOKENS} tokens. {errors}"
-                ),
+            let message = format!(
+                "no model for {RECOMMENDED} scores over {MIN_INTELLIGENCE}{at} and takes {MAX_INPUT_TOKENS} tokens. {errors}"
             );
-            error.body.code = Some("no_model_available".into());
-            return Err(error);
+            return Err(
+                Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
+            );
         };
         if let Some(conversation) = conversation {
             self.0.pins.set(conversation, first.target(), now);

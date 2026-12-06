@@ -327,7 +327,8 @@ as a service, and to stdout otherwise. In addition, each request leaves a record
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
 status, tokens, time to first token, duration, attempts, the provider's completion ID,
 the cost as it counts against budgets, multiplier included, and whether the answer was
-throttled. Requests refused by a budget are recorded too. Each provider that a request
+throttled. Requests refused before they reach a provider are recorded too, without a
+provider: an unknown or forbidden model, a used-up budget. Each provider that a request
 went to leaves an attempt: the target, the effort that the routing model sent, the
 status, the error and the duration. The dashboard reads this database. With
 `keep_days`, slopfarm deletes older records with their attempts at start and every hour.
