@@ -68,6 +68,8 @@ pub(crate) enum Api {
     MiniMaxPlan,
     /// OpenRouter's key: its budget and its free-model requests.
     OpenRouterKey,
+    /// The windows of an Ablitron plan.
+    AblitronPlan,
 }
 
 impl Api {
@@ -80,6 +82,7 @@ impl Api {
             }
             Dialect::MiniMax => Some((Self::MiniMaxPlan, format!("{base}/token_plan/remains"))),
             Dialect::OpenRouter => Some((Self::OpenRouterKey, format!("{base}/key"))),
+            Dialect::Ablitron => Some((Self::AblitronPlan, format!("{base}/usage"))),
             _ => None,
         }
     }
@@ -133,6 +136,10 @@ impl Api {
                     limits: |model| model.ends_with(":free"),
                 });
                 budget.into_iter().chain(free).collect()
+            }
+            Self::AblitronPlan => {
+                let AblitronUsage { plan } = parse(body)?;
+                plan.map(AblitronPlan::windows).unwrap_or_default()
             }
         };
         Ok(Quota {
@@ -314,6 +321,60 @@ struct FreeRequests {
     remaining: i64,
 }
 
+/// What Ablitron's `/v1/usage` reports: the key's plan, if it has one.
+#[derive(Deserialize)]
+struct AblitronUsage {
+    plan: Option<AblitronPlan>,
+}
+
+/// The 5-hour window, the week and the month of an Ablitron plan, and the window that is
+/// used up. That one is read loosely, since a key has not yet shown it: the website reads
+/// it as `{"kind": "week", "resets": …}`.
+#[derive(Deserialize)]
+struct AblitronPlan {
+    windows: AblitronWindows,
+    #[serde(default)]
+    exhausted: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct AblitronWindows {
+    window: Option<AblitronWindow>,
+    week: Option<AblitronWindow>,
+    month: Option<AblitronWindow>,
+}
+
+/// The share of a window's limit that is used, and when it resets, in seconds since 1970.
+#[derive(Deserialize)]
+struct AblitronWindow {
+    used: f64,
+    resets_at: Option<u64>,
+}
+
+impl AblitronPlan {
+    fn windows(self) -> Vec<Window> {
+        let AblitronWindows { window, week, month } = self.windows;
+        let windows = [
+            ("window", "5 hours", window),
+            ("week", "week", week),
+            ("month", "month", month),
+        ];
+        (windows.into_iter())
+            .filter_map(|(kind, name, window)| {
+                let window = window?;
+                Some(Window {
+                    name: name.into(),
+                    used: window.used.clamp(0.0, 1.0),
+                    detail: None,
+                    resets_at: window.resets_at.map(|at| UNIX_EPOCH + Duration::from_secs(at)),
+                    exhausted: window.used >= 1.0 || self.exhausted["kind"] == kind,
+                    limits: |_| true,
+                })
+            })
+            .collect()
+    }
+}
+
 /// `used` of `limit`, from 0 to 1; all of a limit of 0.
 fn share(used: f64, limit: f64) -> f64 {
     if limit > 0.0 { (used / limit).min(1.0) } else { 1.0 }
@@ -357,6 +418,10 @@ mod tests {
         assert_eq!(
             url(Dialect::OpenRouter, "https://openrouter.ai/api/v1").as_deref(),
             Some("https://openrouter.ai/api/v1/key")
+        );
+        assert_eq!(
+            url(Dialect::Ablitron, "https://ablitron.com/v1").as_deref(),
+            Some("https://ablitron.com/v1/usage")
         );
         assert_eq!(url(Dialect::OpenAi, "https://api.openai.com/v1"), None);
     }
@@ -447,6 +512,48 @@ mod tests {
             SystemTime::now(),
         );
         assert!(matches!(refused, Err(Error::Reported(body)) if body.message == "login fail"));
+    }
+
+    #[test]
+    fn ablitron_reports_three_windows() {
+        // As seen live on 2026-12-06.
+        let usage = |exhausted: serde_json::Value| {
+            serde_json::json!({"plan": {"name": "Starter", "windows": {
+                "window": {"used": 0.33183969, "resets_at": 1_796_591_067},
+                "week": {"used": 0.09481134000000001, "resets_at": 1_797_177_867},
+                "month": {"used": 0.028855625217391306, "resets_at": 1_799_251_166}
+            }, "exhausted": exhausted}, "credit": {"available": true, "left": 0.9937561},
+            "upgrade_url": "https://ablitron.com/app/settings/billing?upgrade=1"})
+        };
+        let windows = read(Api::AblitronPlan, usage(serde_json::Value::Null));
+        let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
+        assert_eq!(seen, [("5 hours", false), ("week", false), ("month", false)]);
+        assert!((windows[0].used - 0.33183969).abs() < 1e-9);
+        assert_eq!(
+            windows[1].resets_at,
+            Some(UNIX_EPOCH + Duration::from_secs(1_797_177_867))
+        );
+        assert!(windows[2].limits("ablitron-core"));
+
+        let week = read(
+            Api::AblitronPlan,
+            usage(serde_json::json!({"kind": "week", "resets": 1_797_177_867})),
+        );
+        let used_up: Vec<_> = week.iter().map(|w| w.exhausted).collect();
+        assert_eq!(used_up, [false, true, false], "the window it names");
+        let other = read(Api::AblitronPlan, usage(serde_json::json!("soon")));
+        assert!(other.iter().all(|w| !w.exhausted), "a shape not known is no error");
+
+        let full = read(
+            Api::AblitronPlan,
+            serde_json::json!({"plan": {"windows": {"window": {"used": 1.0000003, "resets_at": 1_796_591_067}}}}),
+        );
+        assert_eq!((full.len(), full[0].used, full[0].exhausted), (1, 1.0, true));
+        let none = read(
+            Api::AblitronPlan,
+            serde_json::json!({"plan": null, "credit": {"left": 5}}),
+        );
+        assert!(none.is_empty(), "credit alone is no plan");
     }
 
     #[test]

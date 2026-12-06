@@ -208,3 +208,79 @@ async fn opencode_go_shows_what_each_model_has_left() {
     // 60% of the 5 hours are left, a fifth of the month: 12% of each model's monthly limit.
     assert_eq!(left, [("glm-5.3", 24.0, "5 hours"), ("kimi-k3", 1.8, "5 hours")]);
 }
+
+/// An Ablitron plan with a share of its 5 hours used, which resets in an hour, and answers
+/// of a million tokens in, 40% of them cached, and 100,000 out.
+fn ablitron(used: f64) -> Router {
+    let resets = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .unwrap()
+        .as_secs()
+        + 3600;
+    let window = |used: f64| json!({"used": used, "resets_at": resets});
+    let windows = json!({"window": window(used), "week": window(0.1), "month": window(0.03)});
+    let usage = json!({"plan": {"name": "Starter", "windows": windows, "exhausted": null},
+        "credit": {"available": true, "left": 0.99}});
+    let answer = |axum::Json(body): axum::Json<Value>| async move {
+        let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000,
+            "prompt_tokens_details": {"cached_tokens": 400_000}});
+        axum::Json(
+            json!({"id": "x", "object": "chat.completion", "created": 1, "model": body["model"], "usage": usage,
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}),
+        )
+    };
+    Router::new()
+        .route("/v1/usage", get(move || async move { axum::Json(usage) }))
+        .route("/v1/chat/completions", post(answer))
+}
+
+#[tokio::test]
+async fn ablitron_plans_are_skipped_at_a_used_up_window() {
+    let (full, room) = (serve(ablitron(1.0)).await, serve(ablitron(0.3)).await);
+    let config = format!(
+        r#"
+        [providers.full]
+        base_url = "{full}"
+        dialect = "ablitron"
+        [providers.abl]
+        base_url = "{room}"
+        dialect = "ablitron"
+        cost_multiplier = {{ estimated = 0.87 }}
+        [aliases]
+        uncensored = ["full/ablitron-pro", "abl/ablitron-pro"]
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    let limits = setup.limits.status().await;
+    let seen: Vec<_> = (limits.iter())
+        .map(|p| {
+            let windows = &p.quota.as_ref().unwrap().windows;
+            let windows: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
+            (p.provider.as_str(), windows)
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("abl", vec![("5 hours", false), ("week", false), ("month", false)]),
+            ("full", vec![("5 hours", true), ("week", false), ("month", false)]),
+        ]
+    );
+
+    let ask = |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(setup.post(None, &ask("uncensored")).await.status(), StatusCode::OK);
+    let refused = setup.post(None, &ask("full/ablitron-pro")).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = refused.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((3500..=3600).contains(&retry), "until the 5 hours reset: {retry}");
+
+    let records = setup.records().await;
+    assert_eq!(records[0].provider.as_ref(), "abl", "the used-up plan is skipped");
+    // Ablitron Pro's published price, times the plan's 20 USD for 23 USD of usage.
+    let usd = 0.6 * 3.9 + 0.4 * 0.39 + 0.1 * 6.5;
+    let cost = records[0].cost.unwrap();
+    assert!((cost - usd * 0.87).abs() < 1e-9, "{cost}");
+}

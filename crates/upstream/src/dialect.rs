@@ -41,6 +41,8 @@ pub enum Dialect {
     MiniMax,
     /// OpenCode's Console: Zen, paid as you go, and the Go subscription.
     OpenCode,
+    /// Ablitron's abliterated models.
+    Ablitron,
     OpenRouter,
     Requesty,
     /// Vercel's AI Gateway.
@@ -99,6 +101,7 @@ impl Dialect {
             _ if on("api.cohere.ai") || on("api.cohere.com") => Self::Cohere,
             _ if on("api.minimax.io") || on("api.minimaxi.com") => Self::MiniMax,
             _ if on("opencode.ai") => Self::OpenCode,
+            _ if on("ablitron.com") => Self::Ablitron,
             _ if on("openrouter.ai") => Self::OpenRouter,
             _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
             _ if on("ai-gateway.vercel.sh") => Self::Vercel,
@@ -324,6 +327,27 @@ impl Dialect {
             // Seen live: `n` above 1 is rejected and `/completions` is not found. What
             // else a model lacks, the model list says model by model.
             Self::OpenCode => &[MultipleChoices, TextCompletions],
+            // Seen live on 2026-12-06: `n` above 1, `functions`, `prompt_cache_retention`,
+            // `web_search_options`, audio and file parts get 400, image URLs 502; stop
+            // sequences also cut the reasoning; `seed`, `logprobs` and message names are
+            // ignored; `tool_choice: "none"` swallows the answer and Ablitron Pro ignores
+            // forced calls; `/completions` is not found.
+            Self::Ablitron => &[
+                MultipleChoices,
+                Stop,
+                Seed,
+                Logprobs,
+                PromptCaching,
+                ToolChoice,
+                Functions,
+                AudioOutput,
+                AudioInput,
+                Files,
+                WebSearch,
+                RemoteImages,
+                MessageNames,
+                TextCompletions,
+            ],
             // OpenRouter passes parameters it does not list to providers that may ignore them.
             // Some of its models have no endpoint that fetches image URLs.
             Self::OpenRouter => &[
@@ -394,6 +418,7 @@ impl Dialect {
             Self::Cerebras => one_limit,
             Self::Fireworks => spell_fireworks,
             Self::MiniMax => spell_minimax,
+            Self::Ablitron => spell_ablitron,
             // Seen live: text models fail on content parts, even text ones.
             Self::MistralRs => |request| request.messages.iter_mut().for_each(flatten_text),
             _ if text_format => |_| {},
@@ -514,6 +539,19 @@ fn spell_minimax(request: &mut ChatRequest) {
     }
 }
 
+/// The most output tokens Ablitron allows.
+const ABLITRON_OUTPUT: u32 = 16_384;
+
+/// Ablitron takes one output limit of at most 16,384 tokens, and stops at 2,048 without
+/// one, often within the reasoning. It gets the lower of the two limits, at most 16,384,
+/// and 16,384 without one.
+fn spell_ablitron(request: &mut ChatRequest) {
+    let limit = (request.max_tokens.take().into_iter())
+        .chain(request.max_completion_tokens.take())
+        .min();
+    request.max_completion_tokens = Some(limit.unwrap_or(ABLITRON_OUTPUT).min(ABLITRON_OUTPUT));
+}
+
 /// Vercel takes the end user as `safety_identifier`, OpenAI's successor of `user`.
 fn spell_vercel(request: &mut ChatRequest) {
     if let Some(user) = request.user.take() {
@@ -586,6 +624,7 @@ mod tests {
             ("https://api.minimax.io/v1", Dialect::MiniMax),
             ("https://api.minimaxi.com/v1", Dialect::MiniMax),
             ("https://opencode.ai/inference/go/openai/v1", Dialect::OpenCode),
+            ("https://ablitron.com/v1", Dialect::Ablitron),
             ("https://openrouter.ai/api/v1", Dialect::OpenRouter),
             ("https://router.eu.requesty.ai/v1", Dialect::Requesty),
             ("https://ai-gateway.vercel.sh/v1", Dialect::Vercel),
@@ -618,6 +657,7 @@ mod tests {
             "mistralrs",
             "minimax",
             "opencode",
+            "ablitron",
         ] {
             let parsed: Dialect = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(parsed.to_string(), name);
@@ -723,6 +763,25 @@ mod tests {
         assert_eq!(
             effort(ReasoningEffort::Max).reasoning_effort,
             Some(ReasoningEffort::Max)
+        );
+    }
+
+    #[test]
+    fn ablitron_gets_one_output_limit() {
+        let limit = |max_tokens, max_completion_tokens| {
+            let mut request = ChatRequest::new("ablitron-pro", vec![Message::user("hi")]);
+            (request.max_tokens, request.max_completion_tokens) = (max_tokens, max_completion_tokens);
+            let spelled = Dialect::Ablitron.spell_chat(&request).unwrap();
+            assert_eq!(spelled.max_tokens, None);
+            spelled.max_completion_tokens
+        };
+        assert_eq!(limit(Some(500), Some(300)), Some(300), "the lower one");
+        assert_eq!(limit(Some(500), None), Some(500));
+        assert_eq!(limit(None, Some(32_000)), Some(16_384), "at most 16,384");
+        assert_eq!(limit(None, None), Some(16_384), "not Ablitron's 2,048");
+        assert!(
+            Dialect::Ablitron.capabilities().supports(Feature::WholeAnswers),
+            "whole answers time out only after 170 s"
         );
     }
 

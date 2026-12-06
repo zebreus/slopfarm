@@ -340,6 +340,78 @@ fn opencode(b: &Value) -> Option<&'static str> {
     first([(n_above_one(b), "`n` above 1 is rejected")])
 }
 
+/// [Docs](https://ablitron.com/docs), and seen live on 2026-12-06: fields it does not take
+/// get 400, as do `n` above 1, both limits, limits outside 1 to 16,384, and audio and
+/// file parts; image URLs, more than four stops, `allowed_tools` and custom tools get
+/// 502. Without a limit, answers stop at 2,048 tokens; stops also cut the reasoning;
+/// `seed`, `logprobs` and message names are ignored; `tool_choice: "none"` swallows the
+/// answer, and Ablitron Pro ignores forced calls.
+fn ablitron(b: &Value) -> Option<&'static str> {
+    let listed = [
+        "model",
+        "messages",
+        "stream",
+        "stream_options",
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "frequency_penalty",
+        "presence_penalty",
+        "repetition_penalty",
+        "logit_bias",
+        "logprobs",
+        "top_logprobs",
+        "seed",
+        "stop",
+        "n",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "response_format",
+        "reasoning_effort",
+        "verbosity",
+        "service_tier",
+        "prediction",
+        "metadata",
+        "store",
+        "user",
+        "safety_identifier",
+        "prompt_cache_key",
+        "modalities",
+    ];
+    let limit = b["max_completion_tokens"].as_u64().or(b["max_tokens"].as_u64());
+    first([
+        (unlisted(b, &listed), "unsupported request field"),
+        (n_above_one(b), "only `n` 1"),
+        (both_limits(b), "one output limit"),
+        (
+            limit.is_none_or(|limit| !(1..=16_384).contains(&limit)),
+            "an output limit of 1 to 16,384 tokens, else 2,048",
+        ),
+        (has(b, &["stop"]), "stop sequences also cut the reasoning"),
+        (has(b, &["seed", "logprobs", "top_logprobs"]), "ignored"),
+        (
+            has(b, &["tool_choice"]) && b["tool_choice"] != "auto",
+            "`none` swallows the answer, forced calls are ignored",
+        ),
+        (
+            b["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["type"] != "function")),
+            "only function tools",
+        ),
+        (remote_images(b), "image URLs fail"),
+        (
+            part_types(b).iter().any(|t| t != "text" && t != "image_url"),
+            "only text and image parts",
+        ),
+        (messages(b).iter().any(|m| m.get("name").is_some()), "`name` is ignored"),
+    ])
+}
+
 /// [OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/).
 fn vllm(b: &Value) -> Option<&'static str> {
     first([(has(b, &["user"]), "`user` is ignored")])
@@ -610,7 +682,7 @@ fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 30] = [
+const PROVIDERS: [(&str, Rules); 31] = [
     ("generic", generic),
     ("openai", openai),
     ("azure", openai),
@@ -631,6 +703,7 @@ const PROVIDERS: [(&str, Rules); 30] = [
     ("fireworks", fireworks),
     ("openrouter", openrouter),
     ("opencode", opencode),
+    ("ablitron", ablitron),
     ("vllm", vllm),
     ("perplexity", perplexity),
     ("cohere", cohere),
