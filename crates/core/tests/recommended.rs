@@ -468,6 +468,52 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
 }
 
 #[tokio::test]
+async fn the_next_target_runs_at_its_own_best_setting() {
+    // On a plan, Kimi at max costs the least per task, then MiniMax-M4 at its default.
+    let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
+    let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
+    let aa = serve(artificial_analysis(json!([kimi, minimax]))).await;
+    let seen = Seen::default();
+    let mock = seen.clone();
+    // Kimi fails.
+    let chat = move |axum::Json(body): axum::Json<Value>| async move {
+        mock.lock().unwrap().push(("plain", body.clone()));
+        match body["model"] == "kimi-k3.1-pro" {
+            true => StatusCode::BAD_GATEWAY.into_response(),
+            false => answer(&body, json!({})),
+        }
+    };
+    let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}, {"id": "minimax-m4"}]});
+    let provider = Router::new()
+        .route("/v1/models", get(move || async move { axum::Json(models) }))
+        .route("/v1/chat/completions", post(chat));
+    let config = format!(
+        r#"
+        [artificial_analysis]
+        api_key_file = "$DIR/aa.key"
+        base_url = "{}/api/v2"
+        [providers.plain]
+        base_url = "{}"
+        plan = true
+        "#,
+        aa.trim_end_matches("/v1"),
+        serve(provider).await,
+    );
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    let setup = Setup::new(seen, dir, &config).await;
+    let response = setup.post(None, &ask("one", None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        got(&setup.mock),
+        [
+            ("plain", "kimi-k3.1-pro".into(), json!("max")),
+            ("plain", "minimax-m4".into(), Value::Null)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();
     let aa = serve(artificial_analysis(benchmarks())).await;
