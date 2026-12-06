@@ -98,7 +98,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # the providers' models that score over 40 at the effort they run at and take 350,000
 # tokens: free ones first, the best score first; then those on a plan, then those paid by
 # use, the cheapest per task first. A model runs at the effort the request asks for, or
-# the nearest it takes; without one, at its default. Downstream budgets of the routing
+# the nearest it takes; without one, at the default a provider's model list names for
+# it, else at medium. Scores at efforts that Artificial Analysis did not measure are
+# estimated from those of models it measured at several. Downstream budgets of the routing
 # model count every answer at the model's list price, free ones too, and answers report
 # that as their cost, whichever provider answers.
 # [artificial_analysis]

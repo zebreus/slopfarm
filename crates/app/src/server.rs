@@ -15,7 +15,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{
     BenchmarkRow, BenchmarksView, BudgetRow, CandidateRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow,
-    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals, WindowRow,
+    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, StepRow, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -326,6 +326,7 @@ impl State {
             candidates: (status.candidates.into_iter())
                 .map(|c| CandidateRow {
                     target: c.candidate.target(),
+                    effort: c.candidate.effort.to_string(),
                     benchmark: c.candidate.benchmark,
                     intelligence: c.candidate.intelligence,
                     tier: match c.candidate.tier {
@@ -341,6 +342,14 @@ impl State {
                     },
                     best: c.best,
                     conversations: c.conversations,
+                })
+                .collect(),
+            steps: (status.curve.steps())
+                .map(|(from, to, step)| StepRow {
+                    efforts: format!("{from} → {to}"),
+                    score: step.score,
+                    cost: step.cost,
+                    models: step.models,
                 })
                 .collect(),
         })

@@ -247,18 +247,27 @@ skipped like the targets of an alias.
 
 A model runs at the effort the consumer asks for: `reasoning_effort`, OpenRouter's
 `reasoning.effort`, or `none` where `reasoning`, `thinking` or `enable_thinking` turn
-reasoning off. slopfarm sends it as `reasoning_effort`, or the nearest effort that the
-model's provider lists, the lower of two; the `slopfarm-ignored` header then names
-`reasoning_effort`, as it does for a budget of thinking tokens, which slopfarm leaves
-out. Artificial Analysis measures some models at several efforts, such as `Gemini 4
-Argon (High)`; a model counts with its score and cost per task at that effort, else at
-the nearest it measured; a score with reasoning off counts as the effort `none`, and one
-with reasoning on but no effort for nothing, since providers differ in how to ask for
-it. Without an effort, a model runs at its default, which OpenCode and OpenRouter list
-(`none` where OpenRouter says it reasons only when asked to) and which Artificial
-Analysis measures for a model without an effort in its name. Where neither tells the
-default, slopfarm sends the highest effort that both the provider lists and Artificial
-Analysis measured.
+reasoning off. Without one, a model runs at its default as OpenCode's or OpenRouter's
+model list names it, else at the default that another provider's list names for the
+same model, else at `medium`; never at `none`, which a consumer has to ask for.
+slopfarm always sends the effort as `reasoning_effort`, or the nearest effort that the
+model's provider lists, the lower of two. The `slopfarm-ignored` header names
+`reasoning_effort` when the consumer asked for an effort that is not the one sent, or
+that the provider left out, and for a budget of thinking tokens, which slopfarm leaves
+out.
+
+A model counts with its score and cost per task at the effort it runs at. Artificial
+Analysis measures some models at several efforts, such as `Gemini 4 Argon (High)`; a
+score with reasoning off counts as the effort `none`, one without an effort in its name
+as the model's default, and one with reasoning on but no effort for nothing, since
+providers differ in how to ask for it. Other efforts are estimated from the measured
+ones, along steps from each effort to the next that slopfarm learns from the models
+measured at several efforts: the median gain of score and cost per task of those
+measured on both sides of a step, never down, where there are at least 5, else a fixed
+guess (in Intelligence Index points: 2 from `none` to `minimal` and on to `low`, 7 to
+`medium`, 3 to `high`, 2 to `xhigh` and 2 to `max`). Between two measured efforts, an
+estimate follows the steps scaled to meet both. A score below that of a lower effort
+counts as that one, so that scores rise with the effort.
 
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
@@ -274,8 +283,9 @@ Larger inputs, at four characters a token, get `400` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes. The dashboard shows how much the model is used, by the targets
 that answered, with what the requests cost and what they counted at list prices, and
-every candidate for requests without an effort: its benchmark, its cost per task,
-whether it can answer now, and how many conversations keep it.
+every candidate for requests without an effort: the effort it runs at, its benchmark or
+estimate, its cost per task, whether it can answer now, and how many conversations keep
+it; and the steps that estimates follow, with how many models each was learned from.
 
 ```toml
 [providers.minimax]

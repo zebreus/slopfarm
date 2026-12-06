@@ -626,9 +626,14 @@ Fireworks document and the gateway emulates exactly.
     two OpenCode Go accounts, MiniMax and OpenRouter: 31 candidates, the best Kimi K3.1
     Pro on both Go accounts at 0.61 USD per task; MiniMax-M4 skipped while its week was
     used up, and OpenRouter's paid models while the key's budget was. Four conversations
-    went to both accounts, a second turn kept its account, the consumer's effort was
-    replaced and reported in `slopfarm-ignored`, a stream answered, and an input of
-    about 375,000 tokens got 400 without a request upstream.
+    went to both accounts, a second turn kept its account, a stream answered, and an
+    input of about 375,000 tokens got 400 without a request upstream.
+  - Efforts on 2026-12-06, same setup: the steps learned from 16 to 22 models from `low`
+    up and from 5 below. Without an effort, Kimi K3.1 Pro answered on Go at its listed
+    default `max`; MiniMax-M4 and Gemini 4 Argon ran at the defaults that only
+    OpenRouter's list names. `xhigh` went to Kimi at `high`, with `slopfarm-ignored`;
+    `low` went to Gemini 4 Argon, estimated at 42 from its medium and high, since Kimi
+    and MiniMax-M4 are estimated at 34 there.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no

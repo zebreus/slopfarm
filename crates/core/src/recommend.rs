@@ -3,8 +3,11 @@
 //! one before one on a plan before one paid by use. Free ones go by score, since free
 //! tiers limit requests, not tokens; the others by what one task of the Intelligence
 //! Index would cost.
-//! A model runs at the consumer's effort, or the nearest it takes; without one, at its
-//! default. A conversation keeps its model while the provider's prompt cache lasts; after
+//! A model runs at the consumer's effort, or the nearest it takes; without one, at the
+//! default a provider's list names for it, else at medium. Where Artificial Analysis did
+//! not measure an effort, the score and the cost per task are estimated along the steps
+//! that the models it measured at several efforts take, and scores rise with the effort.
+//! A conversation keeps its model while the provider's prompt cache lasts; after
 //! that it gets a new random pick among the best. Requests take at most 350,000 tokens of
 //! input. Answers name the model and count against the routing model's budgets the same
 //! whichever provider answers: by its name at every provider, at its list price.
@@ -57,6 +60,11 @@ const EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::Xhigh,
     ReasoningEffort::Max,
 ];
+/// The steps from each effort to the next when too few models tell: about the medians of
+/// 2026-12-06, from 20 models from `low` up and 5 below; the cost there a guess.
+const FALLBACK: [(f64, f64); 6] = [(2.0, 1.2), (2.0, 1.2), (7.0, 1.9), (3.0, 1.4), (2.0, 1.4), (2.0, 1.6)];
+/// How many models must be measured on both sides of a step for the curve to learn it.
+const LEARNED: usize = 5;
 
 /// How the requests to a model are paid, cheapest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,15 +81,15 @@ pub enum Tier {
 pub struct Candidate {
     pub provider: Arc<str>,
     pub model: String,
-    /// The effort sent in place of the consumer's settings; `None` leaves the model's
-    /// default.
-    pub effort: Option<ReasoningEffort>,
+    /// The effort sent in place of the consumer's settings.
+    pub effort: ReasoningEffort,
     pub tier: Tier,
     /// What one task of the Intelligence Index counts against budgets on this target, in
     /// USD; `None` if Artificial Analysis does not say.
     pub cost: Option<f64>,
     pub intelligence: f64,
-    /// Artificial Analysis's name of the model and setting, such as `Gemini 4 Argon (High)`.
+    /// Artificial Analysis's name of the model and setting, such as `Gemini 4 Argon (High)`;
+    /// for an effort it did not measure, the model's name and `(estimated)`.
     pub benchmark: String,
     /// The model's name at every provider: Artificial Analysis's slug without the setting,
     /// such as `kimi-k3-1-pro`.
@@ -115,6 +123,118 @@ fn level(effort: &ReasoningEffort) -> Option<usize> {
 /// A benchmark's score; none counts as the lowest.
 fn score(benchmark: &Benchmark) -> f64 {
     benchmark.intelligence.unwrap_or(f64::NEG_INFINITY)
+}
+
+/// What a model gains from one effort to the next.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    /// Points of the Intelligence Index.
+    pub score: f64,
+    /// How many times the cost per task grows.
+    pub cost: f64,
+    /// How many models it was learned from; 0 for the fallback.
+    pub models: usize,
+}
+
+/// The steps from each effort to the next, from `none` to `max`, for the efforts that
+/// Artificial Analysis did not measure a model at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Curve([Step; 6]);
+
+impl Default for Curve {
+    fn default() -> Self {
+        Self(FALLBACK.map(|(score, cost)| Step { score, cost, models: 0 }))
+    }
+}
+
+impl Curve {
+    /// The steps as the models measured at several efforts take them: the median of the
+    /// models measured on both sides of a step, never down, where at least 5 are; else the
+    /// fallback.
+    fn learn(benchmarks: &[Benchmark]) -> Self {
+        let mut seen: [Vec<(f64, f64)>; 6] = Default::default();
+        for measured in by_model(benchmarks).values() {
+            let mut points: Vec<(usize, f64, f64)> = (measured.iter())
+                .filter_map(|(benchmark, setting)| match setting {
+                    Setting::Effort(effort) => Some((
+                        level(effort)?,
+                        benchmark.intelligence?,
+                        benchmark.cost_per_task.filter(|usd| *usd > 0.0)?.ln(),
+                    )),
+                    Setting::Default => None,
+                })
+                .collect();
+            points.sort_by_key(|(at, ..)| *at);
+            for pair in points.windows(2) {
+                let [(a, x, p), (b, y, q)] = pair else { continue };
+                let span = (b - a) as f64;
+                for step in &mut seen[*a..*b] {
+                    step.push(((y - x) / span, (q - p) / span));
+                }
+            }
+        }
+        let mut curve = Self::default();
+        for (step, seen) in curve.0.iter_mut().zip(seen) {
+            if seen.len() >= LEARNED {
+                *step = Step {
+                    score: median(seen.iter().map(|(score, _)| *score)).max(0.0),
+                    cost: median(seen.iter().map(|(_, cost)| *cost)).max(0.0).exp(),
+                    models: seen.len(),
+                };
+            }
+        }
+        curve
+    }
+
+    /// What a model gains from `none` up to an effort level: points of the index, and the
+    /// logarithm of how many times its cost per task grows.
+    fn rise(&self, level: usize) -> (f64, f64) {
+        (self.0[..level].iter()).fold((0.0, 0.0), |(score, cost), step| {
+            (score + step.score, cost + step.cost.ln())
+        })
+    }
+
+    /// Each step with the efforts it goes from and to.
+    pub fn steps(&self) -> impl Iterator<Item = (&ReasoningEffort, &ReasoningEffort, &Step)> {
+        (EFFORTS.iter().zip(&EFFORTS[1..]).zip(&self.0)).map(|((from, to), step)| (from, to, step))
+    }
+}
+
+fn median(values: impl Iterator<Item = f64>) -> f64 {
+    let mut values: Vec<f64> = values.collect();
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    match values.len() % 2 {
+        0 => (values[middle - 1] + values[middle]) / 2.0,
+        _ => values[middle],
+    }
+}
+
+/// A value at an effort level from the values measured at others, sorted by level: between
+/// two measured levels along the curve's rise, scaled to meet both; beyond them along the
+/// rise itself.
+fn infer(measured: &[(usize, f64)], rise: impl Fn(usize) -> f64, at: usize) -> Option<f64> {
+    let below = measured.iter().rev().find(|(level, _)| *level <= at);
+    let above = measured.iter().find(|(level, _)| *level >= at);
+    Some(match (below, above) {
+        (Some(&(a, x)), Some(&(b, y))) if a < b => {
+            x + (y - x) * (rise(at) - rise(a)) / (rise(b) - rise(a)).max(f64::MIN_POSITIVE)
+        }
+        (Some(&(a, x)), _) => x + rise(at) - rise(a),
+        (None, Some(&(b, y))) => y - (rise(b) - rise(at)),
+        (None, None) => return None,
+    })
+}
+
+/// The benchmarks by model key, with the setting each measured.
+fn by_model(benchmarks: &[Benchmark]) -> HashMap<String, Vec<(Benchmark, Setting)>> {
+    let mut models: HashMap<String, Vec<(Benchmark, Setting)>> = HashMap::new();
+    for b in benchmarks {
+        if let Some((key, setting)) = measured(&b.name, &b.slug) {
+            models.entry(key).or_default().push((b.clone(), setting));
+        }
+    }
+    models
 }
 
 /// The model key of a benchmark and its setting, from the last parenthesis of its name,
@@ -201,15 +321,21 @@ struct Listing {
     offer: Offer,
     /// The model's name at every provider.
     name: String,
+    /// The effort it runs at for requests that name none: the default its provider's list
+    /// names, else one that another provider's list names for the model, else medium;
+    /// never `none`.
+    default: ReasoningEffort,
     measured: Vec<(Benchmark, Setting)>,
 }
 
 /// The providers' models that Artificial Analysis benchmarks and that take 350,000 tokens.
 fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Listing> {
-    let mut scored: HashMap<String, Vec<(Benchmark, Setting)>> = HashMap::new();
-    for b in benchmarks {
-        if let Some((key, setting)) = measured(&b.name, &b.slug) {
-            scored.entry(key).or_default().push((b.clone(), setting));
+    let scored = by_model(benchmarks);
+    let reasons = |effort: &ReasoningEffort| level(effort).is_some_and(|at| at > 0);
+    let mut defaults = HashMap::new();
+    for offer in sellers.iter().flat_map(|seller| &seller.offers) {
+        if let Some(effort) = offer.default_effort.clone().filter(reasons) {
+            defaults.entry(key(&offer.model)).or_insert(effort);
         }
     }
     let mut listings = Vec::new();
@@ -223,6 +349,9 @@ fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Listing> {
                         plan: seller.plan,
                         multiplier: seller.multiplier,
                         offer: offer.clone(),
+                        default: (offer.default_effort.clone().filter(reasons))
+                            .or_else(|| defaults.get(&name).cloned())
+                            .unwrap_or(ReasoningEffort::Medium),
                         name,
                         measured: measured.clone(),
                     });
@@ -237,63 +366,71 @@ fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Listing> {
 impl Listing {
     /// The model as a candidate for a request that asks for an effort, or for none, if it
     /// scores over 40 there.
-    fn candidate(&self, asked: Option<&ReasoningEffort>) -> Option<Candidate> {
-        let (effort, benchmark) = self.setting(asked)?;
-        (score(benchmark) > MIN_INTELLIGENCE).then(|| self.priced(effort, benchmark))
+    fn candidate(&self, asked: Option<&ReasoningEffort>, curve: &Curve) -> Option<Candidate> {
+        let (effort, benchmark) = self.setting(asked, curve)?;
+        (score(&benchmark) > MIN_INTELLIGENCE).then(|| self.priced(effort, &benchmark))
     }
 
-    /// The effort to send and the benchmark of how the model does at it. A model runs at
-    /// the effort asked for, or the nearest it takes. Without one it runs at its default,
-    /// unless neither its provider nor Artificial Analysis tells what that is; then it
-    /// gets the highest effort that both its provider lists and Artificial Analysis
-    /// measured.
-    fn setting(&self, asked: Option<&ReasoningEffort>) -> Option<(Option<ReasoningEffort>, &Benchmark)> {
-        let offer = &self.offer;
-        if let Some(asked) = asked {
-            let wanted = level(asked)?;
-            let listed = (offer.efforts.iter().flatten()).filter_map(|effort| Some((effort, level(effort)?)));
-            let sent = match offer.efforts.as_ref().is_some_and(|efforts| !efforts.contains(asked)) {
-                true => (listed.min_by_key(|(_, at)| (at.abs_diff(wanted), *at))).map_or(asked, |(effort, _)| effort),
-                false => asked,
-            };
-            return Some((Some(sent.clone()), self.at(sent)?));
-        }
-        match (&offer.default_effort, self.default()) {
-            (Some(default), _) => Some((None, self.at(default)?)),
-            (None, Some(benchmark)) => Some((None, benchmark)),
-            (None, None) => (self.measured.iter())
-                .filter_map(|(benchmark, setting)| match setting {
-                    Setting::Effort(effort) if offer.efforts.as_ref()?.contains(effort) => {
-                        Some((benchmark, effort, level(effort)?))
-                    }
-                    _ => None,
-                })
-                .max_by(|(a, _, x), (b, _, y)| x.cmp(y).then(score(a).total_cmp(&score(b))))
-                .map(|(benchmark, effort, _)| (Some(effort.clone()), benchmark)),
-        }
+    /// The effort to send and how the model does at it: the effort asked for, else the
+    /// model's default; the nearest its provider lists, the lower of two, if it lists
+    /// others.
+    fn setting(&self, asked: Option<&ReasoningEffort>, curve: &Curve) -> Option<(ReasoningEffort, Benchmark)> {
+        let asked = asked.unwrap_or(&self.default);
+        let wanted = level(asked)?;
+        let efforts = self.offer.efforts.as_ref();
+        let listed = (efforts.into_iter().flatten()).filter_map(|effort| Some((effort, level(effort)?)));
+        let sent = match efforts.is_some_and(|efforts| !efforts.contains(asked)) {
+            true => (listed.min_by_key(|(_, at)| (at.abs_diff(wanted), *at))).map_or(asked, |(effort, _)| effort),
+            false => asked,
+        };
+        Some((sent.clone(), self.at(sent, curve)?))
     }
 
-    /// The benchmark of an effort: as measured, else of the nearest effort measured, the
-    /// lower one of two; else of the model's default.
-    fn at(&self, effort: &ReasoningEffort) -> Option<&Benchmark> {
-        let efforts = (self.measured.iter()).filter_map(|(benchmark, setting)| match setting {
-            Setting::Effort(effort) => Some((benchmark, level(effort)?)),
-            Setting::Default => None,
-        });
-        let nearest = level(effort).and_then(|wanted| {
-            let distance = |at: usize| (at.abs_diff(wanted), at);
-            efforts.min_by(|(a, x), (b, y)| distance(*x).cmp(&distance(*y)).then(score(b).total_cmp(&score(a))))
-        });
-        nearest.map(|(benchmark, _)| benchmark).or_else(|| self.default())
-    }
-
-    /// The benchmark of the model's default setting, if Artificial Analysis measured it.
-    fn default(&self) -> Option<&Benchmark> {
-        (self.measured.iter()).find_map(|(benchmark, setting)| (*setting == Setting::Default).then_some(benchmark))
+    /// How the model does at an effort, from what Artificial Analysis measured at the
+    /// efforts it did, its default setting counting as the model's default effort. A score
+    /// below that of a lower effort counts as that one, so that flukes do not dip. Other
+    /// efforts are estimated along the curve.
+    fn at(&self, effort: &ReasoningEffort, curve: &Curve) -> Option<Benchmark> {
+        let wanted = level(effort)?;
+        let mut points: Vec<(usize, &Benchmark)> = (self.measured.iter())
+            .filter_map(|(benchmark, setting)| match setting {
+                Setting::Effort(effort) => Some((level(effort)?, benchmark)),
+                Setting::Default => Some((level(&self.default)?, benchmark)),
+            })
+            .collect();
+        points.sort_by_key(|(at, _)| *at);
+        let mut top = f64::NEG_INFINITY;
+        let scores: Vec<(usize, f64)> = (points.iter())
+            .filter_map(|(at, benchmark)| Some((*at, benchmark.intelligence?)))
+            .map(|(at, score)| {
+                top = top.max(score);
+                (at, top)
+            })
+            .collect();
+        let costs: Vec<(usize, f64)> = (points.iter())
+            .filter_map(|(at, benchmark)| Some((*at, benchmark.cost_per_task.filter(|usd| *usd > 0.0)?.ln())))
+            .collect();
+        let (_, nearest) = points.iter().min_by_key(|(at, _)| at.abs_diff(wanted))?;
+        let name = match points.iter().any(|(at, _)| *at == wanted) {
+            true => nearest.name.clone(),
+            false => format!(
+                "{} (estimated)",
+                nearest
+                    .name
+                    .rsplit_once(" (")
+                    .map_or(&*nearest.name, |(model, _)| model)
+            ),
+        };
+        Some(Benchmark {
+            name,
+            intelligence: infer(&scores, |at| curve.rise(at).0, wanted),
+            cost_per_task: infer(&costs, |at| curve.rise(at).1, wanted).map(f64::exp),
+            ..(*nearest).clone()
+        })
     }
 
     /// The candidate at an effort, priced.
-    fn priced(&self, effort: Option<ReasoningEffort>, benchmark: &Benchmark) -> Candidate {
+    fn priced(&self, effort: ReasoningEffort, benchmark: &Benchmark) -> Candidate {
         let offer = &self.offer;
         let tier = match offer.price {
             Some((input, output)) if input == 0.0 && output == 0.0 => Tier::Free,
@@ -486,6 +623,7 @@ struct Inner {
 #[derive(Debug, Default)]
 struct Catalog {
     listings: Arc<Vec<Listing>>,
+    curve: Curve,
     built: Option<SystemTime>,
     /// Each provider's models as its list had them last.
     offers: HashMap<Arc<str>, Vec<Offer>>,
@@ -502,6 +640,8 @@ pub struct RecommendedStatus {
     pub errors: Vec<String>,
     /// Every candidate in the order a new conversation would try them.
     pub candidates: Vec<CandidateStatus>,
+    /// The steps that estimates go along.
+    pub curve: Curve,
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +760,7 @@ impl Recommender {
                     candidate: c.clone(),
                 })
                 .collect(),
+            curve: catalog.curve,
         })
     }
 
@@ -663,11 +804,14 @@ impl Recommender {
             }
             Some(_) => {}
         }
-        let listings = self.0.lock().listings.clone();
+        let (listings, curve) = {
+            let catalog = self.0.lock();
+            (catalog.listings.clone(), catalog.curve)
+        };
         // A budget of the routing model charges list prices; a model without is no candidate.
         let budgeted = self.0.budgets.limit(Layer::Downstream, RECOMMENDED);
         Ok((listings.iter())
-            .filter_map(|listing| listing.candidate(asked))
+            .filter_map(|listing| listing.candidate(asked, &curve))
             .filter(|candidate| candidate.price.is_some() || !budgeted)
             .collect())
     }
@@ -724,6 +868,7 @@ impl Recommender {
             })
             .collect();
         catalog.listings = Arc::new(self::catalog(&benchmarks.models, &sellers));
+        catalog.curve = Curve::learn(&benchmarks.models);
         catalog.built = Some(SystemTime::now());
     }
 }
@@ -773,8 +918,26 @@ mod tests {
     /// The candidates of the catalog for a request that asks for an effort, or for none.
     fn candidates(benchmarks: &[Benchmark], sellers: &[Seller], asked: Option<&str>) -> Vec<Candidate> {
         let asked = asked.map(ReasoningEffort::from);
+        let curve = Curve::learn(benchmarks);
         (catalog(benchmarks, sellers).iter())
-            .filter_map(|listing| listing.candidate(asked.as_ref()))
+            .filter_map(|listing| listing.candidate(asked.as_ref(), &curve))
+            .collect()
+    }
+
+    /// Candidates as their model's name, effort, score, cost per task and benchmark.
+    fn runs(candidates: Vec<Candidate>) -> Vec<(String, String, f64, f64, String)> {
+        let round = |value: f64, digits: i32| (value * 10f64.powi(digits)).round() / 10f64.powi(digits);
+        (candidates.into_iter())
+            .map(|c| {
+                let cost = c.cost.unwrap();
+                (
+                    c.name,
+                    c.effort.to_string(),
+                    round(c.intelligence, 1),
+                    round(cost, 2),
+                    c.benchmark,
+                )
+            })
             .collect()
     }
 
@@ -868,12 +1031,15 @@ mod tests {
                     Some(&["low", "medium", "high"]),
                     Some(10.0 / 15.0),
                 ),
-                offer(
-                    "kimi-k3.1-pro",
-                    Some((2.0, 10.0)),
-                    Some(&["low", "high", "max"]),
-                    Some(10.0 / 60.0),
-                ),
+                Offer {
+                    default_effort: Some(ReasoningEffort::Max),
+                    ..offer(
+                        "kimi-k3.1-pro",
+                        Some((2.0, 10.0)),
+                        Some(&["low", "high", "max"]),
+                        Some(10.0 / 60.0),
+                    )
+                },
                 offer("minimax-m4", Some((0.8, 3.1)), None, Some(10.0 / 15.0)),
                 offer("step-5", Some((1.0, 2.7)), None, Some(10.0 / 15.0)),
             ],
@@ -904,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn without_a_default_a_model_runs_at_its_highest_effort_over_40() {
+    fn each_model_runs_at_its_default_priced_by_how_it_is_paid() {
         let today = today();
         let seen: Vec<_> = (today.iter())
             .map(|c| {
@@ -916,27 +1082,21 @@ mod tests {
                 )
             })
             .collect();
+        use ReasoningEffort::{Low, Max, Medium};
         assert_eq!(
             seen,
             [
-                (
-                    "go/gemini-4-argon".into(),
-                    Tier::Plan,
-                    Some(ReasoningEffort::High),
-                    Some(4.71)
-                ),
-                ("go/kimi-k3.1-pro".into(), Tier::Plan, None, Some(0.61)),
-                ("go/minimax-m4".into(), Tier::Plan, None, Some(1.16)),
-                ("minimax/MiniMax-M4".into(), Tier::Plan, None, Some(0.35)),
-                // Cheaper on OpenRouter than at Artificial Analysis's price.
-                ("router/moonshotai/kimi-k3.1-pro".into(), Tier::Usage, None, Some(2.04)),
-                (
-                    "router/lab/free-one:free".into(),
-                    Tier::Free,
-                    Some(ReasoningEffort::Low),
-                    Some(0.0)
-                ),
-                ("router/lab/free-two:free".into(), Tier::Free, None, Some(0.0)),
+                // No list names its default.
+                ("go/gemini-4-argon".into(), Tier::Plan, Medium, Some(5.75)),
+                ("go/kimi-k3.1-pro".into(), Tier::Plan, Max, Some(0.61)),
+                ("go/minimax-m4".into(), Tier::Plan, Medium, Some(1.16)),
+                ("minimax/MiniMax-M4".into(), Tier::Plan, Medium, Some(0.35)),
+                // Cheaper on OpenRouter than at Artificial Analysis's price, and at the
+                // default that Go's list names.
+                ("router/moonshotai/kimi-k3.1-pro".into(), Tier::Usage, Max, Some(2.04)),
+                // The only effort it takes.
+                ("router/lab/free-one:free".into(), Tier::Free, Low, Some(0.0)),
+                ("router/lab/free-two:free".into(), Tier::Free, Medium, Some(0.0)),
             ],
             "Step 5 scores 40, not over it"
         );
@@ -952,16 +1112,15 @@ mod tests {
             "the list price"
         );
 
-        // A setting the model does not take leaves it out, or one it does not list; a small
-        // context too.
-        let mut go = Seller {
+        // A model that takes too little input is no candidate.
+        let go = Seller {
             provider: "go".into(),
             plan: false,
             multiplier: 1.0,
-            offers: vec![
-                offer("gemini-4-argon", None, Some(&["low"]), None),
-                offer("gemini-4-argon", None, None, None),
-            ],
+            offers: vec![Offer {
+                context: Some(200_000),
+                ..offer("gemini-4-argon", None, Some(&["high"]), None)
+            }],
         };
         let benchmarks = [benchmark(
             "Gemini 4 Argon (High)",
@@ -970,11 +1129,6 @@ mod tests {
             7.06,
             (4.0, 20.0),
         )];
-        assert!(candidates(&benchmarks, std::slice::from_ref(&go), None).is_empty());
-        go.offers = vec![Offer {
-            context: Some(200_000),
-            ..offer("gemini-4-argon", None, Some(&["high"]), None)
-        }];
         assert!(catalog(&benchmarks, &[go]).is_empty());
     }
 
@@ -1035,60 +1189,165 @@ mod tests {
                     None,
                 ),
                 offer("MiniMax-M4", Some((0.8, 3.1)), None, None),
-                // It reasons only when asked to.
                 defaulting(
                     offer("openai/gpt-6.1-terra", Some((0.4, 1.6)), Some(&["high", "none"]), None),
                     "none",
                 ),
             ],
         };
-        let runs = |asked| {
-            (candidates(&benchmarks, std::slice::from_ref(&seller), asked).into_iter())
-                .map(|c| (c.name, c.effort.map(|e| e.to_string()), c.intelligence, c.cost.unwrap()))
-                .collect::<Vec<_>>()
+        // Another provider names Gemini 4 Argon's default, though it takes too little input.
+        let other = Seller {
+            provider: "q".into(),
+            plan: false,
+            multiplier: 1.0,
+            offers: vec![Offer {
+                context: Some(200_000),
+                ..defaulting(offer("google/gemini-4-argon", None, None, None), "high")
+            }],
         };
-        let at = |effort: &str| Some(effort.to_owned());
+        let sellers = [seller, other];
+        let at = |asked| runs(candidates(&benchmarks, &sellers, asked));
+        let run = |name: &str, effort: &str, score, cost, benchmark: &str| {
+            (name.to_owned(), effort.to_owned(), score, cost, benchmark.to_owned())
+        };
         assert_eq!(
-            runs(None),
+            at(None),
             [
-                ("gpt-6-2-sol".into(), None, 52.0, 0.41),
-                ("kimi-k3-1-pro".into(), None, 47.0, 3.68),
-                // Neither its provider nor Artificial Analysis tells its default.
-                ("gemini-4-argon".into(), at("high"), 51.0, 7.06),
-                ("minimax-m4".into(), None, 47.0, 1.74),
-            ],
-            "each at its default; GPT-6.1 Terra scores 30 without reasoning"
+                run("gpt-6-2-sol", "medium", 52.0, 0.41, "GPT-6.2 Sol (Medium)"),
+                run("kimi-k3-1-pro", "max", 47.0, 3.68, "Kimi K3.1 Pro"),
+                run("gemini-4-argon", "high", 51.0, 7.06, "Gemini 4 Argon (High)"),
+                // No list names its default.
+                run("minimax-m4", "medium", 47.0, 1.74, "MiniMax-M4"),
+                // Its list's default is no reasoning; it takes high, not medium.
+                run("gpt-6-1-terra", "high", 43.0, 0.26, "GPT-6.1 Terra (High)"),
+            ]
         );
+        // Kimi's default setting is at max: two steps lower at high; MiniMax-M4's at
+        // medium: one step higher.
         assert_eq!(
-            runs(Some("high")),
+            at(Some("high")),
             [
-                ("gpt-6-2-sol".into(), at("high"), 55.0, 0.56),
-                ("kimi-k3-1-pro".into(), at("high"), 47.0, 3.68),
-                ("gemini-4-argon".into(), at("high"), 51.0, 7.06),
-                // Its provider does not list efforts.
-                ("minimax-m4".into(), at("high"), 47.0, 1.74),
-                ("gpt-6-1-terra".into(), at("high"), 43.0, 0.26),
+                run("gpt-6-2-sol", "high", 55.0, 0.56, "GPT-6.2 Sol (High)"),
+                run("kimi-k3-1-pro", "high", 43.0, 1.64, "Kimi K3.1 Pro (estimated)"),
+                run("gemini-4-argon", "high", 51.0, 7.06, "Gemini 4 Argon (High)"),
+                run("minimax-m4", "high", 50.0, 2.44, "MiniMax-M4 (estimated)"),
+                run("gpt-6-1-terra", "high", 43.0, 0.26, "GPT-6.1 Terra (High)"),
             ]
         );
         assert_eq!(
-            runs(Some("medium")),
+            at(Some("medium")),
             [
-                ("gpt-6-2-sol".into(), at("medium"), 52.0, 0.41),
-                // The nearest effort the model lists, the lower of two.
-                ("kimi-k3-1-pro".into(), at("low"), 47.0, 3.68),
-                ("gemini-4-argon".into(), at("medium"), 48.0, 8.63),
-                ("minimax-m4".into(), at("medium"), 47.0, 1.74),
-                ("gpt-6-1-terra".into(), at("high"), 43.0, 0.26),
-            ]
+                run("gpt-6-2-sol", "medium", 52.0, 0.41, "GPT-6.2 Sol (Medium)"),
+                run("gemini-4-argon", "medium", 48.0, 8.63, "Gemini 4 Argon (Medium)"),
+                run("minimax-m4", "medium", 47.0, 1.74, "MiniMax-M4"),
+                run("gpt-6-1-terra", "high", 43.0, 0.26, "GPT-6.1 Terra (High)"),
+            ],
+            "Kimi takes low, not medium, and scores 33 there"
         );
         assert_eq!(
-            runs(Some("minimal")),
+            at(Some("none")),
+            [run("gpt-6-2-sol", "low", 41.0, 0.18, "GPT-6.2 Sol (Low)")],
+            "Sol and Kimi take nothing lower than low, Kimi estimated at 33 there; GPT-6.1 Terra scores 30 without reasoning"
+        );
+    }
+
+    #[test]
+    fn unmeasured_efforts_are_estimated_and_scores_rise_with_the_effort() {
+        let fable = |label: &str, slug: &str, intelligence, cost| {
+            benchmark(
+                &format!("Claude Fable 5.1 ({label})"),
+                slug,
+                intelligence,
+                cost,
+                (5.0, 25.0),
+            )
+        };
+        let benchmarks = [
+            fable("Low", "claude-fable-5-1-low", 40.0, 1.0),
+            fable("High", "claude-fable-5-1-high", 48.0, 2.0),
+            fable("Xhigh", "claude-fable-5-1-xhigh", 51.0, 3.0),
+            // A fluke: lower than at xhigh.
+            fable("Max", "claude-fable-5-1", 49.0, 2.5),
+        ];
+        let seller = Seller {
+            provider: "p".into(),
+            plan: false,
+            multiplier: 1.0,
+            offers: vec![offer("anthropic/claude-fable-5.1", Some((5.0, 25.0)), None, None)],
+        };
+        let at = |asked| runs(candidates(&benchmarks, std::slice::from_ref(&seller), asked));
+        let fable = |effort: &str, score, cost, benchmark: &str| {
+            vec![(
+                "claude-fable-5-1".to_owned(),
+                effort.to_owned(),
+                score,
+                cost,
+                benchmark.to_owned(),
+            )]
+        };
+        // Between low and high along the curve: 7 of the 10 points it gains from low to
+        // high, and the cost in the same proportion.
+        assert_eq!(at(None), fable("medium", 45.6, 1.58, "Claude Fable 5.1 (estimated)"));
+        assert_eq!(at(Some("max")), fable("max", 51.0, 2.5, "Claude Fable 5.1 (Max)"));
+        assert_eq!(at(Some("minimal")), [], "38: 2 below low");
+    }
+
+    #[test]
+    fn estimates_follow_the_curve_between_and_beyond_what_was_measured() {
+        let rise = |at: usize| [0.0, 2.0, 4.0, 11.0, 14.0, 16.0, 18.0][at];
+        let measured = [(2, 40.0), (4, 50.0)];
+        let at = |level| infer(&measured, rise, level);
+        assert_eq!(
+            [1, 2, 3, 4, 6].map(at),
+            [Some(38.0), Some(40.0), Some(47.0), Some(50.0), Some(54.0)]
+        );
+        assert_eq!(infer(&[], rise, 3), None);
+    }
+
+    #[test]
+    fn the_curve_takes_the_median_step_where_enough_models_tell() {
+        // Five models measured at low, medium and high, with what they gain at each step.
+        let mut benchmarks = Vec::new();
+        let gains = [(-3.0, 1.0), (-2.0, 2.0), (-1.0, 3.0), (4.0, 4.0), (5.0, -5.0)];
+        for (model, (to_medium, to_high)) in gains.into_iter().enumerate() {
+            let at = |label: &str, slug: &str, intelligence, cost| {
+                benchmark(
+                    &format!("M{model} ({label})"),
+                    &format!("m{model}{slug}"),
+                    intelligence,
+                    cost,
+                    (1.0, 1.0),
+                )
+            };
+            benchmarks.extend([
+                at("Low", "-low", 40.0, 1.0),
+                at("Medium", "-medium", 40.0 + to_medium, 2.0),
+                at("High", "", 40.0 + to_medium + to_high, 3.0),
+            ]);
+        }
+        let curve = Curve::learn(&benchmarks);
+        let steps: Vec<_> = (curve.steps())
+            .map(|(from, to, step)| {
+                (
+                    format!("{from} → {to}"),
+                    step.score,
+                    (step.cost * 100.0).round() / 100.0,
+                    step.models,
+                )
+            })
+            .collect();
+        let step = |efforts: &str, score, cost, models| (efforts.to_owned(), score, cost, models);
+        assert_eq!(
+            steps,
             [
-                ("gpt-6-2-sol".into(), at("low"), 41.0, 0.18),
-                ("kimi-k3-1-pro".into(), at("low"), 47.0, 3.68),
-                ("minimax-m4".into(), at("minimal"), 47.0, 1.74),
-            ],
-            "Gemini 4 Argon scores 38 at low effort, GPT-6.1 Terra 30 at none"
+                step("none → minimal", 2.0, 1.2, 0),
+                step("minimal → low", 2.0, 1.2, 0),
+                // A median of -1 points: never down.
+                step("low → medium", 0.0, 2.0, 5),
+                step("medium → high", 2.0, 1.5, 5),
+                step("high → xhigh", 2.0, 1.4, 0),
+                step("xhigh → max", 2.0, 1.6, 0),
+            ]
         );
     }
 

@@ -20,8 +20,7 @@ pub struct Offer {
     pub price: Option<(f64, f64)>,
     /// The effort levels it takes, if the list says.
     pub efforts: Option<Vec<ReasoningEffort>>,
-    /// The effort it runs at when a request names none, if the list says; `none` if it
-    /// does not reason unless asked to.
+    /// The effort the list names as the model's default, if it does.
     pub default_effort: Option<ReasoningEffort>,
     /// What a request counts against a subscription, in USD per USD of its API price,
     /// for a model that a subscription covers: for OpenCode Go, its share of the plan.
@@ -90,10 +89,8 @@ impl Dialect {
                 offer.price = per_million("prompt").zip(per_million("completion"));
                 let reasoning = extra.get("reasoning");
                 offer.efforts = reasoning.and_then(|r| efforts(&r["supported_efforts"]));
-                offer.default_effort = match reasoning.map(|r| &r["default_enabled"]) {
-                    Some(Value::Bool(false)) => Some(ReasoningEffort::None),
-                    _ => (reasoning.and_then(|r| r["default_effort"].as_str())).map(ReasoningEffort::from),
-                };
+                offer.default_effort =
+                    (reasoning.and_then(|r| r["default_effort"].as_str())).map(ReasoningEffort::from);
                 let supported = extra.get("supported_parameters").and_then(Value::as_array);
                 if supported.is_some_and(|list| !list.iter().any(|p| p == "tool_choice")) {
                     offer.lacks.push(Feature::ToolChoice);
@@ -172,14 +169,6 @@ mod tests {
         );
         let offer = Dialect::OpenRouter.offer(&free);
         assert_eq!((offer.price, offer.default_effort), (Some((0.0, 0.0)), None));
-
-        let off = model(json!({"id": "openai/gpt-5.4", "reasoning": {"mandatory": false,
-            "default_enabled": false, "supported_efforts": ["high", "medium", "none"], "default_effort": "medium"}}));
-        assert_eq!(
-            Dialect::OpenRouter.offer(&off).default_effort,
-            Some(ReasoningEffort::None),
-            "it reasons only when asked to"
-        );
         assert_eq!(offer.lacks, [Feature::ToolChoice]);
     }
 

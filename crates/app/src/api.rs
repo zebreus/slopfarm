@@ -120,13 +120,29 @@ pub struct RecommendedView {
     pub usage: Vec<ModelRow>,
     /// In the order a new conversation tries them.
     pub candidates: Vec<CandidateRow>,
+    /// The steps from each effort to the next that estimates go along.
+    pub steps: Vec<StepRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRow {
+    /// Such as `low → medium`.
+    pub efforts: String,
+    /// The points of the Intelligence Index a model gains.
+    pub score: f64,
+    /// How many times its cost per task grows.
+    pub cost: f64,
+    /// How many models it was learned from; 0 for the fallback.
+    pub models: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateRow {
     pub target: String,
-    /// Artificial Analysis's name of the model and the setting it runs at for requests
-    /// without an effort.
+    /// The effort it runs at for requests without one.
+    pub effort: String,
+    /// Artificial Analysis's name of the model and the setting it runs at, or the model's
+    /// name and `(estimated)`.
     pub benchmark: String,
     pub intelligence: f64,
     /// `free`, `plan` or `by use`.

@@ -344,7 +344,7 @@ fn Recommended(view: RecommendedView) -> Element {
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores over 40 and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
-                "A model runs at the effort the request asks for, or the nearest it takes, and is scored there; without one, at its default. The list shows the candidates for requests without an effort. "
+                "A model runs at the effort the request asks for, or the nearest it takes, and is scored there; without one, at the default that a provider's list names for it, else at medium. The list shows the candidates for requests without an effort. "
                 "Answers name the model the same at every provider and count against its budgets at the model's list price, so that consumers cannot tell how a request was paid. "
                 "Candidates worked out {built}."
             }
@@ -373,7 +373,7 @@ fn Recommended(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", "Cost per task" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", "Cost per task" } th { "Now" } th { class: "num", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -383,6 +383,7 @@ fn Recommended(view: RecommendedView) -> Element {
                                         span { class: "chip", title: "a new conversation may get it", "best" }
                                     }
                                 }
+                                td { "{c.effort}" }
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
                                 td { "{c.tier}" }
@@ -399,6 +400,27 @@ fn Recommended(view: RecommendedView) -> Element {
                                     }
                                 }
                                 td { class: "num", "{c.conversations}" }
+                            }
+                        }
+                    }
+                }
+            }
+            h3 { "Efforts" }
+            p { class: "muted",
+                "Where Artificial Analysis did not measure a model at an effort, its score and cost per task are estimated from the efforts it did measure, along these steps: the median of the models it measured on both sides of a step, where there are at least 5, else a fixed guess. A score below that of a lower effort counts as that one."
+            }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Step" } th { class: "num", "Index" } th { class: "num", "Cost per task" } th { "From" } } }
+                    tbody {
+                        for s in view.steps {
+                            tr { key: "{s.efforts}",
+                                td { "{s.efforts}" }
+                                td { class: "num", "+{s.score:.1}" }
+                                td { class: "num", "×{s.cost:.2}" }
+                                td { class: "muted",
+                                    if s.models > 0 { "{plural(s.models as u64, \"model\")}" } else { "the fixed guess" }
+                                }
                             }
                         }
                     }

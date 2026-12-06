@@ -87,9 +87,8 @@ pub(crate) struct Target {
 /// whichever provider answers and however it is paid.
 #[derive(Debug, Clone)]
 pub(crate) struct Routed {
-    /// The effort sent in place of the consumer's settings; `None` leaves the model's
-    /// default.
-    pub(crate) effort: Option<ReasoningEffort>,
+    /// The effort sent in place of the consumer's settings.
+    pub(crate) effort: ReasoningEffort,
     /// The model's name as answers give it.
     pub(crate) name: String,
     /// The list price that answers are charged at, for the budgets of the routing model.
@@ -588,20 +587,27 @@ impl<E: Emulate> Generate<E> for Gateway {
                 continue;
             }
             let pricing = self.pricing(provider, &upstream_model);
-            ticket.attempt(&provider.name, &upstream_model, pricing, routed.clone());
+            let effort = routed.as_ref().map(|routed| routed.effort.clone());
+            ticket.attempt(&provider.name, &upstream_model, pricing, routed);
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
-            // Whether the effort sent differs from what the consumer asked for.
-            let replaced = (routed.as_ref())
-                .is_some_and(|routed| asked.as_ref().is_some_and(|a| a.is_none() || *a != routed.effort));
-            if let Some(routed) = routed {
-                request.set_effort(routed.effort);
+            if let Some(effort) = &effort {
+                request.set_effort(effort.clone());
             }
             let error = match self.attempt(provider, &lacks, &mut request, stream).await {
                 Ok((produced, mut ignored)) => {
                     self.cooldowns.answered(&target);
-                    if replaced && !ignored.iter().any(|i| i == "reasoning_effort") {
-                        ignored.push("reasoning_effort".into());
+                    // The routing model picks the effort: it counts as ignored where the
+                    // consumer asked for another, or the provider left it out.
+                    if let Some(sent) = &effort {
+                        let dropped = ignored.iter().any(|i| i == "reasoning_effort");
+                        ignored.retain(|i| i != "reasoning_effort");
+                        if asked
+                            .as_ref()
+                            .is_some_and(|asked| dropped || asked.as_ref() != Some(sent))
+                        {
+                            ignored.push("reasoning_effort".into());
+                        }
                     }
                     if !ignored.is_empty() {
                         tracing::debug!(
