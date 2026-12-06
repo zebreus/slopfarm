@@ -862,6 +862,11 @@ and an empty `tools` list.
     has no price and was skipped without a request. slopfarm counted 32.5 units of
     1/500,000 USD and the key's spending grew by 32, which OpenLux rounds per request.
     The dashboard showed the prices and what the key spent.
+  - Secret hiding on 2026-12-06 through OpenRouter (`nvidia/nemotron-3.5-super-vl:free`):
+    a key of the form `owm_…`, which no kind names, and a `DB_PASSWORD` in the escaped
+    arguments of an earlier tool call. Asked to spell them out, the model spelled
+    placeholders of the same shape with `owm_` kept; the answers had the real values,
+    whole and streamed.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no
