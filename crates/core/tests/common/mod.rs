@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use slopfarm_core::{Config, FetchedPrices, Gateway, Limits, Recommender, Record, Source, Store};
 use tower::ServiceExt;
 
@@ -50,6 +50,28 @@ pub async fn serve_images() -> String {
             get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>") }),
         );
     serve(router).await.strip_suffix("/v1").unwrap().to_owned()
+}
+
+/// Artificial Analysis for a free key: the Pro list refuses it.
+pub fn artificial_analysis(models: Value) -> Router {
+    use axum::routing::get;
+    let pro = || async { (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Pro only"}))) };
+    let free = move || async move {
+        axum::Json(json!({"tier": "free", "intelligence_index_version": 5,
+            "pagination": {"page": 1, "page_size": 200, "total_pages": 1, "has_more": false}, "data": models}))
+    };
+    Router::new()
+        .route("/api/v2/language/models", get(pro))
+        .route("/api/v2/language/models/free", get(free))
+}
+
+/// A benchmark: Artificial Analysis's name and slug, the index, the cost of a task and
+/// the input and output prices it assumes.
+pub fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, price: (f64, f64)) -> Value {
+    json!({"id": slug, "name": name, "slug": slug, "model_creator": {"id": "lab", "name": "Lab"},
+        "evaluations": {"artificial_analysis_intelligence_index": intelligence},
+        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}},
+        "pricing": {"price_1m_input_tokens": price.0, "price_1m_output_tokens": price.1}})
 }
 
 /// A new, empty directory.

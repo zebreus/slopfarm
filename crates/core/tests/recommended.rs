@@ -13,34 +13,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, events, json, serve, sse, temp_dir, text};
+use common::{Setup, artificial_analysis, benchmark, events, json, serve, sse, temp_dir, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
 const RECOMMENDED: &str = "slopfarm/recommended-option";
 const SKIP_REFUSALS: &str = "slopfarm/dangerously-skip-refusals";
-
-/// Artificial Analysis for a free key: the Pro list refuses it.
-fn artificial_analysis(models: Value) -> Router {
-    let pro = || async { (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Pro only"}))) };
-    let free = move || async move {
-        axum::Json(json!({"tier": "free", "intelligence_index_version": 5,
-            "pagination": {"page": 1, "page_size": 200, "total_pages": 1, "has_more": false}, "data": models}))
-    };
-    Router::new()
-        .route("/api/v2/language/models", get(pro))
-        .route("/api/v2/language/models/free", get(free))
-}
-
-/// A benchmark: Artificial Analysis's name and slug, the index, the cost of a task and
-/// the input and output prices it assumes.
-fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, price: (f64, f64)) -> Value {
-    json!({"id": slug, "name": name, "slug": slug, "model_creator": {"id": "lab", "name": "Lab"},
-        "evaluations": {"artificial_analysis_intelligence_index": intelligence},
-        "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}},
-        "pricing": {"price_1m_input_tokens": price.0, "price_1m_output_tokens": price.1}})
-}
 
 fn benchmarks() -> Value {
     json!([

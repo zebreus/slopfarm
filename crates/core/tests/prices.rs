@@ -1,6 +1,6 @@
 //! Prices that a provider publishes for its key, OpenLux's: fetched once for many
 //! requests, counted for whole and streamed answers, and a target skipped while its
-//! price is unknown and a budget counts it.
+//! price is unknown and a budget counts it; a routing model waits for them.
 
 mod common;
 
@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, sse, temp_dir};
+use common::{Setup, artificial_analysis, benchmark, json, serve, sse, temp_dir};
 
 /// What a request below costs at Codex-Gpt-2, the dearer of the key's two groups that
 /// serve gpt-6.1-terra: 123 prompt tokens at 0.5 × 2 USD per million, 3968 cached ones
@@ -69,7 +69,10 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
         )
         .into_response()
     };
+    let models =
+        || async { axum::Json(json!({"object": "list", "data": [{"id": "gpt-6.1-terra", "object": "model"}]})) };
     Router::new()
+        .route("/v1/models", get(models))
         .route("/api/pricing", get(pricing))
         .route("/v1/dashboard/billing/subscription", get(subscription))
         .route("/api/usage/token/", get(token))
@@ -185,4 +188,38 @@ async fn openlux_requests_cost_what_its_price_list_says() {
         let close = answered.2.zip(expected.2).is_none_or(|(a, e)| (a - e).abs() < 1e-12);
         assert!(close && answered.2.is_some() == expected.2.is_some(), "{answered:?}");
     }
+}
+
+/// A routing model waits for the price list of a provider it routes to, so that the
+/// model counts at its price from the first request on, while a budget counts it.
+#[tokio::test]
+async fn a_routing_model_waits_for_the_price_list() {
+    let fetches = Arc::new(AtomicU32::new(0));
+    let lux = serve(openlux(false, fetches.clone())).await;
+    let terra = benchmark("GPT-6.1 Terra", "gpt-6-1-terra", 60.0, 1.0, (1.0, 5.0));
+    let aa = serve(artificial_analysis(json!([terra]))).await;
+    let config = format!(
+        r#"
+        [artificial_analysis]
+        api_key_file = "$DIR/aa.key"
+        base_url = "{}/api/v2"
+        [providers.lux]
+        base_url = "{lux}"
+        dialect = "openlux"
+        [budgets.upstream]
+        "lux/*" = {{ "1d" = 1 }}
+        "#,
+        aa.trim_end_matches("/v1"),
+    );
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    let setup = Setup::new((), dir, &config).await;
+
+    let answer = ask(&setup, "slopfarm/recommended-option", false).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(json(answer).await["model"], "gpt-6-1-terra");
+    assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    let recorded = setup.records().await.pop().unwrap();
+    assert_eq!(recorded.provider.to_string(), "lux");
+    assert!((recorded.cost.unwrap() - COST).abs() < 1e-12, "{:?}", recorded.cost);
 }
