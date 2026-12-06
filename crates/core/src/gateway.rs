@@ -87,8 +87,8 @@ pub(crate) struct Target {
 /// whichever provider answers and however it is paid.
 #[derive(Debug, Clone)]
 pub(crate) struct Routed {
-    /// The effort sent in place of the consumer's settings.
-    pub(crate) effort: ReasoningEffort,
+    /// The effort sent in place of the consumer's settings; `None` to send none.
+    pub(crate) effort: Option<ReasoningEffort>,
     /// The model's name as answers give it.
     pub(crate) name: String,
     /// The list price that answers are charged at, for the budgets of the routing model.
@@ -545,7 +545,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let prepared = async {
             permit(caller.as_ref(), &model)?;
             // The routing model sends its targets an effort of its own: the consumer's, in
-            // whatever spelling, or the nearest the target takes.
+            // whatever spelling, or the nearest the target takes; else its best setting's.
             let (targets, asked) = match &self.recommender {
                 Some(recommender) if model == RECOMMENDED => {
                     let asked = request.take_reasoning();
@@ -629,10 +629,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                     if let Some(sent) = &effort {
                         let dropped = ignored.contains(&Feature::ReasoningEffort);
                         ignored.retain(|i| *i != Feature::ReasoningEffort);
-                        if asked
-                            .as_ref()
-                            .is_some_and(|asked| dropped || asked.as_ref() != Some(sent))
-                        {
+                        if asked.as_ref().is_some_and(|asked| dropped || asked != sent) {
                             ignored.push(Feature::ReasoningEffort);
                         }
                     }

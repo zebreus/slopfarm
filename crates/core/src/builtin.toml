@@ -125,14 +125,13 @@ base_url = "http://127.0.0.1:11434/v1"
 # every 10 minutes and within the key's daily quota; the database keeps every model ever
 # listed, with values scaled through later changes of the index.
 # With them, the model `slopfarm/recommended-option` picks for each conversation one of
-# the providers' models that score over 40 at the effort they run at and take 350,000
+# the providers' models that score over 40 at their best setting and take 350,000
 # tokens: free ones first, the best score first; then those on a plan, then those paid by
-# use, the cheapest per task first. A model runs at the effort the request asks for, or
-# the nearest it takes; without one, at the default a provider's model list names for
-# it, else at medium. Scores at efforts that Artificial Analysis did not measure are
-# estimated from those of models it measured at several. Downstream budgets of the routing
-# model count every answer at the model's list price, free ones too, and answers report
-# that as their cost, whichever provider answers.
+# use, the cheapest per task first. A model's best setting is the one that Artificial
+# Analysis measured and its provider takes with the highest score. A model runs there,
+# unless the request asks for an effort: then at that one, or the nearest its provider
+# takes. Downstream budgets of the routing model count every answer at the model's list
+# price, free ones too, and answers report that as their cost, whichever provider answers.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"

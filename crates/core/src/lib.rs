@@ -34,9 +34,7 @@ pub use gateway::{Caller, Gateway};
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
 pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ProviderQuota};
-pub use recommend::{
-    Candidate, CandidateStatus, Curve, RECOMMENDED, RecommendedStatus, Recommender, Step, Tier, Usability,
-};
+pub use recommend::{Candidate, CandidateStatus, RECOMMENDED, RecommendedStatus, Recommender, Tier, Usability};
 /// Why the database failed.
 pub use turso::Error as DatabaseError;
 

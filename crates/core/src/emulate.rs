@@ -41,8 +41,8 @@ pub(crate) trait Emulate:
     /// reasoning off.
     fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>>;
 
-    /// Sets the effort.
-    fn set_effort(&mut self, effort: ReasoningEffort);
+    /// Sets the effort, or none.
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>);
 }
 
 /// How providers spell reasoning settings besides `reasoning_effort`: OpenRouter,
@@ -167,8 +167,8 @@ impl Emulate for ChatRequest {
         (effort.is_some() || spelled.iter().any(Option::is_some)).then_some(effort)
     }
 
-    fn set_effort(&mut self, effort: ReasoningEffort) {
-        self.reasoning_effort = Some(effort);
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.reasoning_effort = effort;
     }
 
     fn remote_images(&mut self) -> Vec<&mut String> {
@@ -390,7 +390,7 @@ impl Emulate for CompletionRequest {
         None
     }
 
-    fn set_effort(&mut self, _: ReasoningEffort) {}
+    fn set_effort(&mut self, _: Option<ReasoningEffort>) {}
 
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
         use Feature::*;
@@ -953,8 +953,10 @@ mod tests {
             request(json!({"reasoning_effort": "low", "thinking": {"type": "enabled"}, "enable_thinking": true}));
         assert_eq!(spelled.take_reasoning(), Some(Some(ReasoningEffort::Low)));
         assert_eq!((&spelled.reasoning_effort, spelled.extra.len()), (&None, 0));
-        spelled.set_effort(ReasoningEffort::Max);
+        spelled.set_effort(Some(ReasoningEffort::Max));
         assert_eq!(spelled.reasoning_effort, Some(ReasoningEffort::Max));
+        spelled.set_effort(None);
+        assert_eq!(spelled.reasoning_effort, None);
         for (body, effort) in [
             (
                 json!({"reasoning": {"effort": "medium", "exclude": true}}),

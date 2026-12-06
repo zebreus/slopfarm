@@ -205,9 +205,9 @@ fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
 async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     let setup = setup(benchmarks(), &[], false, 100.0).await;
 
-    // At high effort, Kimi is the cheapest per task on Go: 3.0 / 6, against MiniMax-M4's
-    // 1.74 × 1.4 / 1.5, estimated one step above its default setting, at medium.
-    // OpenRouter's Kimi costs more and its budget is used up.
+    // At its best setting, max, Kimi is the cheapest per task on Go: 3.68 / 6, against
+    // MiniMax-M4's 1.74 / 1.5. OpenRouter's Kimi costs more and its budget is used up. It
+    // runs at the effort asked for.
     let response = setup.post(None, &ask("one", Some("high"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("slopfarm-ignored"));
@@ -224,8 +224,8 @@ async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     assert_eq!((model.as_str(), effort), ("kimi-k3.1-pro", &json!("high")));
 
     // The conversation keeps its account, for the prompt cache. Without an effort, the
-    // model runs at the default that Go lists; an effort it does not take becomes the
-    // nearest it does.
+    // model runs at its best setting; an effort it does not take becomes the nearest it
+    // does.
     let mut spelled = ask("one", None);
     spelled["reasoning"] = json!({"effort": "max"});
     for (request, effort, ignored) in [
@@ -253,16 +253,18 @@ async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     assert!(got.iter().any(|(a, ..)| *a == "go-1") && got.iter().any(|(a, ..)| *a == "go-2"));
     assert!(got.iter().all(|(a, m, _)| *a != "router" && m == "kimi-k3.1-pro"));
 
-    // At low effort, Kimi is estimated at 35, ten points below high, and MiniMax-M4 at 40; such
-    // a refusal is journaled without a provider.
+    // A low effort does not move the request to another model.
     let response = setup.post(None, &ask("two", Some("low"))).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.status(), StatusCode::OK);
+    let seen = setup.mock.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&seen.1["model"], &seen.1["reasoning_effort"]),
+        (&json!("kimi-k3.1-pro"), &json!("low"))
+    );
 
     // The routing model's budget counts the list price, the account's what Go reports.
     let records = setup.records().await;
-    let (refused, answered) = records.split_last().unwrap();
-    assert_eq!((refused.status, &*refused.provider, refused.attempts), (503, "", 0));
-    assert!((answered.iter()).all(|r| {
+    assert!((records.iter()).all(|r| {
         r.model == "slopfarm/recommended-option"
             && r.status == 200
             && r.charged == Some(0.003)
@@ -340,11 +342,12 @@ async fn free_models_come_first_and_count_at_their_list_price() {
 
 /// A gateway with one provider on a plan, at Go's mock, that neither lists prices nor is
 /// known to report costs, with more settings of it in `settings`. Of its models,
-/// Artificial Analysis benchmarks MiniMax-M4.
+/// Artificial Analysis benchmarks MiniMax-M4 at its default and Kimi at max.
 async fn plain(settings: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
-    let aa = serve(artificial_analysis(json!([minimax]))).await;
+    let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
+    let aa = serve(artificial_analysis(json!([minimax, kimi]))).await;
     let go = serve(go("go-1", false, seen.clone())).await;
     let config = format!(
         r#"
@@ -373,7 +376,8 @@ async fn a_plan_without_prices_counts_at_list_prices() {
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["model"], "minimax-m4");
-    assert_eq!(got(&setup.mock), [("go-1", "minimax-m4".into(), json!("medium"))]);
+    // Measured at its default only: no effort is sent.
+    assert_eq!(got(&setup.mock), [("go-1", "minimax-m4".into(), Value::Null)]);
     let records = setup.records().await;
     let charged = records[0].charged.unwrap();
     assert!((charged - 0.00111).abs() < 1e-12, "{charged}");
@@ -382,6 +386,10 @@ async fn a_plan_without_prices_counts_at_list_prices() {
 #[tokio::test]
 async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
     let setup = plain(r#"lacks = ["reasoning_effort"]"#).await;
+    // Kimi, measured at max only, cannot run there.
+    let status = setup.recommended.as_ref().unwrap().status().await.unwrap();
+    let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+    assert_eq!(targets, ["plain/minimax-m4"]);
     for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
         let response = setup.post(None, &ask("one", effort)).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -491,6 +499,10 @@ async fn without_models_over_40_nothing_answers() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(json(response).await["error"]["code"], "no_model_available");
     assert!(got(&setup.mock).is_empty());
+    // Such a refusal is journaled without a provider.
+    let records = setup.records().await;
+    let refused = &records[0];
+    assert_eq!((refused.status, &*refused.provider, refused.attempts), (503, "", 0));
 }
 
 #[tokio::test]

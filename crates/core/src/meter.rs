@@ -67,7 +67,7 @@ impl Ticket {
         self.trail.attempts.push(Attempt {
             provider: provider.clone(),
             model: model.to_owned(),
-            effort: routed.as_ref().map(|routed| routed.effort.to_string()),
+            effort: (routed.as_ref().and_then(|routed| routed.effort.as_ref())).map(ToString::to_string),
             status: 0,
             error: None,
             duration: Duration::ZERO,
