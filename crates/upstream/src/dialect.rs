@@ -408,7 +408,9 @@ impl Dialect {
 
     /// A chat request as the dialect spells it, if that differs.
     pub(crate) fn spell_chat(self, request: &ChatRequest) -> Option<ChatRequest> {
+        // Defaults that some providers reject when they are spelled out.
         let text_format = matches!(request.response_format, Some(ResponseFormat::Text));
+        let no_tools = request.tools.as_ref().is_some_and(Vec::is_empty);
         let spell: fn(&mut ChatRequest) = match self {
             Self::Anthropic => spell_anthropic,
             Self::Mistral => spell_mistral,
@@ -419,17 +421,17 @@ impl Dialect {
             Self::Fireworks => spell_fireworks,
             Self::MiniMax => spell_minimax,
             Self::Ablitron => spell_ablitron,
-            // Perplexity takes no tools, not even an empty list.
-            Self::Perplexity => |request| request.tools = None,
             // Seen live: text models fail on content parts, even text ones.
             Self::MistralRs => |request| request.messages.iter_mut().for_each(flatten_text),
-            _ if text_format => |_| {},
+            _ if text_format || no_tools => |_| {},
             _ => return None,
         };
         let mut request = request.clone();
-        // The default; some providers reject it when it is spelled out.
         if text_format {
             request.response_format = None;
+        }
+        if no_tools {
+            request.tools = None;
         }
         spell(&mut request);
         Some(request)
@@ -546,16 +548,12 @@ const ABLITRON_OUTPUT: u32 = 16_384;
 
 /// Ablitron takes one output limit of at most 16,384 tokens, and stops at 2,048 without
 /// one, often within the reasoning. It gets the lower of the two limits, at most 16,384,
-/// and 16,384 without one. An empty tool list, which some agents send with tool calls in
-/// the history, fails (seen live on 2026-12-06), so it goes.
+/// and 16,384 without one.
 fn spell_ablitron(request: &mut ChatRequest) {
     let limit = (request.max_tokens.take().into_iter())
         .chain(request.max_completion_tokens.take())
         .min();
     request.max_completion_tokens = Some(limit.unwrap_or(ABLITRON_OUTPUT).min(ABLITRON_OUTPUT));
-    if request.tools.as_ref().is_some_and(Vec::is_empty) {
-        request.tools = None;
-    }
 }
 
 /// Vercel takes the end user as `safety_identifier`, OpenAI's successor of `user`.
@@ -785,9 +783,6 @@ mod tests {
         assert_eq!(limit(Some(500), None), Some(500));
         assert_eq!(limit(None, Some(32_000)), Some(16_384), "at most 16,384");
         assert_eq!(limit(None, None), Some(16_384), "not Ablitron's 2,048");
-        let mut request = ChatRequest::new("ablitron-pro", vec![Message::user("hi")]);
-        request.tools = Some(Vec::new());
-        assert_eq!(Dialect::Ablitron.spell_chat(&request).unwrap().tools, None);
         assert!(
             Dialect::Ablitron.capabilities().supports(Feature::WholeAnswers),
             "whole answers time out only after 170 s"
@@ -795,12 +790,25 @@ mod tests {
     }
 
     #[test]
-    fn plain_requests_are_not_copied() {
+    fn spelled_out_defaults_go() {
         let request = ChatRequest::new("m", vec![Message::user("hi")]);
-        assert!(Dialect::OpenAi.spell_chat(&request).is_none());
-        let mut text = request;
-        text.response_format = Some(ResponseFormat::Text);
-        assert!(Dialect::Ollama.spell_chat(&text).unwrap().response_format.is_none());
+        assert!(
+            Dialect::OpenAi.spell_chat(&request).is_none(),
+            "plain requests are not copied"
+        );
+        let mut defaults = request;
+        (defaults.response_format, defaults.tools) = (Some(ResponseFormat::Text), Some(Vec::new()));
+        let spelled = Dialect::Ollama.spell_chat(&defaults).unwrap();
+        assert!(spelled.response_format.is_none() && spelled.tools.is_none());
+        let tools: ChatRequest = serde_json::from_value(json!({
+            "model": "sonar", "messages": [],
+            "tools": [{"type": "function", "function": {"name": "f"}}]
+        }))
+        .unwrap();
+        assert!(
+            Dialect::Perplexity.spell_chat(&tools).is_none(),
+            "tools that `supports` allows reach Perplexity"
+        );
     }
 
     #[test]
