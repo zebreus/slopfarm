@@ -66,7 +66,7 @@ impl<M> Setup<M> {
         let config = config.replace("$DIR", &dir.display().to_string());
         let config = Config::parse(&config, Source::Builtin).unwrap();
         let store = Store::open(&dir.join("journal.db")).await.unwrap();
-        let (journal, writer) = store.journal(None).unwrap();
+        let (journal, writer) = store.journal(config.retention()).unwrap();
         let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
         Self {
             limits: gateway.limits(),
@@ -96,9 +96,8 @@ impl<M> Setup<M> {
     pub async fn records(self) -> Vec<Record> {
         drop(self.api);
         self.writer.await.unwrap();
-        let mut records = self.store.recent(1000).await.unwrap();
-        records.reverse();
-        records
+        let records = self.store.recent(1000).await.unwrap();
+        records.into_iter().rev().map(|(_, record)| record).collect()
     }
 }
 

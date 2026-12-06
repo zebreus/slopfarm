@@ -8,7 +8,8 @@ about it. Researched on 2026-12-02.
 The code: [`dialect.rs`](../crates/upstream/src/dialect.rs) (what each provider lacks
 and how it spells requests), [`normalize.rs`](../crates/upstream/src/normalize.rs)
 (answers brought into the OpenAI shape) and [`emulate.rs`](../crates/core/src/emulate.rs)
-(missing features emulated).
+(missing features emulated). To see what a provider got and sent, byte for byte, click
+the request on the dashboard: slopfarm keeps the bodies for `keep_days_body` days.
 
 ## How a request reaches a provider
 

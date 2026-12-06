@@ -6,7 +6,7 @@ back, chunk by chunk as it arrives. On the way it emulates what a provider lacks
 secrets from providers and keeps models and providers within rolling budgets and the
 limits that providers report. A read-only dashboard shows the configuration, the
 budgets, the providers' limits, benchmarks of models, what requests cost and the latest
-requests.
+requests, with the providers they went to and their bodies on both sides.
 
 ## Use
 
@@ -305,7 +305,7 @@ without a restart; other changes need one.
 
 | Situation | What slopfarm does |
 | --- | --- |
-| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see below). The journal records the number of attempts. |
+| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see below). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request once. |
 | A provider does not answer within `timeout` | 504 Gateway Timeout. |
@@ -327,9 +327,25 @@ as a service, and to stdout otherwise. In addition, each request leaves a record
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
 status, tokens, time to first token, duration, attempts, the provider's completion ID,
 the cost as it counts against budgets, multiplier included, and whether the answer was
-throttled. Requests refused by a budget are recorded too. Prompts and answers are not
-stored. The dashboard reads this database. With `keep_days`, slopfarm deletes older
-records at start and every hour.
+throttled. Requests refused by a budget are recorded too. Each provider that a request
+went to leaves an attempt: the target, the effort that the routing model sent, the
+status, the error and the duration. The dashboard reads this database. With
+`keep_days`, slopfarm deletes older records with their attempts at start and every hour.
+
+slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
+set; 0 keeps none. On the consumer's side, they are the request as slopfarm read it and
+the answer as it went back, a stream one chunk per line. For each attempt, they are each
+request as slopfarm spelled it for the provider, with secrets hidden, and the bytes that
+came back: error bodies and server-sent events as they were. A retry with a new key, or
+each copy of a request for `n`, is one more such exchange. Bodies are cut where their
+content says ([FastCDC](https://crates.io/crates/fastcdc)),
+so that what they share, such as the conversation that an agent sends again with each
+turn and the copies on both sides, is stored once; each chunk is compressed with zstd.
+Past `body_limit_mb` of chunks, 2000 if not set, slopfarm deletes the bodies of the
+oldest tenth of the requests until the rest fits, and then the chunks that no body needs
+any more, at start and every hour. The dashboard shows how much room the bodies take;
+a click on a request shows its attempts and bodies. The bodies on the consumer's side
+hold the secrets that providers never see.
 
 The database's schema grows by migrations, SQL files in
 [`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.
@@ -353,8 +369,9 @@ channels on the way: hyper body → `EventStream` (SSE decoding, normalization) 
 back) → `Metered` (timing, usage, cost) → `Paced` (a throttled pace) → `Events` (SSE
 encoding) → hyper. A request leaves out the stages it does not need. When a consumer
 disconnects, hyper drops this chain, which cancels the upstream request and records
-status 499. Journal records go over a channel to a writer task that stores them in
-batches.
+status 499. The upstream client copies the bytes of each exchange to a `Tape` on the
+way, and `Metered` each chunk that the consumer gets. Journal records, with their
+attempts and bodies, go over a channel to a writer task that stores them in batches.
 
 ## Develop
 
@@ -432,6 +449,7 @@ systemd copies the credentials when the service starts, so after a key changes, 
 `systemctl restart slopfarm`. The database and the keys that slopfarm creates live in
 `/var/lib/slopfarm`. Consumers use `http://127.0.0.1:8484/v1` with a client's key.
 
-The dashboard has no authentication. Expose slopfarm only behind a reverse proxy that
-protects `/` and passes `/v1`. slopfarm disables proxy buffering for streams with
+The dashboard has no authentication, and it shows the bodies of requests, secrets
+included. Expose slopfarm only behind a reverse proxy that protects `/` and passes
+`/v1`. slopfarm disables proxy buffering for streams with
 `X-Accel-Buffering: no`.

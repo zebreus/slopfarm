@@ -19,6 +19,10 @@
 # [database]
 # path = "/var/lib/slopfarm/slopfarm.db"  # default: slopfarm.db in the state directory
 # keep_days = 90                          # default: keep records forever
+# The bodies of requests and answers on both sides of slopfarm, deduplicated and
+# compressed. Past the limit, the bodies of the oldest requests go first.
+# keep_days_body = 7                      # default: 7; 0 keeps none
+# body_limit_mb = 2000                    # default: 2000
 
 # A provider is an OpenAI-compatible API. Request its models as `<provider>/<model>`,
 # for example `ollama/qwen3.5:9b`.

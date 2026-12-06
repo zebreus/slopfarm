@@ -14,7 +14,8 @@ use slopfarm_types::{ErrorBody, ModelList};
 
 use crate::quota::Api;
 use crate::stream::{parse, read_json};
-use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Quota, Wire};
+use crate::tape::Track;
+use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Quota, Tape, Wire};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -38,6 +39,8 @@ pub struct Client {
     capabilities: Arc<Capabilities>,
     /// The API key, which each request carries as the dialect wants it.
     key: Option<Arc<str>>,
+    /// Where requests and their answers are recorded, if anywhere.
+    tape: Option<Tape>,
 }
 
 impl Client {
@@ -77,6 +80,7 @@ impl Client {
             dialect: Dialect::Generic,
             capabilities: Arc::default(),
             key: None,
+            tape: None,
         };
         Ok(client.with_dialect(Dialect::detect(base)))
     }
@@ -90,6 +94,13 @@ impl Client {
 
     pub fn dialect(&self) -> Dialect {
         self.dialect
+    }
+
+    /// Records the bodies of the requests that the client posts, and the bytes of their
+    /// answers, on the tape.
+    pub fn with_tape(mut self, tape: Tape) -> Self {
+        self.tape = Some(tape);
+        self
     }
 
     /// What the API supports; requests that need anything else fail with
@@ -162,8 +173,11 @@ impl Client {
         *request.stream_mut() = None;
         *request.stream_options_mut() = None;
         self.check(request, false)?;
-        self.timed(async { read_json(self.post(request).await?.into_body()).await })
-            .await
+        self.timed(async {
+            let (response, track) = self.post(request).await?;
+            read_json(response.into_body(), &track).await
+        })
+        .await
     }
 
     /// Sends a request and streams the response. It turns streaming on in the request;
@@ -176,17 +190,17 @@ impl Client {
     {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
-        let response = self.timed(self.post(request)).await?;
+        let (response, track) = self.timed(self.post(request)).await?;
         let json = response
             .headers()
             .get(CONTENT_TYPE)
             .is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
         if json {
             // The provider ignored the stream flag and answered in one piece.
-            let whole: E::Response = self.timed(read_json(response.into_body())).await?;
+            let whole: E::Response = self.timed(read_json(response.into_body(), &track)).await?;
             return Ok(EventStream::whole(E::into_chunk(whole)));
         }
-        Ok(EventStream::new(response.into_body(), self.idle_timeout))
+        Ok(EventStream::new(response.into_body(), self.idle_timeout, track))
     }
 
     /// Lists the models of the API.
@@ -212,7 +226,7 @@ impl Client {
 
     /// The body of a GET request.
     async fn get(&self, url: &str) -> Result<Bytes, Error> {
-        let response = self.execute(Method::GET, url, Full::default(), None).await?;
+        let response = (self.execute(Method::GET, url, Full::default(), None, &Track::default())).await?;
         Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
     }
 
@@ -221,23 +235,22 @@ impl Client {
     pub async fn stored(&self, method: Method, path_and_query: &str, body: Bytes) -> Result<Bytes, Error> {
         self.timed(async {
             let url = self.url(&format!("/chat/completions{path_and_query}"));
-            let response = self.execute(method, &url, Full::new(body), None).await?;
+            let response = (self.execute(method, &url, Full::new(body), None, &Track::default())).await?;
             Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
         })
         .await
     }
 
-    /// Posts a request as the dialect spells it.
-    async fn post<E: Wire>(&self, request: &E) -> Result<Response<Incoming>, Error> {
+    /// Posts a request as the dialect spells it, on the tape if there is one; the answer
+    /// and where its bytes go.
+    async fn post<E: Wire>(&self, request: &E) -> Result<(Response<Incoming>, Track), Error> {
         let spelled = request.spell(self.dialect);
         let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).map_err(Error::Encode)?;
-        self.execute(
-            Method::POST,
-            &self.url(E::PATH),
-            Full::from(body),
-            request.conversation(),
-        )
-        .await
+        let body = Bytes::from(body);
+        let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
+        let url = self.url(E::PATH);
+        let response = (self.execute(Method::POST, &url, Full::new(body), request.conversation(), &track)).await?;
+        Ok((response, track))
     }
 
     /// The URL of a path below the base URL.
@@ -257,6 +270,7 @@ impl Client {
         url: &str,
         body: Full<Bytes>,
         conversation: Option<u64>,
+        track: &Track,
     ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
         *request.method_mut() = method;
@@ -286,7 +300,9 @@ impl Client {
             return Ok(response);
         }
         let retry_after = response.headers().get(RETRY_AFTER).cloned();
-        let mut body = ErrorBody::from_bytes(&read_prefix(response.into_body(), ERROR_BODY_LIMIT).await);
+        let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
+        track.record(&bytes);
+        let mut body = ErrorBody::from_bytes(&bytes);
         if body.message.is_empty() {
             body.message = status.to_string();
         }

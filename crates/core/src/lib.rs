@@ -7,6 +7,7 @@
 //! line and a [`Record`] in the turso database.
 
 mod benchmarks;
+mod bodies;
 mod budget;
 mod config;
 mod cooldown;
@@ -22,6 +23,7 @@ mod recommend;
 mod secret;
 
 pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
+pub use bodies::{BodyUsage, Place};
 pub use budget::{BudgetStatus, Spending};
 pub use config::{
     ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, Price,
@@ -29,7 +31,7 @@ pub use config::{
 };
 pub use cooldown::Cooldown;
 pub use gateway::{Caller, Gateway};
-pub use journal::{Journal, ModelTotals, Record, Store, Totals};
+pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
 pub use pricing::ListedPrice;
 pub use quota::{Limits, ProviderQuota};
 pub use recommend::{

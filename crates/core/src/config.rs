@@ -8,6 +8,8 @@ use std::{env, fs, io};
 
 use serde::Deserialize;
 
+use crate::journal::Retention;
+
 /// The configuration that applies when there is no configuration file.
 pub const BUILTIN: &str = include_str!("builtin.toml");
 
@@ -130,6 +132,12 @@ pub struct Database {
     pub path: Option<PathBuf>,
     /// How many days records are kept. Without it, records are kept forever.
     pub keep_days: Option<u32>,
+    /// How many days the bodies of requests and answers are kept, on both sides of
+    /// slopfarm; 7 if not set, and 0 keeps none.
+    pub keep_days_body: Option<u32>,
+    /// How many MB the kept bodies may take, deduplicated and compressed; 2000 if not
+    /// set. Past it, the oldest go.
+    pub body_limit_mb: Option<u64>,
 }
 
 /// An OpenAI-compatible API.
@@ -308,11 +316,14 @@ impl Config {
             .unwrap_or_else(|| state_dir().join("slopfarm.db"))
     }
 
-    /// How long records are kept.
-    pub fn keep(&self) -> Option<Duration> {
-        self.database
-            .keep_days
-            .map(|days| Duration::from_secs(u64::from(days) * 24 * 60 * 60))
+    /// How long the journal keeps records and bodies, and how much room the bodies get.
+    pub fn retention(&self) -> Retention {
+        let days = |days: u32| Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+        Retention {
+            records: self.database.keep_days.map(days),
+            bodies: days(self.database.keep_days_body.unwrap_or(7)),
+            body_limit: self.database.body_limit_mb.unwrap_or(2000) * 1_000_000,
+        }
     }
 
     /// The file with the key of the named client.
@@ -429,7 +440,7 @@ mod tests {
         assert_eq!(config.providers["ollama"].base_url, "http://127.0.0.1:11434/v1");
         assert_eq!(config.providers["ollama"].timeout, 600);
         assert!(config.clients.is_empty());
-        assert_eq!(config.keep(), None);
+        assert_eq!(config.retention().records, None);
     }
 
     #[test]
@@ -450,13 +461,26 @@ mod tests {
         let config = Config::parse("[clients.alice]", Source::Builtin).unwrap();
         assert!(config.database_path().ends_with("slopfarm/slopfarm.db"));
         assert!(config.key_file("alice").ends_with("slopfarm/keys/alice"));
+        let day = Duration::from_secs(86_400);
+        let retention = Retention {
+            records: None,
+            bodies: 7 * day,
+            body_limit: 2_000_000_000,
+        };
+        assert_eq!(config.retention(), retention);
         let config = Config::parse(
-            "[database]\npath = \"/x.db\"\nkeep_days = 2\n[clients.a]\nkey_file = \"/k\"",
+            "[database]\npath = \"/x.db\"\nkeep_days = 2\nkeep_days_body = 0\nbody_limit_mb = 1\n\
+             [clients.a]\nkey_file = \"/k\"",
             Source::Builtin,
         )
         .unwrap();
         assert_eq!(config.database_path(), Path::new("/x.db"));
-        assert_eq!(config.keep(), Some(Duration::from_secs(2 * 86_400)));
+        let retention = Retention {
+            records: Some(2 * day),
+            bodies: Duration::ZERO,
+            body_limit: 1_000_000,
+        };
+        assert_eq!(config.retention(), retention);
         assert_eq!(config.key_file("a"), Path::new("/k"));
     }
 

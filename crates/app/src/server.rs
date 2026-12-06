@@ -7,15 +7,16 @@ use std::time::{Duration, SystemTime};
 use axum::Extension;
 use dioxus::cli_config;
 use slopfarm_core::{
-    BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, ModelTotals, RECOMMENDED, Recommender, Source,
+    BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, ModelTotals, Place, RECOMMENDED, Recommender, Source,
     Spending, Store, Tier, Usability,
 };
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{
-    BenchmarkRow, BenchmarksView, BudgetRow, CandidateRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow,
-    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, StepRow, Totals, WindowRow,
+    AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
+    Dashboard, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow, Setup, StepRow,
+    Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -93,7 +94,7 @@ fn init_logging(filter: &str) -> Result<(), BoxError> {
 
 async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     let store = Store::open(&config.database_path()).await?;
-    let (journal, writer) = store.journal(config.keep())?;
+    let (journal, writer) = store.journal(config.retention())?;
     let writer = tokio::spawn(writer);
     let gateway = Gateway::new(&config, journal, store.clone())?;
     let state = Arc::new(State::new(&config, &source, store, &gateway));
@@ -185,6 +186,8 @@ impl State {
                 .map(|(alias, targets)| (alias.clone(), targets.list().to_vec()))
                 .collect(),
             keep_days: config.database.keep_days,
+            keep_days_body: config.retention().bodies.as_secs() / 86_400,
+            body_limit_mb: config.retention().body_limit / 1_000_000,
         };
         Self {
             store,
@@ -218,7 +221,8 @@ impl State {
                 .recent(50)
                 .await?
                 .into_iter()
-                .map(|r| RequestRow {
+                .map(|(id, r)| RequestRow {
+                    id,
                     age_secs: now.duration_since(r.at).unwrap_or_default().as_secs(),
                     client: r.client.map(|c| c.to_string()),
                     endpoint: r.endpoint.into_owned(),
@@ -301,6 +305,56 @@ impl State {
                 None => None,
             },
             hidden: self.store.hidden_secrets().await?,
+            bodies: {
+                let usage = self.store.body_usage().await?;
+                BodiesView {
+                    requests: usage.requests,
+                    size: usage.size,
+                    stored: usage.stored,
+                    oldest_age_secs: (usage.oldest).map(|at| now.duration_since(at).unwrap_or_default().as_secs()),
+                }
+            },
+        })
+    }
+
+    /// The providers that a request went to, and its kept bodies.
+    pub async fn request(&self, id: i64) -> Result<RequestDetail, DatabaseError> {
+        let attempts = self.store.attempts(id).await?.into_iter();
+        let bodies = self.store.bodies(id).await?.into_iter();
+        Ok(RequestDetail {
+            attempts: attempts
+                .map(|a| AttemptRow {
+                    provider: a.provider.to_string(),
+                    model: a.model,
+                    effort: a.effort,
+                    status: a.status,
+                    error: a.error,
+                    duration_ms: a.duration.as_millis() as u64,
+                })
+                .collect(),
+            bodies: bodies
+                .map(|(place, size)| BodyRow {
+                    attempt: place.attempt,
+                    exchange: place.exchange,
+                    answer: place.answer,
+                    size,
+                })
+                .collect(),
+        })
+    }
+
+    /// A body as text; a JSON body pretty-printed.
+    pub async fn body(&self, request: i64, attempt: u32, exchange: u32, answer: bool) -> Result<String, DatabaseError> {
+        let place = Place {
+            request,
+            attempt,
+            exchange,
+            answer,
+        };
+        let body = self.store.body(place).await?;
+        Ok(match serde_json::from_slice::<serde_json::Value>(&body) {
+            Ok(json) => serde_json::to_string_pretty(&json).unwrap_or_default(),
+            Err(_) => String::from_utf8_lossy(&body).into_owned(),
         })
     }
 }

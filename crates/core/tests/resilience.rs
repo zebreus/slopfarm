@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Record, Store};
+use slopfarm_core::{Attempt, Place, Record, Retention, Store, Trail};
 
 use common::{Setup, events, json, serve, sse, temp_dir, text};
 
@@ -579,20 +579,83 @@ async fn old_records_are_pruned() {
         charged: None,
         throttled: false,
     };
+    // Each request went to a provider, and both sides' bodies are kept.
+    let trail = Trail {
+        attempts: vec![Attempt {
+            provider: "p".into(),
+            model: "m".into(),
+            effort: None,
+            status: 200,
+            error: None,
+            duration: Duration::ZERO,
+            exchanges: vec![slopfarm_upstream::Exchange {
+                request: Bytes::from_static(b"{\"to\": \"provider\"}"),
+                response: b"{}".to_vec(),
+            }],
+        }],
+        consumer: slopfarm_upstream::Exchange {
+            request: Bytes::from_static(b"{\"from\": \"consumer\"}"),
+            response: b"{}".to_vec(),
+        },
+    };
     let day = Duration::from_secs(86_400);
-    let (journal, writer) = store.journal(None).unwrap();
+    let retention = |records, bodies| Retention {
+        records,
+        bodies,
+        body_limit: u64::MAX,
+    };
+    let (journal, writer) = store.journal(retention(None, 10 * day)).unwrap();
     for age in [3 * day, day / 2, 2 * day] {
-        journal.record(record(age));
+        journal.record(record(age), trail.clone());
     }
     drop(journal);
     writer.await;
-    assert_eq!(store.recent(10).await.unwrap().len(), 3);
+    let ids: Vec<_> = store.recent(10).await.unwrap().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 3);
+    let store = &store;
+    let kept = |id| async move {
+        let attempts = store.attempts(id).await.unwrap().len();
+        let place = Place {
+            request: id,
+            attempt: 0,
+            exchange: 0,
+            answer: false,
+        };
+        (attempts, String::from_utf8(store.body(place).await.unwrap()).unwrap())
+    };
+    assert_eq!(kept(ids[0]).await, (1, "{\"from\": \"consumer\"}".into()));
 
-    let (journal, writer) = store.journal(Some(day)).unwrap();
-    drop(journal);
-    writer.await;
-    let left: Vec<_> = store.recent(10).await.unwrap().into_iter().map(|r| r.model).collect();
-    assert_eq!(left, ["43200s old"]);
+    // Records go after two and a half days, and their attempts and bodies with them.
+    let prune = |records, bodies| async move {
+        let (journal, writer) = store.journal(retention(Some(records), bodies)).unwrap();
+        drop(journal);
+        writer.await;
+    };
+    prune(2 * day + day / 2, 10 * day).await;
+    let left: Vec<_> = store
+        .recent(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(_, r)| r.model)
+        .collect();
+    assert_eq!(left, ["172800s old", "43200s old"]);
+    assert_eq!(
+        kept(ids[2]).await,
+        (0, String::new()),
+        "the attempts and bodies of a pruned record"
+    );
+    assert_eq!(store.body_usage().await.unwrap().requests, 2);
+
+    // Bodies go after a day and a half; the records stay.
+    prune(2 * day + day / 2, day + day / 2).await;
+    assert_eq!(
+        kept(ids[0]).await,
+        (1, String::new()),
+        "the bodies of a 2-day-old request"
+    );
+    assert_eq!(kept(ids[1]).await, (1, "{\"from\": \"consumer\"}".into()));
+    assert_eq!(store.body_usage().await.unwrap().requests, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

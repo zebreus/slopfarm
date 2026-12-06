@@ -23,6 +23,7 @@ mod offer;
 mod quota;
 mod sse;
 mod stream;
+mod tape;
 
 pub use client::Client;
 pub use dialect::{Dialect, flatten_text};
@@ -33,3 +34,4 @@ pub use normalize::{Choices, Normalize};
 pub use offer::Offer;
 pub use quota::{ModelLeft, Quota, Window};
 pub use stream::EventStream;
+pub use tape::{Exchange, Tape};

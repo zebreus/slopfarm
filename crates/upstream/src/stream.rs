@@ -11,6 +11,7 @@ use slopfarm_types::{ErrorBody, ErrorResponse};
 use tokio::time::{Instant, Sleep};
 
 use crate::sse::{Decoder, Event};
+use crate::tape::Track;
 use crate::{Error, Normalize};
 
 /// The chunks of a streamed response, decoded as soon as their bytes arrive.
@@ -31,6 +32,7 @@ enum Inner<T: Normalize> {
         state: State,
         /// What normalization remembers across chunks.
         normal: T::State,
+        track: Track,
     },
     /// A provider that ignored the stream flag and answered in one piece.
     Whole(Option<T>),
@@ -50,7 +52,7 @@ impl<T: Normalize> std::fmt::Debug for EventStream<T> {
 }
 
 impl<T: Normalize> EventStream<T> {
-    pub(crate) fn new(body: Incoming, idle_timeout: Duration) -> Self {
+    pub(crate) fn new(body: Incoming, idle_timeout: Duration, track: Track) -> Self {
         let inner = Inner::Events {
             body,
             decoder: Decoder::default(),
@@ -58,6 +60,7 @@ impl<T: Normalize> EventStream<T> {
             idle_timeout,
             state: State::Open,
             normal: T::State::default(),
+            track,
         };
         Self { inner }
     }
@@ -73,7 +76,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
     type Item = Result<T, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let (body, decoder, silence, idle_timeout, state, normal) = match &mut self.inner {
+        let (body, decoder, silence, idle_timeout, state, normal, track) = match &mut self.inner {
             Inner::Whole(chunk) => return Poll::Ready(chunk.take().map(Ok)),
             Inner::Events {
                 body,
@@ -82,7 +85,8 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
                 idle_timeout,
                 state,
                 normal,
-            } => (body, decoder, silence, *idle_timeout, state, normal),
+                track,
+            } => (body, decoder, silence, *idle_timeout, state, normal, &*track),
         };
         loop {
             let event = match state {
@@ -100,7 +104,11 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
                         *state = State::Done;
                         // Read the rest of the body if it is already there, so the
                         // connection goes back to the pool instead of being closed.
-                        while let Poll::Ready(Some(Ok(_))) = Pin::new(&mut *body).poll_frame(cx) {}
+                        while let Poll::Ready(Some(Ok(frame))) = Pin::new(&mut *body).poll_frame(cx) {
+                            if let Some(data) = frame.data_ref() {
+                                track.record(data);
+                            }
+                        }
                         return Poll::Ready(None);
                     }
                     Next::Item(Ok(mut chunk)) => {
@@ -120,6 +128,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
                 Poll::Ready(Some(Ok(frame))) => {
                     silence.as_mut().reset(Instant::now() + idle_timeout);
                     if let Some(data) = frame.data_ref() {
+                        track.record(data);
                         decoder.feed(data);
                     }
                 }
@@ -171,8 +180,9 @@ pub(crate) fn parse<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
 }
 
 /// Reads a whole JSON body.
-pub(crate) async fn read_json<T: DeserializeOwned + Normalize>(body: Incoming) -> Result<T, Error> {
+pub(crate) async fn read_json<T: DeserializeOwned + Normalize>(body: Incoming, track: &Track) -> Result<T, Error> {
     let bytes = body.collect().await.map_err(Error::Body)?.to_bytes();
+    track.record(&bytes);
     let mut whole: T = parse(&bytes)?;
     whole.normalize(&mut T::State::default());
     Ok(whole)

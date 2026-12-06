@@ -1,6 +1,7 @@
-//! The database, in turso: one record per request, the secrets hidden from providers,
-//! settings, the benchmarks of models and the providers' model lists. Its schema grows by
-//! the migrations in `migrations/`, which run when it opens.
+//! The database, in turso: one record per request with the providers it went to and,
+//! for a while, its bodies; the secrets hidden from providers, settings, the benchmarks
+//! of models and the providers' model lists. Its schema grows by the migrations in
+//! `migrations/`, which run when it opens.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
@@ -13,24 +14,28 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use slopfarm_upstream::Exchange;
 use tokio::sync::{mpsc, oneshot};
+use turso::params::IntoParams;
 use turso::{Connection, Database, Row};
 
+use crate::bodies;
 use crate::secret::random_hex;
 
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
+    include_str!("migrations/4_attempts_and_bodies.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
     prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled";
 
-/// How often old records are deleted.
+/// How often old records and bodies are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// How long a connection waits for another to release the database.
@@ -80,6 +85,43 @@ pub struct Record {
     pub throttled: bool,
 }
 
+/// A provider that a request went to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attempt {
+    pub provider: Arc<str>,
+    /// The model as the provider knows it.
+    pub model: String,
+    /// The effort that the routing model sent, if it picked the target.
+    pub effort: Option<String>,
+    /// As for the record: the HTTP status of the answer, and the error.
+    pub status: u16,
+    pub error: Option<String>,
+    pub duration: Duration,
+    /// What went over the wire, if bodies are kept.
+    pub exchanges: Vec<Exchange>,
+}
+
+/// What the journal keeps of a request beyond its record.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trail {
+    /// The providers it went to, in order.
+    pub attempts: Vec<Attempt>,
+    /// What the consumer sent and got, if bodies are kept: the answer whole, or each
+    /// chunk of a stream on a line of its own.
+    pub consumer: Exchange,
+}
+
+/// How long the journal keeps what it stores.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Retention {
+    /// How long records are kept; forever without.
+    pub records: Option<Duration>,
+    /// How long the bodies of requests and answers are kept; zero keeps none.
+    pub bodies: Duration,
+    /// How many bytes the kept bodies may take in the database.
+    pub body_limit: u64,
+}
+
 /// Totals over a time span.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Totals {
@@ -118,6 +160,8 @@ pub struct Store {
 #[derive(Debug, Clone)]
 pub struct Journal {
     records: mpsc::Sender<Entry>,
+    /// Whether bodies are kept.
+    bodies: bool,
 }
 
 impl Store {
@@ -158,12 +202,9 @@ impl Store {
     /// The key that placeholders of hidden secrets derive from, made on first use.
     pub(crate) async fn hiding_key(&self) -> Result<String, turso::Error> {
         let conn = self.connect()?;
-        let existing = {
-            let mut rows = conn
-                .query("SELECT value FROM settings WHERE name = 'hiding_key'", ())
-                .await?;
-            rows.next().await?.map(|row| row.get::<String>(0)).transpose()?
-        };
+        let existing = (first(&conn, "SELECT value FROM settings WHERE name = 'hiding_key'", ()).await?)
+            .map(|row| row.get::<String>(0))
+            .transpose()?;
         if let Some(key) = existing {
             return Ok(key);
         }
@@ -239,14 +280,18 @@ impl Store {
     }
 
     /// A journal and the writer that must run for its records to be stored. The
-    /// writer deletes records older than `keep`, at once and then every hour. It
+    /// writer deletes what is past its retention, at once and then every hour. It
     /// finishes once every clone of the journal is dropped and all its records are stored.
     pub fn journal(
         &self,
-        keep: Option<Duration>,
+        retention: Retention,
     ) -> Result<(Journal, impl Future<Output = ()> + Send + use<>), turso::Error> {
         let (records, received) = mpsc::channel(BACKLOG);
-        Ok((Journal { records }, write(self.connect()?, received, keep)))
+        let journal = Journal {
+            records,
+            bodies: !retention.bodies.is_zero(),
+        };
+        Ok((journal, write(self.connect()?, received, retention)))
     }
 
     /// The record of the completion with the given provider ID.
@@ -261,20 +306,44 @@ impl Store {
         rows.next().await?.as_ref().map(record).transpose()
     }
 
-    /// The latest records, newest first.
-    pub async fn recent(&self, limit: u32) -> Result<Vec<Record>, turso::Error> {
+    /// The latest records with their IDs, newest first.
+    pub async fn recent(&self, limit: u32) -> Result<Vec<(i64, Record)>, turso::Error> {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                format!("SELECT {COLUMNS} FROM requests ORDER BY id DESC LIMIT ?1"),
+                format!("SELECT {COLUMNS}, id FROM requests ORDER BY id DESC LIMIT ?1"),
                 (limit,),
             )
             .await?;
         let mut records = Vec::new();
         while let Some(row) = rows.next().await? {
-            records.push(record(&row)?);
+            records.push((row.get(20)?, record(&row)?));
         }
         Ok(records)
+    }
+
+    /// The providers that a request went to, in order, without their bodies.
+    pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT provider, model, effort, status, error, duration_ms FROM attempts WHERE request = ?1 ORDER BY n",
+                (request,),
+            )
+            .await?;
+        let mut attempts = Vec::new();
+        while let Some(row) = rows.next().await? {
+            attempts.push(Attempt {
+                provider: row.get::<String>(0)?.into(),
+                model: row.get(1)?,
+                effort: row.get(2)?,
+                status: row.get::<i64>(3)? as u16,
+                error: row.get(4)?,
+                duration: duration(row.get(5)?),
+                exchanges: Vec::new(),
+            });
+        }
+        Ok(attempts)
     }
 
     /// Totals of the records since `since`.
@@ -337,15 +406,20 @@ impl Store {
 /// What the journal hands to its writer.
 #[expect(clippy::large_enum_variant, reason = "the channel carries records; markers are rare")]
 enum Entry {
-    Record(Record),
+    Record(Record, Trail),
     /// Answered once the records handed over before are stored.
     Synced(oneshot::Sender<()>),
 }
 
 impl Journal {
+    /// Whether the bodies of requests and answers are kept.
+    pub fn keeps_bodies(&self) -> bool {
+        self.bodies
+    }
+
     /// Hands a record to the writer; drops it if the writer is far behind.
-    pub fn record(&self, record: Record) {
-        if self.records.try_send(Entry::Record(record)).is_err() {
+    pub fn record(&self, record: Record, trail: Trail) {
+        if self.records.try_send(Entry::Record(record, trail)).is_err() {
             tracing::warn!("the request journal is behind; dropping a record");
         }
     }
@@ -359,14 +433,14 @@ impl Journal {
     }
 }
 
-async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, keep: Option<Duration>) {
+async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, retention: Retention) {
     let mut batch = Vec::new();
     let mut next_prune = tokio::time::Instant::now();
     loop {
-        if let Some(keep) = keep
-            && tokio::time::Instant::now() >= next_prune
-        {
-            prune(&conn, keep).await;
+        if tokio::time::Instant::now() >= next_prune {
+            if let Err(error) = prune(&conn, retention).await {
+                tracing::error!(%error, "cannot delete old records and bodies");
+            }
             next_prune += PRUNE_INTERVAL;
         }
         tokio::select! {
@@ -375,10 +449,10 @@ async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, keep: Opti
                     return;
                 }
                 let mut synced = Vec::new();
-                let records: Vec<Record> = batch
+                let records: Vec<_> = batch
                     .drain(..)
                     .filter_map(|entry| match entry {
-                        Entry::Record(record) => Some(record),
+                        Entry::Record(record, trail) => Some((record, trail)),
                         Entry::Synced(waiter) => {
                             synced.push(waiter);
                             None
@@ -392,32 +466,40 @@ async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, keep: Opti
                     let _ = waiter.send(());
                 }
             }
-            _ = tokio::time::sleep_until(next_prune), if keep.is_some() => {}
+            _ = tokio::time::sleep_until(next_prune) => {}
         }
     }
 }
 
-/// Deletes the records older than `keep`.
-async fn prune(conn: &Connection, keep: Duration) {
-    let before = SystemTime::now() - keep;
-    match conn
-        .execute("DELETE FROM requests WHERE at < ?1", (millis(before),))
-        .await
-    {
-        Ok(0) => {}
-        Ok(deleted) => tracing::info!(deleted, "deleted old request records"),
-        Err(error) => tracing::error!(%error, "cannot delete old request records"),
+/// Deletes the bodies past their retention, and the records past theirs with their
+/// attempts and bodies.
+async fn prune(conn: &Connection, retention: Retention) -> Result<(), turso::Error> {
+    let now = SystemTime::now();
+    let before = |keep| now.checked_sub(keep).unwrap_or(UNIX_EPOCH);
+    let bodies = (retention.records).map_or(retention.bodies, |records| records.min(retention.bodies));
+    bodies::prune(conn, before(bodies), retention.body_limit).await?;
+    let Some(keep) = retention.records else { return Ok(()) };
+    let before = millis(before(keep));
+    conn.execute(
+        "DELETE FROM attempts WHERE request IN (SELECT id FROM requests WHERE at < ?1)",
+        (before,),
+    )
+    .await?;
+    let deleted = conn.execute("DELETE FROM requests WHERE at < ?1", (before,)).await?;
+    if deleted > 0 {
+        tracing::info!(deleted, "deleted old request records");
     }
+    Ok(())
 }
 
-async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error> {
+async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turso::Error> {
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
             "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
         ))
         .await?;
-    for r in batch {
+    for (r, trail) in batch {
         let tokens = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
         let values: Vec<turso::Value> = vec![
             millis(r.at).into(),
@@ -442,6 +524,29 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
             r.throttled.into(),
         ];
         insert.execute(values).await?;
+        let request = tx.last_insert_rowid();
+        for (n, attempt) in (1..).zip(&trail.attempts) {
+            let values: Vec<turso::Value> = vec![
+                request.into(),
+                n.into(),
+                (*attempt.provider).into(),
+                attempt.model.as_str().into(),
+                attempt.effort.as_deref().into(),
+                attempt.status.into(),
+                attempt.error.as_deref().into(),
+                (attempt.duration.as_millis() as i64).into(),
+            ];
+            tx.execute(
+                "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                values,
+            )
+            .await?;
+            for (exchange, bodies) in (0..).zip(&attempt.exchanges) {
+                bodies::store(&tx, request, n, exchange, bodies).await?;
+            }
+        }
+        bodies::store(&tx, request, 0, 0, &trail.consumer).await?;
     }
     tx.commit().await
 }
@@ -513,16 +618,10 @@ async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
         (),
     )
     .await?;
-    let done = {
-        let mut rows = conn
-            .query("SELECT coalesce(max(version), 0) FROM migrations", ())
-            .await?;
-        rows.next()
-            .await?
-            .map(|row| row.get::<i64>(0))
-            .transpose()?
-            .unwrap_or_default()
-    };
+    let done = (first(conn, "SELECT coalesce(max(version), 0) FROM migrations", ()).await?)
+        .map(|row| row.get::<i64>(0))
+        .transpose()?
+        .unwrap_or_default();
     if done > MIGRATIONS.len() as i64 {
         return Err(turso::Error::Error(format!(
             "the database ran migration {done}, but this slopfarm knows only {}",
@@ -541,6 +640,11 @@ async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
         tracing::info!(version, "migrated the database");
     }
     Ok(())
+}
+
+/// The first row of a query, if any.
+pub(crate) async fn first(conn: &Connection, sql: &str, params: impl IntoParams) -> Result<Option<Row>, turso::Error> {
+    conn.query(sql, params).await?.next().await
 }
 
 pub(crate) fn time(ms: i64) -> SystemTime {
@@ -589,7 +693,7 @@ mod tests {
         }
         for _ in 0..2 {
             let store = Store::open(&path).await.unwrap();
-            assert_eq!(migrations(&store).await, [1, 2, 3]);
+            assert_eq!(migrations(&store).await, [1, 2, 3, 4]);
             let conn = store.connect().unwrap();
             let mut rows = conn.query("SELECT cost, charged FROM requests", ()).await.unwrap();
             let row = rows.next().await.unwrap().unwrap();
@@ -602,15 +706,15 @@ mod tests {
         // A newer slopfarm ran a migration that this one does not know.
         let store = Store::open(&path).await.unwrap();
         (store.connect().unwrap())
-            .execute("INSERT INTO migrations (version, at) VALUES (4, 0)", ())
+            .execute("INSERT INTO migrations (version, at) VALUES (5, 0)", ())
             .await
             .unwrap();
         drop(store);
         let error = Store::open(&path).await.unwrap_err();
-        assert!(error.to_string().contains("ran migration 4"), "{error}");
+        assert!(error.to_string().contains("ran migration 5"), "{error}");
 
         let fresh = Store::open(&dir.join("fresh.db")).await.unwrap();
-        assert_eq!(migrations(&fresh).await, [1, 2, 3]);
+        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

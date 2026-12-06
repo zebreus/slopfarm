@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort};
-use slopfarm_upstream::{Dialect, Feature, Window};
+use slopfarm_upstream::{Client, Dialect, Feature, Tape, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -400,10 +400,11 @@ async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
     stream: bool,
+    tape: &Tape,
 ) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let mut reauthenticated = false;
     loop {
-        let client = provider.client.get();
+        let client = Client::clone(&provider.client.get()).with_tape(tape.clone());
         let produced = match stream {
             true => client
                 .stream(request)
@@ -502,6 +503,10 @@ impl<E: Emulate> Generate<E> for Gateway {
     async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         permit(caller.as_ref(), &model)?;
+        // What the consumer sent, before routing changes it.
+        let sent = (self.journal.keeps_bodies())
+            .then(|| serde_json::to_vec(&request).ok())
+            .flatten();
         // The routing model sends its targets an effort of its own: the consumer's, in
         // whatever spelling, or the nearest the target takes.
         let (targets, asked) = match &self.recommender {
@@ -539,6 +544,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 charged: None,
                 throttled: false,
             },
+            sent,
         );
         let (pace, hidden) = match self.prepare(&model, &targets, &mut request).await {
             Ok(prepared) => prepared,
@@ -588,13 +594,13 @@ impl<E: Emulate> Generate<E> for Gateway {
             }
             let pricing = self.pricing(provider, &upstream_model);
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
-            ticket.attempt(&provider.name, &upstream_model, pricing, routed);
+            let tape = ticket.attempt(&provider.name, &upstream_model, pricing, routed);
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
             if let Some(effort) = &effort {
                 request.set_effort(effort.clone());
             }
-            let error = match self.attempt(provider, &lacks, &mut request, stream).await {
+            let error = match self.attempt(provider, &lacks, &mut request, stream, &tape).await {
                 Ok((produced, mut ignored)) => {
                     self.cooldowns.answered(&target);
                     // The routing model picks the effort: it counts as ignored where the
@@ -635,6 +641,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                         Produced::Whole(mut response) => {
                             hidden.reveal(&mut response);
                             ticket.answer(&mut response);
+                            ticket.deliver(&response);
                             ticket.finish(Ok(()));
                             if let Some(pace) = &pace {
                                 pace.deliver(&response).await;
@@ -651,6 +658,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                     error
                 }
             };
+            ticket.fail(&error);
             if matches!(error.status.as_u16(), 402 | 403 | 429) {
                 self.quotas.outdate(&provider.name);
             }
@@ -808,6 +816,7 @@ impl Gateway {
         lacks: &[Feature],
         request: &mut E,
         stream: bool,
+        tape: &Tape,
     ) -> Result<(Produced<E>, Vec<String>), Error> {
         let client = provider.client.get();
         let mut capabilities = Cow::Borrowed(client.capabilities());
@@ -836,7 +845,7 @@ impl Gateway {
         let produced = if plan.copies > 1 {
             let copies = join_all((0..plan.copies).map(|_| {
                 let mut copy = target.clone();
-                async move { call(provider, &mut copy, upstream_streams).await }
+                async move { call(provider, &mut copy, upstream_streams, tape).await }
             }))
             .await;
             let copies = copies
@@ -857,7 +866,9 @@ impl Gateway {
                 Produced::Whole(merge(answers.collect()).expect("there are copies"))
             }
         } else {
-            call(provider, target, upstream_streams).await.map_err(upstream_error)?
+            call(provider, target, upstream_streams, tape)
+                .await
+                .map_err(upstream_error)?
         };
 
         // The answer in the form the consumer asked for, fixed as the plan says.

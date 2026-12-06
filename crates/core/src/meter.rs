@@ -3,21 +3,24 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_core::Stream;
+use serde::Serialize;
 use slopfarm_downstream::Error;
-use slopfarm_types::{Reported, Usage};
+use slopfarm_types::{ErrorResponse, Reported, Usage};
+use slopfarm_upstream::Tape;
 
 use crate::budget::Budgets;
 use crate::emulate::{Piece, Upstream};
 
 use crate::gateway::{Routed, upstream_error};
-use crate::journal::{Journal, Record};
+use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::pricing::Pricing;
 
 /// A request in progress. It completes its record when the request finishes, or
-/// when it is dropped because the consumer went away.
+/// when it is dropped because the consumer went away. It keeps the bodies on both
+/// sides if the journal does.
 #[derive(Debug)]
 pub(crate) struct Ticket {
     journal: Journal,
@@ -29,10 +32,16 @@ pub(crate) struct Ticket {
     /// How the routing model shows the answers of the model it went to last.
     routed: Option<Routed>,
     record: Option<Record>,
+    trail: Trail,
+    /// When the attempt in progress started, and the tape that records it.
+    trying: Option<(Instant, Tape)>,
 }
 
 impl Ticket {
-    pub(crate) fn new(journal: Journal, budgets: Arc<Budgets>, record: Record) -> Self {
+    /// A ticket for a request; `sent` is what the consumer sent, if bodies are kept.
+    pub(crate) fn new(journal: Journal, budgets: Arc<Budgets>, record: Record, sent: Option<Vec<u8>>) -> Self {
+        let mut trail = Trail::default();
+        trail.consumer.request = sent.unwrap_or_default().into();
         Self {
             journal,
             budgets,
@@ -40,18 +49,55 @@ impl Ticket {
             pricing: Pricing::default(),
             routed: None,
             record: Some(record),
+            trail,
+            trying: None,
         }
     }
 
-    /// Notes that the request goes to a provider, again if an earlier one failed.
-    pub(crate) fn attempt(&mut self, provider: &Arc<str>, model: &str, pricing: Pricing, routed: Option<Routed>) {
+    /// Notes that the request goes to a provider, again if an earlier one failed; the
+    /// tape to record what goes over the wire on.
+    pub(crate) fn attempt(
+        &mut self,
+        provider: &Arc<str>,
+        model: &str,
+        pricing: Pricing,
+        routed: Option<Routed>,
+    ) -> Tape {
         if let Some(record) = &mut self.record {
             record.provider = provider.clone();
             model.clone_into(&mut record.upstream_model);
             record.attempts += 1;
         }
+        self.trail.attempts.push(Attempt {
+            provider: provider.clone(),
+            model: model.to_owned(),
+            effort: routed.as_ref().map(|routed| routed.effort.to_string()),
+            status: 0,
+            error: None,
+            duration: Duration::ZERO,
+            exchanges: Vec::new(),
+        });
         self.pricing = pricing;
         self.routed = routed;
+        let tape = Tape::default();
+        self.trying = Some((Instant::now(), tape.clone()));
+        tape
+    }
+
+    /// Notes that the attempt in progress failed.
+    pub(crate) fn fail(&mut self, error: &Error) {
+        self.close(Err(error));
+    }
+
+    fn close(&mut self, result: Result<(), &Error>) {
+        let (Some((started, tape)), Some(attempt)) = (self.trying.take(), self.trail.attempts.last_mut()) else {
+            return;
+        };
+        attempt.duration = started.elapsed();
+        (attempt.status, attempt.error) = outcome(result);
+        if self.journal.keeps_bodies() {
+            attempt.exchanges = tape.take();
+        }
     }
 
     /// Notes that the request is answered at a throttled pace.
@@ -105,13 +151,32 @@ impl Ticket {
         }
     }
 
+    /// Notes what the consumer gets: the answer whole, or a chunk of a stream.
+    pub(crate) fn deliver(&mut self, piece: &impl Serialize) {
+        if !self.journal.keeps_bodies() || self.record.is_none() {
+            return;
+        }
+        let response = &mut self.trail.consumer.response;
+        if serde_json::to_writer(&mut *response, piece).is_ok() {
+            response.push(b'\n');
+        }
+    }
+
+    /// Completes the record with what the consumer gets in the end.
     pub(crate) fn finish(&mut self, result: Result<(), &Error>) {
+        if let Err(error) = result {
+            self.deliver(&ErrorResponse {
+                error: (*error.body).clone(),
+            });
+        }
+        self.end(result);
+    }
+
+    fn end(&mut self, result: Result<(), &Error>) {
+        self.close(result);
         let Some(mut record) = self.record.take() else { return };
         record.duration = self.started.elapsed();
-        (record.status, record.error) = match result {
-            Ok(()) => (200, None),
-            Err(error) => (error.status.as_u16(), Some(error.body.message.clone())),
-        };
+        (record.status, record.error) = outcome(result);
         let target = format!("{}/{}", record.provider, record.upstream_model);
         let finished = record.at + record.duration;
         (self.budgets).charge(&record.model, &target, finished, record.charged, record.cost);
@@ -135,7 +200,7 @@ impl Ticket {
             record.endpoint,
             record.status,
         );
-        self.journal.record(record);
+        self.journal.record(record, std::mem::take(&mut self.trail));
     }
 }
 
@@ -143,8 +208,16 @@ impl Drop for Ticket {
     fn drop(&mut self) {
         if self.record.is_some() {
             let gone = Error::new(http_499(), "cancelled", "the consumer went away");
-            self.finish(Err(&gone));
+            self.end(Err(&gone));
         }
+    }
+}
+
+/// The status and error that a result counts as.
+fn outcome(result: Result<(), &Error>) -> (u16, Option<String>) {
+    match result {
+        Ok(()) => (200, None),
+        Err(error) => (error.status.as_u16(), Some(error.body.message.clone())),
     }
 }
 
@@ -200,6 +273,7 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
                             continue;
                         }
                     }
+                    this.ticket.deliver(&chunk);
                     Some(Ok(chunk))
                 }
                 Some(Err(error)) => {
@@ -210,15 +284,17 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
                 }
                 None => {
                     this.done = true;
-                    this.ticket.finish(Ok(()));
-                    match (this.forward_usage, this.usage.take(), &this.template) {
+                    let last = match (this.forward_usage, this.usage.take(), &this.template) {
                         (true, Some(usage), Some(template)) => {
                             let mut last = template.empty_like();
                             *last.usage_mut() = Some(usage);
+                            this.ticket.deliver(&last);
                             Some(Ok(last))
                         }
                         _ => None,
-                    }
+                    };
+                    this.ticket.finish(Ok(()));
+                    last
                 }
             });
         }

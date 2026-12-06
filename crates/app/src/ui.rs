@@ -6,8 +6,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow, PriceRow, ProviderRow,
-    RecommendedView, RequestRow, Setup, Totals,
+    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow,
+    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -72,6 +72,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         day,
         models,
         recent,
+        bodies,
         budgets,
         limits,
         cooling,
@@ -118,7 +119,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !setup.clients.is_empty() {
                 Clients { clients: setup.clients.clone() }
             }
-            Requests { recent }
+            Requests { recent, bodies, keep_days_body: setup.keep_days_body, body_limit_mb: setup.body_limit_mb }
         }
         footer {
             div { class: "wrap",
@@ -126,8 +127,12 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                 code { "{setup.source}" }
                 ". To change anything, edit the file and restart slopfarm. "
                 match setup.keep_days {
-                    Some(days) => rsx! { "Requests are kept for {days} days." },
-                    None => rsx! { "Requests are kept forever." },
+                    Some(days) => rsx! { "Requests are kept for {days} days" },
+                    None => rsx! { "Requests are kept forever" },
+                }
+                match setup.keep_days_body {
+                    0 => rsx! { ", their bodies not at all." },
+                    days => rsx! { ", their bodies for {days} days and in at most {setup.body_limit_mb} MB." },
                 }
             }
         }
@@ -671,13 +676,29 @@ fn Models(models: Vec<ModelRow>) -> Element {
 }
 
 #[component]
-fn Requests(recent: Vec<RequestRow>) -> Element {
+fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, body_limit_mb: u64) -> Element {
+    // The request whose attempts and bodies are open.
+    let open = use_signal(|| None::<i64>);
+    let ratio = bodies.size as f64 / bodies.stored.max(1) as f64;
     rsx! {
         section { class: "card",
             h2 { "Recent requests" }
             if recent.is_empty() {
                 p { class: "muted", "No requests yet. Point a client at the base URL above." }
             } else {
+                p { class: "muted",
+                    if keep_days_body == 0 {
+                        "Click a request for the providers it went to. Bodies are not kept: keep_days_body is 0."
+                    } else if bodies.requests == 0 {
+                        "Click a request for the providers it went to and its bodies, which are kept for {keep_days_body} days."
+                    } else {
+                        "Click a request for the providers it went to and its bodies on both sides. The bodies of "
+                        {plural(bodies.requests, "request")}
+                        " since {age(bodies.oldest_age_secs.unwrap_or_default())} ago are kept: {size(bodies.size)} as they \
+                         went over the wire take {size(bodies.stored)} deduplicated and compressed, {ratio:.0}× less, \
+                         of at most {body_limit_mb} MB."
+                    }
+                }
                 div { class: "scroll",
                     table {
                         thead {
@@ -693,8 +714,8 @@ fn Requests(recent: Vec<RequestRow>) -> Element {
                             }
                         }
                         tbody {
-                            for (i, r) in recent.into_iter().enumerate() {
-                                Request { key: "{i}", r }
+                            for r in recent {
+                                Request { key: "{r.id}", r, open }
                             }
                         }
                     }
@@ -705,16 +726,13 @@ fn Requests(recent: Vec<RequestRow>) -> Element {
 }
 
 #[component]
-fn Request(r: RequestRow) -> Element {
+fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
     let tokens = |n: Option<u64>| n.map_or("–".into(), count);
-    let (class, label) = match r.status {
-        200..=299 => ("ok", r.status.to_string()),
-        499 => ("gone", "left".to_string()),
-        status => ("bad", status.to_string()),
-    };
     let routed = format!("{}/{}", r.provider, r.upstream_model);
+    let id = r.id;
+    let shown = open() == Some(id);
     rsx! {
-        tr {
+        tr { class: if shown { "row open" } else { "row" }, onclick: move |_| open.set((!shown).then_some(id)),
             td { class: "muted", "{age(r.age_secs)}" }
             td { "{r.client.as_deref().unwrap_or(\"–\")}" }
             td {
@@ -724,13 +742,106 @@ fn Request(r: RequestRow) -> Element {
                 if r.attempts > 1 { span { class: "chip", title: "providers tried", "fallback ×{r.attempts}" } }
                 if r.throttled { span { class: "chip", title: "answered at the pace of its used-up budget", "throttled" } }
             }
-            td { span { class: "status {class}", title: r.error.unwrap_or_default(), "{label}" } }
+            td { Status { status: r.status, error: r.error.clone() } }
             td { class: "num", "{tokens(r.prompt_tokens)} / {tokens(r.completion_tokens)}" }
             td { class: "num", {r.ttft_ms.map_or("–".into(), millis)} }
             td { class: "num", "{millis(r.duration_ms)}" }
             td { class: "num", {r.cost.map_or("–".into(), usd)} }
         }
+        if shown {
+            tr { class: "detail", td { colspan: "8", Trail { r: r.clone() } } }
+        }
     }
+}
+
+/// What a request went through: what the consumer sent and got, and each provider it
+/// went to, with the bodies that are kept.
+#[component]
+fn Trail(r: RequestRow) -> Element {
+    let id = r.id;
+    let detail = use_resource(move || api::request(id));
+    let chosen = use_signal(|| None::<BodyRow>);
+    let text = use_resource(move || {
+        let body = chosen();
+        async move {
+            match body {
+                Some(b) => api::body(id, b.attempt, b.exchange, b.answer)
+                    .await
+                    .map_err(|e| e.to_string()),
+                None => Ok(String::new()),
+            }
+        }
+    });
+    let detail = match detail() {
+        Some(Ok(detail)) => detail,
+        Some(Err(error)) => return rsx! { p { class: "muted", "Cannot load the request: {error}" } },
+        None => return rsx! { p { class: "muted", "Loading…" } },
+    };
+    let of =
+        |attempt: u32| -> Vec<BodyRow> { detail.bodies.iter().filter(|b| b.attempt == attempt).copied().collect() };
+    rsx! {
+        table { class: "trail",
+            thead { tr { th { "" } th { "Model" } th { "Effort" } th { "Status" } th { class: "num", "Duration" } th { "Bodies" } } }
+            tbody {
+                tr {
+                    td { class: "muted", "consumer" }
+                    td { code { "{r.model}" } }
+                    td {}
+                    td { Status { status: r.status, error: r.error.clone() } }
+                    td { class: "num", "{millis(r.duration_ms)}" }
+                    td { Bodies { bodies: of(0), chosen } }
+                }
+                for (n, a) in (1..).zip(detail.attempts.clone()) {
+                    tr { key: "{n}",
+                        td { class: "muted", "attempt {n}" }
+                        td { code { "{a.provider}/{a.model}" } }
+                        td { {a.effort.unwrap_or_default()} }
+                        td { Status { status: a.status, error: a.error } }
+                        td { class: "num", "{millis(a.duration_ms)}" }
+                        td { Bodies { bodies: of(n), chosen } }
+                    }
+                }
+            }
+        }
+        if chosen().is_some() {
+            match text() {
+                Some(Ok(text)) => rsx! { pre { class: "body", "{text}" } },
+                Some(Err(error)) => rsx! { p { class: "muted", "Cannot load the body: {error}" } },
+                None => rsx! { p { class: "muted", "Loading…" } },
+            }
+        }
+    }
+}
+
+/// Buttons that show the bodies of one side of a request.
+#[component]
+fn Bodies(bodies: Vec<BodyRow>, chosen: Signal<Option<BodyRow>>) -> Element {
+    if bodies.is_empty() {
+        return rsx! { span { class: "muted", "–" } };
+    }
+    rsx! {
+        for b in bodies {
+            button {
+                key: "{b.exchange}-{b.answer}",
+                class: if chosen() == Some(b) { "chip on" } else { "chip" },
+                onclick: move |_| chosen.set((chosen() != Some(b)).then_some(b)),
+                if b.answer { "answer" } else { "request" }
+                if b.exchange > 0 { " {b.exchange + 1}" }
+                " · {size(b.size)}"
+            }
+        }
+    }
+}
+
+/// An HTTP status, with the error on hover.
+#[component]
+fn Status(status: u16, error: Option<String>) -> Element {
+    let (class, label) = match status {
+        200..=299 => ("ok", status.to_string()),
+        499 => ("gone", "left".to_string()),
+        status => ("bad", status.to_string()),
+    };
+    rsx! { span { class: "status {class}", title: error.unwrap_or_default(), "{label}" } }
 }
 
 fn count(n: u64) -> String {
@@ -761,6 +872,16 @@ fn usd(amount: f64) -> String {
         format!("${amount:.2}")
     } else {
         format!("${amount:.0}")
+    }
+}
+
+/// A number of bytes, such as "840 B" or "12.5 kB".
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.2} GB", bytes as f64 / 1e9),
     }
 }
 

@@ -332,7 +332,7 @@ fn configuration_errors() {
             .unwrap()
             .block_on(Store::open(&temp_dir().join("db")))
             .unwrap();
-        let (journal, _writer) = store.journal(None).unwrap();
+        let (journal, _writer) = store.journal(config.retention()).unwrap();
         Gateway::new(&config, journal, store).unwrap_err().to_string()
     };
     assert!(invalid("[providers.x]\nbase_url = \"nope\"").contains("provider x"));
@@ -377,7 +377,7 @@ async fn streams_pass_without_buffering_over_tcp() {
     let base = serve(provider).await;
     let config = Config::parse(&format!("[providers.mock]\nbase_url = \"{base}\""), Source::Builtin).unwrap();
     let store = Store::open(&temp_dir().join("journal.db")).await.unwrap();
-    let (journal, writer) = store.journal(None).unwrap();
+    let (journal, writer) = store.journal(config.retention()).unwrap();
     tokio::spawn(writer);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}/v1", listener.local_addr().unwrap());

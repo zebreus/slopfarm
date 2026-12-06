@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
-use slopfarm_upstream::{Client, Dialect, Error};
+use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape};
 use tokio::sync::mpsc;
 
 use common::{chunk, request, serve};
@@ -157,8 +157,8 @@ async fn stream_survives_awkward_framing() {
     let pieces: Vec<String> = body.chars().map(String::from).collect();
     let base = serve(Router::new().route("/v1/chat/completions", post(move || async move { sse(pieces) }))).await;
 
-    let chunks: Vec<_> = Client::new(&base)
-        .unwrap()
+    let tape = Tape::default();
+    let chunks: Vec<_> = (Client::new(&base).unwrap().with_tape(tape.clone()))
         .stream(&mut request())
         .await
         .unwrap()
@@ -169,6 +169,12 @@ async fn stream_survives_awkward_framing() {
         .map(|c| c.unwrap().choices[0].delta.content.clone().unwrap())
         .collect();
     assert_eq!(contents, ["a", "b"]);
+    // The tape has the bytes as they came, whatever the decoder made of them.
+    let [Exchange { request, response }] = &tape.take()[..] else {
+        panic!("one exchange")
+    };
+    assert_eq!(serde_json::from_slice::<Value>(request).unwrap()["stream"], true);
+    assert_eq!(String::from_utf8_lossy(response), body);
 }
 
 #[tokio::test]
@@ -230,11 +236,14 @@ async fn error_status_with_text_body() {
         post(|| async { (StatusCode::BAD_GATEWAY, "<html>bad gateway</html>") }),
     ))
     .await;
-    let Err(Error::Api { status, body, .. }) = Client::new(&base).unwrap().send(&mut request()).await else {
+    let tape = Tape::default();
+    let client = Client::new(&base).unwrap().with_tape(tape.clone());
+    let Err(Error::Api { status, body, .. }) = client.send(&mut request()).await else {
         panic!()
     };
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body.message, "<html>bad gateway</html>");
+    assert_eq!(tape.take()[0].response, b"<html>bad gateway</html>");
 }
 
 #[tokio::test]

@@ -10,6 +10,8 @@ pub struct Dashboard {
     pub day: Totals,
     pub models: Vec<ModelRow>,
     pub recent: Vec<RequestRow>,
+    /// How much room the kept bodies take.
+    pub bodies: BodiesView,
     /// The budgets as they stand.
     pub budgets: Vec<BudgetRow>,
     /// What the providers report about the usage limits of their keys.
@@ -36,6 +38,10 @@ pub struct Setup {
     pub aliases: Vec<(String, Vec<String>)>,
     /// How many days records are kept; forever without.
     pub keep_days: Option<u32>,
+    /// How many days the bodies of requests and answers are kept; 0 keeps none.
+    pub keep_days_body: u64,
+    /// How many MB the kept bodies may take.
+    pub body_limit_mb: u64,
     pub prices: Vec<PriceRow>,
     /// Whether secrets are hidden from providers.
     pub hide_secrets: bool,
@@ -238,7 +244,21 @@ pub struct ModelRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BodiesView {
+    /// The requests whose bodies are kept.
+    pub requests: u64,
+    /// Bytes as they went over the wire.
+    pub size: u64,
+    /// Bytes in the database, deduplicated and compressed.
+    pub stored: u64,
+    /// Seconds since the oldest request with kept bodies arrived.
+    pub oldest_age_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestRow {
+    /// The ID of its record, for its details.
+    pub id: i64,
     /// Seconds since the request arrived.
     pub age_secs: u64,
     pub client: Option<String>,
@@ -261,7 +281,48 @@ pub struct RequestRow {
     pub throttled: bool,
 }
 
+/// The providers that a request went to, and the bodies kept on both sides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestDetail {
+    pub attempts: Vec<AttemptRow>,
+    pub bodies: Vec<BodyRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptRow {
+    pub provider: String,
+    pub model: String,
+    /// The effort that the routing model sent, if it picked the target.
+    pub effort: Option<String>,
+    pub status: u16,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BodyRow {
+    /// The attempt, from 1; 0 for what the consumer sent and got.
+    pub attempt: u32,
+    /// The HTTP request of the attempt, from 0.
+    pub exchange: u32,
+    /// Whether it is the answer rather than the request.
+    pub answer: bool,
+    /// Bytes as they went over the wire.
+    pub size: u64,
+}
+
 #[get("/api/dashboard", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
 pub async fn dashboard() -> Result<Dashboard> {
     Ok(state.dashboard().await?)
+}
+
+#[get("/api/requests/{id}", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
+pub async fn request(id: i64) -> Result<RequestDetail> {
+    Ok(state.request(id).await?)
+}
+
+/// A body as text, JSON pretty-printed.
+#[get("/api/requests/{id}/body?attempt&exchange&answer", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
+pub async fn body(id: i64, attempt: u32, exchange: u32, answer: bool) -> Result<String> {
+    Ok(state.body(id, attempt, exchange, answer).await?)
 }

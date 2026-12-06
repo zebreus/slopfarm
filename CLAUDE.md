@@ -26,13 +26,14 @@ files changed, and asks once per set of changes to fit them into the project.
 
 - `types`: the OpenAI wire types. `upstream`: the provider client; `Dialect` holds what each
   provider lacks, how it spells the API and whether it reports costs, `quota.rs` reads
-  the usage limits a provider reports, and `offer.rs` what its model list says about
-  each model. Provider-specific APIs stay in `upstream` behind
-  types that are the same for every provider. `downstream`: the API
+  the usage limits a provider reports, `offer.rs` what its model list says about each
+  model, and `tape.rs` records what goes over the wire. Provider-specific APIs stay in
+  `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits,
   cooldowns of targets that failed, the benchmarks of Artificial Analysis, the routing
-  model `slopfarm/recommended-option` (`recommend.rs`), the journal. `app`:
+  model `slopfarm/recommended-option` (`recommend.rs`), the journal with each request's
+  attempts and, deduplicated and compressed, its bodies (`bodies.rs`). `app`:
   command line, server and the Dioxus dashboard.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
