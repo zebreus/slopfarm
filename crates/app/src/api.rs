@@ -233,10 +233,18 @@ pub struct Totals {
 pub struct ModelRow {
     pub model: String,
     pub requests: u64,
-    /// The requests that failed.
+    /// The requests that failed, not counting those whose consumer went away.
     pub errors: u64,
     pub prompt_tokens: u64,
+    /// Of the prompt tokens, those read from the provider's prompt cache and those written
+    /// to it; none if no request reported them.
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
     pub completion_tokens: u64,
+    /// The median time to the first token, and the output tokens per second after it, of
+    /// the streams that succeeded at their first provider and were not throttled.
+    pub median_ttft_ms: Option<u64>,
+    pub output_per_second: Option<f64>,
     /// In USD.
     pub cost: f64,
     /// What the requests counted against the budgets of the models as requested, in USD.

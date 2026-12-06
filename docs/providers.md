@@ -151,7 +151,7 @@ Fireworks document and the gateway emulates exactly.
   messages.
 - Whether it takes the schema of any object that stands in for `json_object` in strict
   mode is not documented.
-- Prompt caching is not supported.
+- Prompt caching is not supported, and `usage.prompt_tokens_details` is always empty.
 - System and developer messages are hoisted and joined with newlines.
 
 ### Google Gemini — [OpenAI compatibility](https://aistudio.google.com/docs/openai)
@@ -310,6 +310,8 @@ Fireworks document and the gateway emulates exactly.
   effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`
   and `reasoning_tokens`, which `completion_tokens` includes. Messages and deltas carry
   `name: "MiniMax AI"` and `audio_content: ""`.
+- Usage reports no cache writes. Seen live on 2026-12-06: the same prompt of 6,055 tokens
+  sent twice had 180 tokens cached, then 6,052, which `prompt_tokens` includes.
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
 
@@ -352,6 +354,10 @@ Fireworks document and the gateway emulates exactly.
   key limited to 0 USD: `0.00 of 0.00 USD` and `0 of 1000 requests`.
 - Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
   `Retry-After` on 429 and 503.
+- [Usage](https://openrouter.ai/docs/use-cases/usage-accounting) has
+  `prompt_tokens_details.cache_write_tokens` next to `cached_tokens`, for models with
+  explicit caching and a price for cache writes (seen live on 2026-12-06, both 0 on a
+  free model). Its example counts the writes in `prompt_tokens`.
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort` and `supported_parameters`,
   which `slopfarm/recommended-option` reads. Seen on 2026-12-06: defaults differ by
@@ -413,6 +419,11 @@ Fireworks document and the gateway emulates exactly.
   Qwen3.8-Flash ignores a forced tool choice. Models hosted outside Europe and the
   United States, such as DeepSeek, need the Global region in the workspace's privacy
   settings, else 400. Usage comes in a last chunk without choices.
+- Usage reports cache writes as `prompt_tokens_details.cache_write_tokens` and again as
+  `cache_creation_input_tokens`, and `prompt_tokens` includes cache reads and writes.
+  Seen live on 2026-12-06 with Qwen3.8-Flash and `cache_control`: a prompt of 7,389
+  tokens wrote 7,372 to the cache, and the next request read them. Several models price
+  cache writes above input, such as Qwen3.8-Flash at 0.20 against 0.15 USD per million.
 
 ### Vercel AI Gateway — [chat completions](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions), [streaming](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/streaming), [reasoning](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
 
@@ -665,7 +676,9 @@ Whatever the provider sends, consumers get the OpenAI shape:
 - **Usage:** usage moves out of the chunks it came in (the last content chunk, every
   chunk, `x_groq.usage`) into one final chunk without choices, if the consumer asked
   for it. Cached tokens move from `cached_tokens` or `prompt_cache_hit_tokens` into
-  `prompt_tokens_details.cached_tokens`.
+  `prompt_tokens_details.cached_tokens`. The journal keeps the cached tokens and
+  `prompt_tokens_details.cache_write_tokens`; `prompt_tokens` includes both wherever
+  they are reported.
 - **Reasoning:** reasoning appears as both `reasoning` and `reasoning_content`, since
   clients read one or the other.
 - **Ignored stream flag:** a provider that ignores `"stream": true` and answers in one

@@ -93,6 +93,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         main { class: "wrap",
             Connect { setup: setup.clone() }
             Tiles { day }
+            Models { models }
             if let Some(view) = recommended {
                 Recommended { view }
             }
@@ -105,10 +106,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !cooling.is_empty() {
                 Cooling { cooling }
             }
-            div { class: "columns",
-                Providers { setup: setup.clone() }
-                Models { models }
-            }
+            Providers { setup: setup.clone() }
             div { class: "columns",
                 Prices { prices: setup.prices.clone(), providers: setup.providers.clone() }
                 Secrets { on: setup.hide_secrets, hidden }
@@ -358,23 +356,7 @@ fn Recommended(view: RecommendedView) -> Element {
             }
             p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} at list prices. {usable} of {total} candidates can answer now." }
             if !view.usage.is_empty() {
-                div { class: "scroll",
-                    table {
-                        thead { tr { th { "Answered by" } th { class: "num", "Requests" } th { class: "num", "Failed" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } th { class: "num", "At list price" } } }
-                        tbody {
-                            for u in view.usage {
-                                tr { key: "{u.model}",
-                                    td { code { "{u.model}" } }
-                                    td { class: "num", "{count(u.requests)}" }
-                                    td { class: "num", "{count(u.errors)}" }
-                                    td { class: "num", "{count(u.prompt_tokens)} / {count(u.completion_tokens)}" }
-                                    td { class: "num", "{usd(u.cost)}" }
-                                    td { class: "num", "{usd(u.charged)}" }
-                                }
-                            }
-                        }
-                    }
-                }
+                ModelTable { rows: view.usage, label: "Answered by", list_price: true }
             }
             div { class: "scroll",
                 table {
@@ -649,6 +631,7 @@ fn Clients(clients: Vec<ClientRow>) -> Element {
     }
 }
 
+/// The requests of the last 24 hours by the model as requested.
 #[component]
 fn Models(models: Vec<ModelRow>) -> Element {
     rsx! {
@@ -657,20 +640,71 @@ fn Models(models: Vec<ModelRow>) -> Element {
             if models.is_empty() {
                 p { class: "muted", "No requests yet." }
             } else {
-                table {
-                    thead { tr { th { "Model" } th { class: "num", "Requests" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } } }
-                    tbody {
-                        for m in models {
-                            tr { key: "{m.model}",
-                                td { code { "{m.model}" } }
-                                td { class: "num", "{count(m.requests)}" }
-                                td { class: "num", "{count(m.prompt_tokens)} / {count(m.completion_tokens)}" }
-                                td { class: "num", "{usd(m.cost)}" }
-                            }
-                        }
+                p { class: "muted",
+                    "Tokens counts prompts and completions. Input, Cached, Written and Output are their shares: new input, input read from the provider's prompt cache, input written to it, and output with its reasoning. "
+                    "A dash means that no provider reported the part, which then counts as new input. "
+                    "Failed leaves out requests whose consumer went away. "
+                    "First token is the median, and Out/s the output tokens per second after it, of the streams that succeeded at their first provider and were not throttled."
+                }
+                ModelTable { rows: models, label: "Model" }
+            }
+        }
+    }
+}
+
+/// Requests by model: how many failed, the shares of their tokens, how fast they were
+/// answered and what they cost; with `list_price`, also what they counted at list prices.
+#[component]
+fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] list_price: bool) -> Element {
+    rsx! {
+        div { class: "scroll",
+            table {
+                thead {
+                    tr {
+                        th { "{label}" }
+                        th { class: "num", "Requests" }
+                        th { class: "num", "Failed" }
+                        th { class: "num", "Tokens" }
+                        th { class: "num", "Input" }
+                        th { class: "num", "Cached" }
+                        th { class: "num", "Written" }
+                        th { class: "num", "Output" }
+                        th { class: "num", "First token" }
+                        th { class: "num", "Out/s" }
+                        th { class: "num", "Cost" }
+                        if list_price { th { class: "num", "At list price" } }
+                    }
+                }
+                tbody {
+                    for m in rows {
+                        ModelLine { key: "{m.model}", m, list_price }
                     }
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn ModelLine(m: ModelRow, list_price: bool) -> Element {
+    let all = m.prompt_tokens + m.completion_tokens;
+    let input = (m.prompt_tokens)
+        .saturating_sub(m.cached_tokens.unwrap_or(0))
+        .saturating_sub(m.cache_write_tokens.unwrap_or(0));
+    rsx! {
+        tr {
+            td { code { "{m.model}" } }
+            td { class: "num", "{count(m.requests)}" }
+            td { class: "num", "{count(m.errors)}" }
+            td { class: "num", "{count(all)}" }
+            td { class: "num", {share(Some(input), all)} }
+            td { class: "num", {share(m.cached_tokens, all)} }
+            td { class: "num", {share(m.cache_write_tokens, all)} }
+            td { class: "num", {share(Some(m.completion_tokens), all)} }
+            td { class: "num", {m.median_ttft_ms.map_or("–".into(), millis)} }
+            td { class: "num", {m.output_per_second.map_or("–".into(), |rate| format!("{rate:.0}"))} }
+            td { class: "num", "{usd(m.cost)}" }
+            if list_price { td { class: "num", "{usd(m.charged)}" } }
         }
     }
 }
@@ -863,6 +897,15 @@ fn plural(n: u64, noun: &str) -> String {
     }
 }
 
+/// A part of all tokens in whole percent, "<1%" below one; a dash if it was not reported.
+fn share(part: Option<u64>, all: u64) -> String {
+    match part.filter(|_| all > 0) {
+        None => "–".into(),
+        Some(part) if part > 0 && part * 100 < all => "<1%".into(),
+        Some(part) => format!("{:.0}%", part as f64 * 100.0 / all as f64),
+    }
+}
+
 /// An amount in USD; below a cent with two significant digits, as subscription keys
 /// and cheap models cost fractions of one.
 fn usd(amount: f64) -> String {
@@ -907,7 +950,23 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::usd;
+    use super::{share, usd};
+
+    #[test]
+    fn shares_are_whole_percents() {
+        let cases = [
+            (None, 100, "–"),
+            (Some(5), 0, "–"),
+            (Some(0), 100, "0%"),
+            (Some(1), 1000, "<1%"),
+            (Some(1), 100, "1%"),
+            (Some(666), 1000, "67%"),
+            (Some(100), 100, "100%"),
+        ];
+        for (part, all, text) in cases {
+            assert_eq!(share(part, all), text, "{part:?} of {all}");
+        }
+    }
 
     #[test]
     fn amounts_keep_two_significant_digits_below_a_cent() {

@@ -132,7 +132,9 @@ impl Ticket {
         if let Some(record) = &mut self.record {
             record.prompt_tokens = Some(usage.prompt_tokens);
             record.completion_tokens = Some(usage.completion_tokens);
-            record.cached_tokens = usage.prompt_tokens_details.as_ref().and_then(|d| d.cached_tokens);
+            let details = usage.prompt_tokens_details.as_ref();
+            record.cached_tokens = details.and_then(|d| d.cached_tokens);
+            record.cache_write_tokens = details.and_then(|d| d.cache_write_tokens);
             record.reasoning_tokens = usage
                 .completion_tokens_details
                 .as_ref()

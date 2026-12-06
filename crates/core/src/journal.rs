@@ -25,15 +25,20 @@ use crate::secret::random_hex;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
     include_str!("migrations/4_attempts_and_bodies.sql"),
+    include_str!("migrations/5_cache_writes.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
-    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled";
+    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled, \
+    cache_write_tokens";
+
+/// The requests that failed: those whose consumer went away count as left, not failed.
+const FAILED: &str = "status >= 400 AND status <> 499";
 
 /// How often old records and bodies are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -65,7 +70,9 @@ pub struct Record {
     pub error: Option<String>,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
+    /// The prompt tokens read from the provider's prompt cache, and those written to it.
     pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     /// Time to the first chunk of a stream.
     pub ttft: Option<Duration>,
@@ -140,10 +147,18 @@ pub struct Totals {
 pub struct ModelTotals {
     pub model: String,
     pub requests: u64,
-    /// The requests that failed.
+    /// The requests that failed, not counting those whose consumer went away.
     pub errors: u64,
     pub prompt_tokens: u64,
+    /// Of the prompt tokens, those read from the provider's prompt cache and those written
+    /// to it; none if no request reported them.
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
     pub completion_tokens: u64,
+    /// The median time to the first token, and the output tokens per second after it, of
+    /// the streams that succeeded at their first provider and were not throttled.
+    pub median_ttft: Option<Duration>,
+    pub output_per_second: Option<f64>,
     /// In USD, of the requests whose cost is known.
     pub cost: f64,
     /// What the requests counted against the budgets of the models as requested, in USD.
@@ -317,7 +332,7 @@ impl Store {
             .await?;
         let mut records = Vec::new();
         while let Some(row) = rows.next().await? {
-            records.push((row.get(20)?, record(&row)?));
+            records.push((row.get(21)?, record(&row)?));
         }
         Ok(records)
     }
@@ -351,25 +366,23 @@ impl Store {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT count(*), sum(status >= 400), sum(prompt_tokens), sum(completion_tokens), \
-                 avg(ttft_ms), avg(duration_ms), sum(cost) FROM requests WHERE at >= ?1",
+                format!(
+                    "SELECT count(*), sum({FAILED}), sum(prompt_tokens), sum(completion_tokens), \
+                     avg(ttft_ms), avg(duration_ms), sum(cost) FROM requests WHERE at >= ?1"
+                ),
                 (millis(since),),
             )
             .await?;
         let Some(row) = rows.next().await? else {
             return Ok(Totals::default());
         };
-        let mean = |idx| {
-            row.get::<Option<f64>>(idx)
-                .map(|ms| ms.map(|ms| Duration::from_secs_f64(ms / 1000.0)))
-        };
         Ok(Totals {
             requests: count(&row, 0)?,
             errors: count(&row, 1)?,
             prompt_tokens: count(&row, 2)?,
             completion_tokens: count(&row, 3)?,
-            mean_ttft: mean(4)?,
-            mean_duration: mean(5)?,
+            mean_ttft: mean_millis(&row, 4)?,
+            mean_duration: mean_millis(&row, 5)?,
             cost: usd(&row, 6)?,
         })
     }
@@ -378,11 +391,7 @@ impl Store {
     pub async fn models(&self, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
         let conn = self.connect()?;
         let mut rows = conn
-            .query(
-                "SELECT model, count(*) AS n, sum(status >= 400), sum(prompt_tokens), sum(completion_tokens), \
-                 sum(cost), sum(charged) FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
-                (millis(since),),
-            )
+            .query(format!("{} LIMIT 20", grouped("model", "")), (millis(since),))
             .await?;
         model_totals(&mut rows).await
     }
@@ -393,9 +402,7 @@ impl Store {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT provider || '/' || upstream_model AS target, count(*) AS n, sum(status >= 400), \
-                 sum(prompt_tokens), sum(completion_tokens), sum(cost), sum(charged) FROM requests \
-                 WHERE at >= ?1 AND model = ?2 AND attempts > 0 GROUP BY target ORDER BY n DESC",
+                grouped("provider || '/' || upstream_model", " AND model = ?2 AND attempts > 0"),
                 (millis(since), model),
             )
             .await?;
@@ -495,7 +502,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
-            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
         ))
         .await?;
     for (r, trail) in batch {
@@ -521,6 +528,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
             r.cost.into(),
             r.charged.into(),
             r.throttled.into(),
+            tokens(r.cache_write_tokens).into(),
         ];
         insert.execute(values).await?;
         let request = tx.last_insert_rowid();
@@ -551,7 +559,6 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
 }
 
 fn record(row: &Row) -> Result<Record, turso::Error> {
-    let tokens = |idx| row.get::<Option<i64>>(idx).map(|n| n.map(|n| n as u64));
     Ok(Record {
         at: time(row.get(0)?),
         client: row.get::<Option<String>>(1)?.map(Into::into),
@@ -562,10 +569,11 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         stream: row.get(6)?,
         status: row.get::<i64>(7)? as u16,
         error: row.get(8)?,
-        prompt_tokens: tokens(9)?,
-        completion_tokens: tokens(10)?,
-        cached_tokens: tokens(11)?,
-        reasoning_tokens: tokens(12)?,
+        prompt_tokens: tokens(row, 9)?,
+        completion_tokens: tokens(row, 10)?,
+        cached_tokens: tokens(row, 11)?,
+        cache_write_tokens: tokens(row, 20)?,
+        reasoning_tokens: tokens(row, 12)?,
         ttft: row.get::<Option<i64>>(13)?.map(duration),
         duration: duration(row.get(14)?),
         attempts: row.get(15)?,
@@ -576,7 +584,21 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
     })
 }
 
-/// The totals that a query grouped by model or target.
+/// The query of the records since ?1 that match `filter`, totalled by `key`, most used
+/// first.
+fn grouped(key: &str, filter: &str) -> String {
+    // Neither the wait for a throttled turn nor failed attempts are the provider's speed.
+    let fast = "status < 400 AND ttft_ms IS NOT NULL AND attempts = 1 AND NOT throttled";
+    format!(
+        "SELECT {key} AS grouped, count(*) AS n, sum({FAILED}), sum(prompt_tokens), sum(cached_tokens), \
+         sum(cache_write_tokens), sum(completion_tokens), \
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE {fast}), \
+         sum(completion_tokens) FILTER (WHERE {fast}) * 1000.0 / sum(duration_ms - ttft_ms) FILTER (WHERE {fast}), \
+         sum(cost), sum(charged) FROM requests WHERE at >= ?1{filter} GROUP BY grouped ORDER BY n DESC"
+    )
+}
+
+/// The totals of a query from `grouped`.
 async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso::Error> {
     let mut models = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -585,9 +607,13 @@ async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso:
             requests: count(&row, 1)?,
             errors: count(&row, 2)?,
             prompt_tokens: count(&row, 3)?,
-            completion_tokens: count(&row, 4)?,
-            cost: usd(&row, 5)?,
-            charged: usd(&row, 6)?,
+            cached_tokens: tokens(&row, 4)?,
+            cache_write_tokens: tokens(&row, 5)?,
+            completion_tokens: count(&row, 6)?,
+            median_ttft: mean_millis(&row, 7)?,
+            output_per_second: row.get(8)?,
+            cost: usd(&row, 9)?,
+            charged: usd(&row, 10)?,
         });
     }
     Ok(models)
@@ -596,6 +622,18 @@ async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso:
 /// A sum or count, which is NULL when there are no rows.
 pub(crate) fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
     Ok(row.get::<Option<i64>>(idx)?.unwrap_or(0).max(0) as u64)
+}
+
+/// A number of tokens, or a sum of them, which is NULL when none was reported.
+fn tokens(row: &Row, idx: usize) -> Result<Option<u64>, turso::Error> {
+    Ok(row.get::<Option<i64>>(idx)?.map(|n| n.max(0) as u64))
+}
+
+/// An average or median of milliseconds as a duration; NULL when there is none.
+fn mean_millis(row: &Row, idx: usize) -> Result<Option<Duration>, turso::Error> {
+    Ok(row
+        .get::<Option<f64>>(idx)?
+        .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)))
 }
 
 /// A sum of costs, which is NULL when no cost is known.
@@ -690,7 +728,7 @@ mod tests {
         }
         for _ in 0..2 {
             let store = Store::open(&path).await.unwrap();
-            assert_eq!(migrations(&store).await, [1, 2, 3, 4]);
+            assert_eq!(migrations(&store).await, [1, 2, 3, 4, 5]);
             let conn = store.connect().unwrap();
             let mut rows = conn.query("SELECT cost, charged FROM requests", ()).await.unwrap();
             let row = rows.next().await.unwrap().unwrap();
@@ -703,15 +741,141 @@ mod tests {
         // A newer slopfarm ran a migration that this one does not know.
         let store = Store::open(&path).await.unwrap();
         (store.connect().unwrap())
-            .execute("INSERT INTO migrations (version, at) VALUES (5, 0)", ())
+            .execute("INSERT INTO migrations (version, at) VALUES (6, 0)", ())
             .await
             .unwrap();
         drop(store);
         let error = Store::open(&path).await.unwrap_err();
-        assert!(error.to_string().contains("ran migration 5"), "{error}");
+        assert!(error.to_string().contains("ran migration 6"), "{error}");
 
         let fresh = Store::open(&dir.join("fresh.db")).await.unwrap();
-        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4]);
+        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4, 5]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn models_and_targets_total_tokens_failures_and_speed() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let answered = Record {
+            at: SystemTime::now(),
+            client: None,
+            endpoint: "/chat/completions".into(),
+            model: "m".into(),
+            provider: "p".into(),
+            upstream_model: "x".into(),
+            stream: false,
+            status: 200,
+            error: None,
+            prompt_tokens: Some(100),
+            completion_tokens: Some(10),
+            cached_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            ttft: None,
+            duration: Duration::from_millis(500),
+            attempts: 1,
+            response_id: None,
+            cost: None,
+            charged: None,
+            throttled: false,
+        };
+        let stream = |ttft, duration, completion| Record {
+            stream: true,
+            ttft: Some(Duration::from_millis(ttft)),
+            duration: Duration::from_millis(duration),
+            completion_tokens: Some(completion),
+            ..answered.clone()
+        };
+        let records = [
+            // Two streams that count for speed: 300 tokens in 3 s after the first.
+            Record {
+                prompt_tokens: Some(1000),
+                cached_tokens: Some(600),
+                cache_write_tokens: Some(200),
+                ..stream(100, 1100, 50)
+            },
+            stream(300, 2300, 250),
+            // Slow for reasons that are not the provider's: a throttled turn, and a first
+            // provider that failed.
+            Record {
+                throttled: true,
+                ..stream(30_000, 31_000, 10)
+            },
+            Record {
+                attempts: 2,
+                provider: "q".into(),
+                upstream_model: "y".into(),
+                ..stream(20_000, 20_500, 10)
+            },
+            answered.clone(),
+            // A consumer that left counts as neither failed nor fast.
+            Record {
+                status: 499,
+                ..stream(50, 60, 1)
+            },
+            Record {
+                status: 502,
+                ..stream(80, 90, 1)
+            },
+            // Refused before a provider.
+            Record {
+                status: 429,
+                attempts: 0,
+                prompt_tokens: None,
+                completion_tokens: None,
+                ..answered.clone()
+            },
+            Record {
+                model: "n".into(),
+                ..answered.clone()
+            },
+        ];
+        let batch: Vec<_> = records.into_iter().map(|r| (r, Trail::default())).collect();
+        insert(&store.connect().unwrap(), &batch).await.unwrap();
+
+        let since = SystemTime::now() - Duration::from_secs(60);
+        let summary = |totals: Vec<ModelTotals>| -> Vec<_> {
+            (totals.into_iter())
+                .map(|t| {
+                    let tokens = (
+                        t.prompt_tokens,
+                        t.cached_tokens,
+                        t.cache_write_tokens,
+                        t.completion_tokens,
+                    );
+                    let speed = (t.median_ttft.map(|d| d.as_millis()), t.output_per_second);
+                    (t.model, t.requests, t.errors, tokens, speed)
+                })
+                .collect()
+        };
+        assert_eq!(
+            summary(store.models(since).await.unwrap()),
+            [
+                (
+                    "m".into(),
+                    8,
+                    2,
+                    (1600, Some(600), Some(200), 332),
+                    (Some(200), Some(100.0))
+                ),
+                ("n".into(), 1, 0, (100, None, None, 10), (None, None)),
+            ]
+        );
+        assert_eq!(
+            summary(store.targets("m", since).await.unwrap()),
+            [
+                (
+                    "p/x".into(),
+                    6,
+                    1,
+                    (1500, Some(600), Some(200), 322),
+                    (Some(200), Some(100.0))
+                ),
+                ("q/y".into(), 1, 0, (100, None, None, 10), (None, None)),
+            ]
+        );
+        assert_eq!(store.totals(since).await.unwrap().errors, 2);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

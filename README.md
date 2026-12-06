@@ -6,7 +6,9 @@ back, chunk by chunk as it arrives. On the way it emulates what a provider lacks
 secrets from providers and keeps models and providers within rolling budgets and the
 limits that providers report. A read-only dashboard shows the configuration, the
 budgets, the providers' limits, benchmarks of models, what requests cost and the latest
-requests, with the providers they went to and their bodies on both sides.
+requests, with the providers they went to and their bodies on both sides. For each
+model, it shows how its tokens split into new input, cache reads, cache writes and
+output, and how fast and how reliably it answered.
 
 ## Use
 
@@ -286,7 +288,7 @@ part, get `400` with `code:
 again every 10 minutes. The database keeps each list as it was fetched last: at start,
 the routing model answers from those at once while it fetches them again, and a list
 that cannot be fetched counts as the one stored. The dashboard shows how much the model is used, by the targets
-that answered, with what the requests cost and what they counted at list prices, and
+that answered, with their token shares, their speed, what the requests cost and what they counted at list prices, and
 every candidate for requests without an effort: the effort it runs at, its benchmark or
 estimate, its cost per task, whether it can answer now, and how many conversations keep
 it; and the steps that estimates follow, with how many models each was learned from.
@@ -329,13 +331,20 @@ proxies keep the connection open.
 Log lines, including one line per request, go to the systemd journal when slopfarm runs
 as a service, and to stdout otherwise. In addition, each request leaves a record in a
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
-status, tokens, time to first token, duration, attempts, the provider's completion ID,
-the cost as it counts against budgets, multiplier included, and whether the answer was
-throttled. Requests refused before they reach a provider are recorded too, without a
-provider: an unknown or forbidden model, a used-up budget. Each provider that a request
-went to leaves an attempt: the target, the effort that the routing model sent, the
-status, the error and the duration. The dashboard reads this database. With
-`keep_days`, slopfarm deletes older records with their attempts at start and every hour.
+status, tokens, the prompt tokens read from and written to the provider's prompt cache,
+time to first token, duration, attempts, the provider's completion ID, the cost as it
+counts against budgets, multiplier included, and whether the answer was throttled.
+Requests refused before they reach a provider are recorded too, without a provider: an
+unknown or forbidden model, a used-up budget. Each provider that a request went to
+leaves an attempt: the target, the effort that the routing model sent, the status, the
+error and the duration. The dashboard reads this database. For each model as requested,
+it totals the last 24 hours: the requests, those that failed, the shares of new input,
+cache reads, cache writes and output in the tokens, and the cost. A consumer that went
+away does not count as a failure. The median time to the first token, and the output
+tokens per second after it, count only streams that succeeded at their first provider
+and were not throttled, so that neither a wait for a turn nor a failed provider counts.
+With `keep_days`, slopfarm deletes older records with their attempts at start and every
+hour.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
 set; 0 keeps none. On the consumer's side, they are the request as slopfarm read it and

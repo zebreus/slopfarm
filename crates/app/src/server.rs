@@ -413,7 +413,11 @@ fn model_row(m: ModelTotals) -> ModelRow {
         requests: m.requests,
         errors: m.errors,
         prompt_tokens: m.prompt_tokens,
+        cached_tokens: m.cached_tokens,
+        cache_write_tokens: m.cache_write_tokens,
         completion_tokens: m.completion_tokens,
+        median_ttft_ms: m.median_ttft.map(|d| d.as_millis() as u64),
+        output_per_second: m.output_per_second,
         cost: m.cost,
         charged: m.charged,
     }

@@ -490,6 +490,7 @@ pub(crate) fn add_usage(into: &mut Usage, more: &Usage) {
     if let Some(details) = &more.prompt_tokens_details {
         let into = into.prompt_tokens_details.get_or_insert_default();
         add(&mut into.cached_tokens, details.cached_tokens);
+        add(&mut into.cache_write_tokens, details.cache_write_tokens);
         add(&mut into.audio_tokens, details.audio_tokens);
     }
     if let Some(details) = &more.completion_tokens_details {
@@ -972,13 +973,17 @@ mod tests {
     }
 
     #[test]
-    fn reported_costs_add_up() {
+    fn reported_usage_and_costs_add_up() {
         let usage = |cost: f64| -> Usage {
-            serde_json::from_value(json!({"prompt_tokens": 1, "completion_tokens": 2, "cost": cost})).unwrap()
+            serde_json::from_value(json!({"prompt_tokens": 5, "completion_tokens": 2, "cost": cost,
+                "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1}}))
+            .unwrap()
         };
         let mut total = usage(0.25);
         add_usage(&mut total, &usage(0.5));
-        assert_eq!((total.prompt_tokens, total.completion_tokens), (2, 4));
+        assert_eq!((total.prompt_tokens, total.completion_tokens), (10, 4));
+        let details = total.prompt_tokens_details.unwrap();
+        assert_eq!((details.cached_tokens, details.cache_write_tokens), (Some(6), Some(2)));
         assert_eq!(total.cost, Some(0.75));
     }
 

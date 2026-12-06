@@ -523,6 +523,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 prompt_tokens: None,
                 completion_tokens: None,
                 cached_tokens: None,
+                cache_write_tokens: None,
                 reasoning_tokens: None,
                 ttft: None,
                 duration: Duration::ZERO,

@@ -39,7 +39,7 @@ fn provider(seen: Seen) -> Router {
                 seen.0.lock().unwrap().push((headers, body.0.clone()));
                 let model = body["model"].as_str().unwrap().to_owned();
                 let usage = json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10,
-                                   "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 1}});
+                                   "prompt_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 1}});
                 if body["stream"] == true {
                     let chunk = |content: &str| json!({"id": "1", "object": "chat.completion.chunk", "created": 1, "model": model,
                         "choices": [{"index": 0, "delta": {"content": content}}], "usage": null}).to_string();
@@ -124,9 +124,10 @@ async fn passes_requests_and_answers_through() {
             r.prompt_tokens,
             r.completion_tokens,
             r.cached_tokens,
+            r.cache_write_tokens,
             r.reasoning_tokens
         ),
-        (Some(7), Some(3), Some(4), Some(1))
+        (Some(7), Some(3), Some(4), Some(2), Some(1))
     );
     assert_eq!(r.endpoint, "/chat/completions");
     assert_eq!(records[1].model, "fast");
@@ -153,7 +154,10 @@ async fn streams_hide_usage_unless_asked() {
 
     let records = setup.records().await;
     for r in &records {
-        assert_eq!((r.status, r.stream, r.completion_tokens), (200, true, Some(3)));
+        assert_eq!(
+            (r.status, r.stream, r.completion_tokens, r.cache_write_tokens),
+            (200, true, Some(3), Some(2))
+        );
         assert!(r.ttft.is_some() && r.ttft <= Some(r.duration));
     }
 }
