@@ -65,9 +65,9 @@ GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana, Sentry,
 PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files, `.netrc`, JSON or YAML
 settings, bearer tokens and more. The list is
 [crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the rules
-of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). In JSON text, such as
-the arguments of a tool call, an escaped line break counts as a line break, so the
-secrets of a `.env` file that a tool call writes are found as well.
+of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). JSON text, such as
+the arguments of a tool call, is read with its escapes undone, so the secrets of a
+`.env` or settings file that a tool call writes are found as in the file.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then at least

@@ -230,15 +230,15 @@ impl Secrets {
     /// The secret parts of a text, without overlaps; the earlier kind wins.
     fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
         let lower = text.to_ascii_lowercase();
-        let unescaped = unescaped(text);
+        let read = Unescaped::new(text);
         let mut parts: Vec<(Range<usize>, &Kind)> = Vec::new();
         for kind in self.kinds.iter().filter(|kind| kind.looks_at(&lower)) {
-            for captures in kind.pattern.captures_iter(&unescaped) {
+            for captures in kind.pattern.captures_iter(&read.bytes) {
                 let found: Vec<Range<usize>> = kind
                     .groups
                     .iter()
                     .filter_map(|&group| captures.get(group))
-                    .map(|m| m.range())
+                    .map(|m| read.in_text(m.range()))
                     .collect();
                 let whole =
                     |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
@@ -365,26 +365,44 @@ fn entropy(text: &str) -> f64 {
         .sum()
 }
 
-/// The text as the kinds read it: an escaped line break or tab, as in JSON text such as
-/// tool call arguments, is white space, so that a secret after it starts a word and a
-/// line. It has the length of the text, so their ranges are the same.
-fn unescaped(text: &str) -> Vec<u8> {
-    let mut bytes = text.as_bytes().to_vec();
-    let mut escaped_until = 0;
-    for (at, _) in text.match_indices('\\') {
-        if at < escaped_until {
-            continue;
-        }
-        escaped_until = at + 2;
-        let space = match bytes.get(at + 1) {
-            Some(b'n') => b'\n',
-            Some(b'r') => b'\r',
-            Some(b't') => b'\t',
-            _ => continue,
+/// A text as the kinds read it: with the escapes of JSON text undone, so that in tool call
+/// arguments `\n` breaks a line and `\"` quotes a value, as in the file they write.
+struct Unescaped {
+    bytes: Vec<u8>,
+    /// The places in `bytes` of the escapes undone.
+    escapes: Vec<usize>,
+}
+
+impl Unescaped {
+    fn new(text: &str) -> Self {
+        let mut read = Self {
+            bytes: Vec::with_capacity(text.len()),
+            escapes: Vec::new(),
         };
-        bytes[at..at + 2].fill(space);
+        let mut bytes = text.as_bytes().iter();
+        while let Some(&byte) = bytes.next() {
+            let undone = match (byte, bytes.as_slice().first()) {
+                (b'\\', Some(b'n')) => b'\n',
+                (b'\\', Some(b'r')) => b'\r',
+                (b'\\', Some(b't')) => b'\t',
+                (b'\\', Some(&quoted @ (b'"' | b'\\' | b'/'))) => quoted,
+                _ => {
+                    read.bytes.push(byte);
+                    continue;
+                }
+            };
+            bytes.next();
+            read.escapes.push(read.bytes.len());
+            read.bytes.push(undone);
+        }
+        read
     }
-    bytes
+
+    /// Where a range of `bytes` is in the text.
+    fn in_text(&self, range: Range<usize>) -> Range<usize> {
+        let place = |at: usize| at + self.escapes.partition_point(|&escape| escape < at);
+        place(range.start)..place(range.end)
+    }
 }
 
 /// A text with the ranges replaced; the ranges are sorted and do not overlap.
@@ -909,7 +927,7 @@ mod tests {
             let lower = text.to_ascii_lowercase();
             for kind in &secrets.kinds {
                 assert!(
-                    kind.looks_at(&lower) || !kind.pattern.is_match(&unescaped(&text)),
+                    kind.looks_at(&lower) || !kind.pattern.is_match(&Unescaped::new(&text).bytes),
                     "{} finds a secret without its keywords in {text}",
                     kind.name
                 );
@@ -918,23 +936,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn escaped_line_breaks_separate_words_and_lines() {
+    async fn files_that_tool_calls_write_read_as_files() {
         let secrets = secrets().await;
         let p = |a: &str, b: &str| format!("{a}{b}");
-        let file = format!(
-            "A=1\n{}hunter2hunter2\n{}\n\t{}\n",
+        let env = format!(
+            "A=1\n{}hunter2hunter2\n{}\"{}\"\n{}\n\t{}\n",
             p("DB_PASS", "WORD="),
+            p("export API_TO", "KEN="),
+            fill(B62, 24, 43),
             p("gh", "p_") + &fill(B62, 36, 8),
             p("AK", "IA") + &fill(UPPER, 16, 6),
         );
-        let written = serde_json::to_string(&json!({"path": ".env", "content": file})).unwrap();
-        assert_eq!(kinds(&secrets, &file), ["env", "github", "aws_access_key"]);
-        assert_eq!(kinds(&secrets, &written), kinds(&secrets, &file), "{written}");
-        assert_eq!(
-            unescaped(r"a\nb\\nc\t"),
-            b"a\n\nb\\\\nc\t\t",
-            "an escaped backslash escapes no n"
-        );
+        let settings = format!("{{\n  \"client_{}\": \"{}\"\n}}\n", "secret", fill(B62, 24, 44));
+        assert_eq!(kinds(&secrets, &env), ["env", "env", "github", "aws_access_key"]);
+        assert_eq!(kinds(&secrets, &settings), ["assignment"]);
+        for file in [env, settings] {
+            let written = serde_json::to_string(&json!({"path": "f", "content": file})).unwrap();
+            assert_eq!(kinds(&secrets, &written), kinds(&secrets, &file), "{written}");
+            let mut hidden = Hidden::default();
+            let mut sent = json!(written);
+            secrets.hide_value(&mut sent, &mut hidden);
+            let sent = sent.as_str().unwrap();
+            assert!(serde_json::from_str::<Value>(sent).is_ok(), "{sent}");
+            assert_eq!(hidden.reveal_text(sent), Some(written));
+        }
+        let read = Unescaped::new(r#"a\nb\\nc\"d"#);
+        assert_eq!(read.bytes, b"a\nb\\nc\"d", "an escaped backslash escapes no n");
+        assert_eq!(read.in_text(6..8), 8..11, "a range takes the escapes in it");
     }
 
     #[tokio::test]
