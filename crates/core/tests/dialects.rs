@@ -342,10 +342,10 @@ fn opencode(b: &Value) -> Option<&'static str> {
 
 /// [Docs](https://ablitron.com/docs), and seen live on 2026-12-06: fields it does not take
 /// get 400, as do `n` above 1, both limits, limits outside 1 to 16,384, and audio and
-/// file parts; image URLs, more than four stops, `allowed_tools` and custom tools get
-/// 502. Without a limit, answers stop at 2,048 tokens; stops also cut the reasoning;
-/// `seed`, `logprobs` and message names are ignored; `tool_choice: "none"` swallows the
-/// answer, and Ablitron Pro ignores forced calls.
+/// file parts; image URLs, more than four stops, `allowed_tools`, custom tools and an
+/// empty tool list get 502. Without a limit, answers stop at 2,048 tokens; stops also cut
+/// the reasoning; `seed`, `logprobs` and message names are ignored; `tool_choice: "none"`
+/// swallows the answer, and Ablitron Pro ignores forced calls.
 fn ablitron(b: &Value) -> Option<&'static str> {
     let listed = [
         "model",
@@ -400,8 +400,8 @@ fn ablitron(b: &Value) -> Option<&'static str> {
         (
             b["tools"]
                 .as_array()
-                .is_some_and(|t| t.iter().any(|t| t["type"] != "function")),
-            "only function tools",
+                .is_some_and(|t| t.is_empty() || t.iter().any(|t| t["type"] != "function")),
+            "only function tools, at least one",
         ),
         (remote_images(b), "image URLs fail"),
         (
@@ -764,6 +764,7 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
             json!({"response_format": {"type": "json_schema", "json_schema": {"name": "o", "schema": {"type": "object"}}}}),
         ),
         ("tools", json!({"tools": [f]})),
+        ("empty_tools", json!({"tools": [], "messages": history})),
         ("strict_tools", json!({"tools": [strict]})),
         ("tool_choice_auto", json!({"tools": [f], "tool_choice": "auto"})),
         ("tool_choice_none", json!({"tools": [f], "tool_choice": "none"})),
