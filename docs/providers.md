@@ -817,6 +817,11 @@ and an empty `tools` list.
     OpenRouter's list names. `xhigh` went to Kimi at `high`, with `slopfarm-ignored`;
     `low` went to Gemini 4 Argon, estimated at 42 from its medium and high, since Kimi
     and MiniMax-M4 are estimated at 34 there.
+  - The best measured setting on 2026-12-06, same setup: 31 candidates, Gemini 4 Argon
+    at `high`, GPT-6.2 Astra at `xhigh` (as good as at `max`, and cheaper), Kimi K3.1
+    Pro and MiniMax-M4 at their defaults. Without an effort, Kimi K3.1 Pro answered on
+    Go with no `reasoning_effort` sent; `low` went to Kimi at `low`, and `xhigh` to Kimi
+    at `high`, with `slopfarm-ignored`.
   - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
     answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
     forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245
