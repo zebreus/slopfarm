@@ -97,9 +97,9 @@ impl Client {
     }
 
     /// Records the bodies of the requests that the client posts, and the bytes of their
-    /// answers, on the tape.
-    pub fn with_tape(mut self, tape: Tape) -> Self {
-        self.tape = Some(tape);
+    /// answers, on the tape if there is one.
+    pub fn with_tape(mut self, tape: Option<Tape>) -> Self {
+        self.tape = tape;
         self
     }
 

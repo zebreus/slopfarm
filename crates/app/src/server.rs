@@ -223,7 +223,7 @@ impl State {
                 .into_iter()
                 .map(|(id, r)| RequestRow {
                     id,
-                    age_secs: now.duration_since(r.at).unwrap_or_default().as_secs(),
+                    age_secs: secs(r.at, now),
                     client: r.client.map(|c| c.to_string()),
                     endpoint: r.endpoint.into_owned(),
                     model: r.model,
@@ -264,7 +264,7 @@ impl State {
                 .map(|p| {
                     let quota = p.quota.as_ref().ok();
                     LimitsRow {
-                        age: now.duration_since(p.at).unwrap_or_default().as_secs(),
+                        age: secs(p.at, now),
                         error: p.quota.as_ref().err().cloned(),
                         windows: (quota.into_iter().flat_map(|q| &q.windows))
                             .map(|w| WindowRow {
@@ -290,7 +290,7 @@ impl State {
                 .cooldowns()
                 .into_iter()
                 .map(|c| CoolingRow {
-                    seconds: c.until.duration_since(now).unwrap_or_default().as_secs(),
+                    seconds: secs(now, c.until),
                     target: c.target,
                     failures: c.failures,
                     reason: c.reason,
@@ -311,7 +311,7 @@ impl State {
                     requests: usage.requests,
                     size: usage.size,
                     stored: usage.stored,
-                    oldest_age_secs: (usage.oldest).map(|at| now.duration_since(at).unwrap_or_default().as_secs()),
+                    oldest_age_secs: usage.oldest.map(|at| secs(at, now)),
                 }
             },
         })
@@ -369,12 +369,9 @@ impl State {
     ) -> Result<RecommendedView, DatabaseError> {
         let status = recommender.status().await?;
         let usage = self.store.targets(RECOMMENDED, day).await?;
-        let seconds = |at: SystemTime| at.duration_since(now).unwrap_or_default().as_secs();
         Ok(RecommendedView {
             name: RECOMMENDED.into(),
-            age: status
-                .built
-                .map(|at| now.duration_since(at).unwrap_or_default().as_secs()),
+            age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
             candidates: (status.candidates.into_iter())
@@ -392,7 +389,7 @@ impl State {
                     cost: c.candidate.cost,
                     unusable: match c.usability {
                         Usability::Usable => None,
-                        Usability::Unusable { until, reason } => Some((reason, until.map(seconds))),
+                        Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),
                     },
                     best: c.best,
                     conversations: c.conversations,
@@ -422,19 +419,23 @@ fn model_row(m: ModelTotals) -> ModelRow {
     }
 }
 
+/// The whole seconds from one time to a later one; 0 if it is not later.
+fn secs(from: SystemTime, to: SystemTime) -> u64 {
+    to.duration_since(from).unwrap_or_default().as_secs()
+}
+
 /// The benchmarks for the dashboard: the 25 most intelligent models.
 async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> BenchmarksView {
     let status = benchmarks.status().await;
-    let since = |at: SystemTime| now.duration_since(at).unwrap_or_default().as_secs();
     BenchmarksView {
         version: status.version,
-        age: status.fetched.map(since),
+        age: status.fetched.map(|at| secs(at, now)),
         error: status.error,
         total: status.models.len(),
         current: status.models.iter().filter(|b| b.current).count(),
         top: (status.models.into_iter().take(25))
             .map(|b| BenchmarkRow {
-                unlisted: (!b.current).then(|| since(b.listed)),
+                unlisted: (!b.current).then(|| secs(b.listed, now)),
                 name: b.name,
                 creator: b.creator,
                 intelligence: b.intelligence,

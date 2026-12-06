@@ -625,13 +625,14 @@ async fn old_records_are_pruned() {
     };
     assert_eq!(kept(ids[0]).await, (1, "{\"from\": \"consumer\"}".into()));
 
-    // Records go after two and a half days, and their attempts and bodies with them.
+    // Records go after two and a half days, and their attempts and bodies with them: the
+    // configuration keeps bodies no longer than records.
     let prune = |records, bodies| async move {
         let (journal, writer) = store.journal(retention(Some(records), bodies)).unwrap();
         drop(journal);
         writer.await;
     };
-    prune(2 * day + day / 2, 10 * day).await;
+    prune(2 * day + day / 2, 2 * day + day / 2).await;
     let left: Vec<_> = store
         .recent(10)
         .await

@@ -319,9 +319,15 @@ impl Config {
     /// How long the journal keeps records and bodies, and how much room the bodies get.
     pub fn retention(&self) -> Retention {
         let days = |days: u32| Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+        let keep_days = self.database.keep_days;
         Retention {
-            records: self.database.keep_days.map(days),
-            bodies: days(self.database.keep_days_body.unwrap_or(7)),
+            records: keep_days.map(days),
+            bodies: days(
+                self.database
+                    .keep_days_body
+                    .unwrap_or(7)
+                    .min(keep_days.unwrap_or(u32::MAX)),
+            ),
             body_limit: self.database.body_limit_mb.unwrap_or(2000) * 1_000_000,
         }
     }
@@ -482,6 +488,9 @@ mod tests {
         };
         assert_eq!(config.retention(), retention);
         assert_eq!(config.key_file("a"), Path::new("/k"));
+        // Bodies go with their records at the latest.
+        let config = Config::parse("[database]\nkeep_days = 2", Source::Builtin).unwrap();
+        assert_eq!(config.retention().bodies, 2 * day);
     }
 
     #[test]

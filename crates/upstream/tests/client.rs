@@ -158,7 +158,7 @@ async fn stream_survives_awkward_framing() {
     let base = serve(Router::new().route("/v1/chat/completions", post(move || async move { sse(pieces) }))).await;
 
     let tape = Tape::default();
-    let chunks: Vec<_> = (Client::new(&base).unwrap().with_tape(tape.clone()))
+    let chunks: Vec<_> = (Client::new(&base).unwrap().with_tape(Some(tape.clone())))
         .stream(&mut request())
         .await
         .unwrap()
@@ -237,7 +237,7 @@ async fn error_status_with_text_body() {
     ))
     .await;
     let tape = Tape::default();
-    let client = Client::new(&base).unwrap().with_tape(tape.clone());
+    let client = Client::new(&base).unwrap().with_tape(Some(tape.clone()));
     let Err(Error::Api { status, body, .. }) = client.send(&mut request()).await else {
         panic!()
     };

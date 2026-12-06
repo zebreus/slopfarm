@@ -33,8 +33,9 @@ pub(crate) struct Ticket {
     routed: Option<Routed>,
     record: Option<Record>,
     trail: Trail,
-    /// When the attempt in progress started, and the tape that records it.
-    trying: Option<(Instant, Tape)>,
+    /// When the attempt in progress started, and the tape that records it if bodies are
+    /// kept.
+    trying: Option<(Instant, Option<Tape>)>,
 }
 
 impl Ticket {
@@ -55,14 +56,14 @@ impl Ticket {
     }
 
     /// Notes that the request goes to a provider, again if an earlier one failed; the
-    /// tape to record what goes over the wire on.
+    /// tape to record what goes over the wire on, if bodies are kept.
     pub(crate) fn attempt(
         &mut self,
         provider: &Arc<str>,
         model: &str,
         pricing: Pricing,
         routed: Option<Routed>,
-    ) -> Tape {
+    ) -> Option<Tape> {
         if let Some(record) = &mut self.record {
             record.provider = provider.clone();
             model.clone_into(&mut record.upstream_model);
@@ -79,7 +80,7 @@ impl Ticket {
         });
         self.pricing = pricing;
         self.routed = routed;
-        let tape = Tape::default();
+        let tape = self.journal.keeps_bodies().then(Tape::default);
         self.trying = Some((Instant::now(), tape.clone()));
         tape
     }
@@ -95,7 +96,7 @@ impl Ticket {
         };
         attempt.duration = started.elapsed();
         (attempt.status, attempt.error) = outcome(result);
-        if self.journal.keeps_bodies() {
+        if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
     }

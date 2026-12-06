@@ -38,7 +38,7 @@ impl Tape {
 }
 
 /// Where the bytes of an answer go: to its exchange on a tape, or nowhere.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Track(Option<(Tape, usize)>);
 
 impl Track {

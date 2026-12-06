@@ -1,4 +1,4 @@
-//! What the dashboard shows, and the server function that provides it.
+//! What the dashboard shows, and the server functions that provide it.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};

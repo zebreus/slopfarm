@@ -15,8 +15,11 @@ CREATE TABLE attempts (
 CREATE TABLE chunks (
     id INTEGER PRIMARY KEY,
     hash BLOB NOT NULL UNIQUE,
+    -- The bytes of the data; summed through its index, without reading the data.
+    size INTEGER NOT NULL,
     data BLOB NOT NULL
 );
+CREATE INDEX chunks_size ON chunks (size);
 -- The bodies of requests and answers, one row per chunk, in order. Attempt 0 is what
 -- the consumer sent and got; each exchange of an attempt is an HTTP request to its provider.
 CREATE TABLE bodies (

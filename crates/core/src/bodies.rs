@@ -13,7 +13,7 @@ use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use slopfarm_upstream::Exchange;
 use turso::Connection;
 
-use crate::journal::{Store, first, millis, time};
+use crate::journal::{self, Store, first, millis, time};
 
 /// The sizes of chunks: the least, the average and the most.
 const MIN: u32 = 2 * 1024;
@@ -76,8 +76,11 @@ async fn chunk(conn: &Connection, piece: &[u8]) -> Result<i64, turso::Error> {
         return row.get(0);
     }
     let data = compress_to_vec(piece, CompressionLevel::Fastest);
-    conn.execute("INSERT INTO chunks (hash, data) VALUES (?1, ?2)", (hash, data))
-        .await?;
+    conn.execute(
+        "INSERT INTO chunks (hash, size, data) VALUES (?1, ?2, ?3)",
+        (hash, data.len() as i64, data),
+    )
+    .await?;
     Ok(conn.last_insert_rowid())
 }
 
@@ -117,17 +120,12 @@ async fn collect(conn: &Connection) -> Result<u64, turso::Error> {
 
 /// The bytes that the chunks take.
 async fn stored(conn: &Connection) -> Result<u64, turso::Error> {
-    count(conn, "SELECT sum(length(data)) FROM chunks").await
+    count(conn, "SELECT sum(size) FROM chunks").await
 }
 
-/// The number that a query of a count or a sum gives; 0 for NULL.
+/// The number that a query of a count or a sum gives.
 async fn count(conn: &Connection, sql: &str) -> Result<u64, turso::Error> {
-    let row = first(conn, sql, ()).await?;
-    Ok(row
-        .map(|row| row.get::<Option<i64>>(0))
-        .transpose()?
-        .flatten()
-        .unwrap_or(0) as u64)
+    first(conn, sql, ()).await?.map_or(Ok(0), |row| journal::count(&row, 0))
 }
 
 impl Store {

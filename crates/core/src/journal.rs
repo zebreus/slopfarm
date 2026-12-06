@@ -150,7 +150,7 @@ pub struct ModelTotals {
     pub charged: f64,
 }
 
-/// The database: the records of requests, the hidden secrets, settings and benchmarks.
+/// The database.
 #[derive(Debug, Clone)]
 pub struct Store {
     db: Database,
@@ -476,8 +476,7 @@ async fn write(conn: Connection, mut received: mpsc::Receiver<Entry>, retention:
 async fn prune(conn: &Connection, retention: Retention) -> Result<(), turso::Error> {
     let now = SystemTime::now();
     let before = |keep| now.checked_sub(keep).unwrap_or(UNIX_EPOCH);
-    let bodies = (retention.records).map_or(retention.bodies, |records| records.min(retention.bodies));
-    bodies::prune(conn, before(bodies), retention.body_limit).await?;
+    bodies::prune(conn, before(retention.bodies), retention.body_limit).await?;
     let Some(keep) = retention.records else { return Ok(()) };
     let before = millis(before(keep));
     conn.execute(
@@ -595,7 +594,7 @@ async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso:
 }
 
 /// A sum or count, which is NULL when there are no rows.
-fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
+pub(crate) fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
     Ok(row.get::<Option<i64>>(idx)?.unwrap_or(0).max(0) as u64)
 }
 
@@ -609,7 +608,6 @@ fn duration(ms: i64) -> Duration {
     Duration::from_millis(ms.max(0) as u64)
 }
 
-/// A stored number of milliseconds since 1970 as a time.
 /// Runs the migrations that the database has not run yet, and records each. A database
 /// that ran more than this slopfarm knows comes from a newer one and is refused.
 async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
@@ -647,6 +645,7 @@ pub(crate) async fn first(conn: &Connection, sql: &str, params: impl IntoParams)
     conn.query(sql, params).await?.next().await
 }
 
+/// A stored number of milliseconds since 1970 as a time.
 pub(crate) fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + duration(ms)
 }

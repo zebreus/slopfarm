@@ -400,11 +400,11 @@ async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
     stream: bool,
-    tape: &Tape,
+    tape: Option<&Tape>,
 ) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let mut reauthenticated = false;
     loop {
-        let client = Client::clone(&provider.client.get()).with_tape(tape.clone());
+        let client = Client::clone(&provider.client.get()).with_tape(tape.cloned());
         let produced = match stream {
             true => client
                 .stream(request)
@@ -600,7 +600,10 @@ impl<E: Emulate> Generate<E> for Gateway {
             if let Some(effort) = &effort {
                 request.set_effort(effort.clone());
             }
-            let error = match self.attempt(provider, &lacks, &mut request, stream, &tape).await {
+            let error = match self
+                .attempt(provider, &lacks, &mut request, stream, tape.as_ref())
+                .await
+            {
                 Ok((produced, mut ignored)) => {
                     self.cooldowns.answered(&target);
                     // The routing model picks the effort: it counts as ignored where the
@@ -816,7 +819,7 @@ impl Gateway {
         lacks: &[Feature],
         request: &mut E,
         stream: bool,
-        tape: &Tape,
+        tape: Option<&Tape>,
     ) -> Result<(Produced<E>, Vec<String>), Error> {
         let client = provider.client.get();
         let mut capabilities = Cow::Borrowed(client.capabilities());

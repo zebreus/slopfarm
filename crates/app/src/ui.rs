@@ -791,7 +791,7 @@ fn Trail(r: RequestRow) -> Element {
                     td { class: "num", "{millis(r.duration_ms)}" }
                     td { Bodies { bodies: of(0), chosen } }
                 }
-                for (n, a) in (1..).zip(detail.attempts.clone()) {
+                for (n, a) in (1..).zip(detail.attempts) {
                     tr { key: "{n}",
                         td { class: "muted", "attempt {n}" }
                         td { code { "{a.provider}/{a.model}" } }

@@ -397,8 +397,6 @@ enum Step {
     Position(usize),
 }
 
-/// Calls `f` with every string of a value but URLs and binary data: images are fetched
-/// by their URL as it is, and base64 data is no text.
 /// Rewrites the strings of a JSON value but data; true if one changed.
 fn rewrite(value: &mut Value, mut f: impl FnMut(&str) -> Option<String>) -> bool {
     let mut changed = false;
@@ -422,6 +420,8 @@ fn rewrite_body(body: Bytes, f: impl FnMut(&str) -> Option<String>) -> Bytes {
     serde_json::to_vec(&value).map_or(body, Bytes::from)
 }
 
+/// Calls `f` with every string of a value but URLs and binary data: images are fetched
+/// by their URL as it is, and base64 data is no text.
 fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mut String)) {
     match value {
         Value::String(text) if !text.starts_with("data:") => f(path, text),
