@@ -53,8 +53,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # plan = true
 
 # Ablitron's abliterated models, on a plan that counts usage at list prices: on Starter,
-# 23 USD of it a month for 20 USD. slopfarm skips Ablitron at a used-up window, before
-# prepaid credit pays.
+# 23 USD of it a month for 20 USD. slopfarm skips Ablitron at a used-up window, which
+# keeps most requests off prepaid credit.
 # [providers.ablitron]
 # base_url = "https://ablitron.com/v1"
 # api_key_file = "/run/secrets/ablitron"

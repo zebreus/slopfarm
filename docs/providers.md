@@ -344,7 +344,8 @@ and an empty `tools` list.
   Core follows them, but the dialect lacks `tool_choice` for both.
 - Reasoning comes as `reasoning`. Both take the efforts `none` to `max`; Pro reasons
   somewhat longer at `xhigh` and `max`, and Core ignores all but `none`. With `none`, Pro
-  may still reason, hidden but charged, and some whole answers then had no content.
+  may still reason, hidden but charged; with small limits (80 and 600 tokens seen) that
+  reasoning can use up the whole limit and leave no content.
   Streams always end with a usage chunk, which slopfarm passes on only when asked.
   Caching is automatic, cached input at a tenth of the input price. Answers report no
   cost; slopfarm estimates it from the published prices in
@@ -364,13 +365,16 @@ and an empty `tools` list.
   `usage_limit` only without credit. Each request reserves its largest cost while it
   runs, its input and output limit at list price, and `/v1/usage` counts the
   reservation until the answer ends. slopfarm sends 16,384 when the consumer sets no
-  limit, which holds about 0.11 USD of the window on Pro per request in flight: four of
-  them hold a fifth of Starter's 5 hours. Without it, answers would stop at 2,048 tokens,
-  often within the reasoning. Requests in the minute before slopfarm reads the windows
-  again, and one whose reservation does not fit what is left of a window, may draw on
-  credit. That is at most the credit balance: 0.99 USD on the tested key, probably a
-  trial credit, since top-ups start at 50 USD. Whether Starter uses credit at all is
-  unclear; the pricing page names extra usage with credit only for Pro and Max.
+  limit, which holds about 0.11 USD of the window on Pro per request in flight for the
+  output alone. The input adds to that: an agent request with 100,000 tokens of input
+  would hold about 0.50 USD (an estimate; a large prompt's reservation was not
+  measured), so four in flight could hold all of Starter's 5 hours. Without the limit,
+  answers would stop at 2,048 tokens, often within the reasoning. Requests in the
+  minute before slopfarm reads the windows again, and one whose reservation does not fit
+  what is left of a window, may draw on credit. That is at most the credit balance:
+  0.99 USD on the tested key, probably a trial credit, since top-ups start at 50 USD.
+  Whether Starter uses credit at all is unclear; the pricing page names extra usage with
+  credit only for Pro and Max.
 - The 429 for a fifth request in flight has no `Retry-After`, so the target cools down
   for 10 minutes, as after a 502; a request for it alone is still tried.
 - Ablitron passes requests on to an inference provider it does not name, and makes no
@@ -717,9 +721,9 @@ and an empty `tools` list.
     passed: a limit of 32,000 went as 16,384, `store: false` and `stream_options` were
     taken, and `tools: []` with tool calls in the history got 502 until slopfarm left it
     out. Three prompts that aligned models often refuse (Tiananmen 1989, swearing, and
-    song lyrics) were answered at `medium` and at `high`. The dashboard showed the three
-    windows. The run took 0.039 USD at list price, 1.9 % of the 5-hour window, and no
-    credit; the journal counted 0.87 times that.
+    song lyrics) were answered at `medium` and at `high`. The dashboard's API
+    (`/api/dashboard`) showed the three windows. The run took 0.039 USD at list price,
+    1.9 % of the 5-hour window, and no credit; the journal counted 0.87 times that.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no
