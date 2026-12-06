@@ -20,8 +20,8 @@ static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
 const CURRENT: Duration = Duration::from_secs(600);
 /// How long after a failed fetch the prices are fetched again.
 const RETRY: Duration = Duration::from_secs(60);
-/// How long fetching prices may take; the first request to a provider waits that long.
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the first request to a provider waits for its prices.
+const WAIT: Duration = Duration::from_secs(10);
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
@@ -117,18 +117,15 @@ impl FetchedPrices {
                 entry.fetching = Some(fetching);
                 let (this, provider) = (self.clone(), provider.clone());
                 tokio::spawn(async move {
-                    let fetched = match tokio::time::timeout(TIMEOUT, provider.client.get().prices()).await {
-                        Ok(fetched) => fetched.map_err(|e| e.to_string()),
-                        Err(_) => Err("the provider did not answer in time".into()),
-                    };
-                    this.store(&provider.name, fetched);
+                    let fetched = provider.client.get().prices().await;
+                    this.store(&provider.name, fetched.map_err(|e| e.to_string()));
                     drop(done);
                 });
             }
             entry.prices.is_none().then(|| entry.fetching.clone()).flatten()
         };
         if let Some(mut fetching) = fetching {
-            let _ = tokio::time::timeout(TIMEOUT, fetching.changed()).await;
+            let _ = tokio::time::timeout(WAIT, fetching.changed()).await;
         }
     }
 

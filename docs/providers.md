@@ -808,6 +808,12 @@ and an empty `tools` list.
     song lyrics) were answered at `medium` and at `high`. The dashboard's API
     (`/api/dashboard`) showed the three windows. The run took 0.039 USD at list price,
     1.9 % of the 5-hour window, and no credit; the journal counted 0.87 times that.
+  - OpenLux on 2026-12-06 with a key of fixed groups and an upstream budget: the first
+    request waited 8 s for the price list, 30 models for the key; `gpt-6.1-terra`
+    answered whole, streamed and through an alias whose first target, `gpt-4.1-mini`,
+    has no price and was skipped without a request. slopfarm counted 32.5 units of
+    1/500,000 USD and the key's spending grew by 32, which OpenLux rounds per request.
+    The dashboard showed the prices and what the key spent.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no
