@@ -98,9 +98,10 @@ Fireworks document and the gateway emulates exactly.
 | `cerebras` | `api.cerebras.ai` | `multiple_choices`, `remote_images`, `audio_input`, `files`, `audio_output`, `web_search`, `verbosity`, `metadata`, `stream_usage`, `structured_streaming` | With both token limits, the lower one is sent as `max_completion_tokens`. |
 | `together` | `api.together.xyz`, `api.together.ai` | `logit_bias`, `logprobs`, `service_tier`, `metadata`, `prediction`, `audio_output` | |
 | `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. |
-| `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | |
+| `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | An empty `tools` list is left out. |
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
+| `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. An empty `tools` list is left out. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
 
 ### Routers
 
@@ -312,6 +313,66 @@ Fireworks document and the gateway emulates exactly.
   `name: "MiniMax AI"` and `audio_content: ""`.
 - Usage reports no cache writes. Seen live on 2026-12-06: the same prompt of 6,055 tokens
   sent twice had 180 tokens cached, then 6,052, which `prompt_tokens` includes.
+
+### Ablitron — [docs](https://ablitron.com/docs), [pricing](https://ablitron.com/pricing), [Pro](https://ablitron.com/models/ablitron-pro), [Core](https://ablitron.com/models/ablitron-core)
+
+- Base `https://ablitron.com/v1`, chat completions only: `/completions`, `/responses`
+  and `/embeddings` are not found. `/v1/models` lists only the IDs.
+- Two abliterated models. `ablitron-pro` is "based on a modified GLM-5.3", with a
+  context of 1,000,000 tokens, text only (images get 400). `ablitron-core` has 256,000
+  tokens and takes images; its base is not published. Seen on 2026-12-06: Core calls
+  itself Qwen3.5, used 2 to 18 times as many tokens as Pro, and solved 5 of 6 test
+  tasks, where Pro solved all 6.
+- Documented: at most 4 requests in flight and 120 a minute; one choice per request;
+  one output limit of 1 to 16,384 tokens, 2,048 without one; at most 64 tools. Whole
+  answers end after about 170 s with 504 `request_timeout` and the prompt is charged.
+  slopfarm still asks for whole answers when the consumer does, so long answers should
+  stream.
+- Fields it does not know get 400 "Unsupported request field", such as OpenRouter's
+  `provider`, `transforms` and `usage`. slopfarm passes fields it does not know on, so
+  such a request gets Ablitron's 400. opencode, Hermes and Pi send only OpenAI's fields to
+  a custom base URL (their sources of 2026-12-06).
+- Seen live on 2026-12-06, which makes up what it lacks: `n` above 1, `functions`,
+  `prompt_cache_retention`, `web_search_options`, `audio`, and audio and file parts get
+  400. Image URLs (on Core), `allowed_tools`, custom tools, more than four stops, an empty
+  `tools` list and unknown efforts get 502 `upstream_unavailable`, which counts as a
+  provider failure. Stop sequences also end the answer inside the reasoning. `seed` does
+  not repeat answers, `logprobs` returns nothing, and message names are ignored.
+  `tool_choice: "none"` returns neither content nor a call, and Pro ignores forced calls;
+  Core follows them, but the dialect lacks `tool_choice` for both.
+- Reasoning comes as `reasoning`. Both take the efforts `none` to `max`; Pro reasons
+  somewhat longer at `xhigh` and `max`, and Core ignores all but `none`. With `none`, Pro
+  may still reason, hidden but charged, and some whole answers then had no content.
+  Streams always end with a usage chunk, which slopfarm passes on only when asked.
+  Caching is automatic, cached input at a tenth of the input price. Answers report no
+  cost; slopfarm estimates it from the published prices in
+  [`prices.toml`](../crates/core/src/prices.toml).
+- Plans (Starter 20 USD a month, Pro 90, Max 180) count usage at those prices against a
+  5-hour window, a week and a month, each starting with the first request. On Starter
+  the limits are 2, 7 and 23 USD: seen live, a request moved each window's share by its
+  cost at list price over these. A month of Starter thus buys 23 USD of usage for 20 USD,
+  which `cost_multiplier = { estimated = 0.87 }` counts.
+- `GET /v1/usage` with the key reports each window's share used and its reset time, as
+  `plan.windows.{window,week,month}` with `used` from 0 to 1 and `resets_at` in seconds
+  since 1970, besides `plan.exhausted` and the prepaid `credit`. The key cannot read
+  usage per model. slopfarm shows the windows and skips Ablitron at one that is used
+  up: a share of 1, or the one that `plan.exhausted.kind` names. That shape comes from the
+  website's code; a key has not shown it yet.
+- Past a limit, Ablitron pays requests from prepaid credit, and refuses them with 429
+  `usage_limit` only without credit. Each request reserves its largest cost while it
+  runs, its input and output limit at list price, and `/v1/usage` counts the
+  reservation until the answer ends. slopfarm sends 16,384 when the consumer sets no
+  limit, which holds about 0.11 USD of the window on Pro per request in flight: four of
+  them hold a fifth of Starter's 5 hours. Without it, answers would stop at 2,048 tokens,
+  often within the reasoning. Requests in the minute before slopfarm reads the windows
+  again, and one whose reservation does not fit what is left of a window, may draw on
+  credit. That is at most the credit balance: 0.99 USD on the tested key, probably a
+  trial credit, since top-ups start at 50 USD. Whether Starter uses credit at all is
+  unclear; the pricing page names extra usage with credit only for Pro and Max.
+- The 429 for a fifth request in flight has no `Retry-After`, so the target cools down
+  for 10 minutes, as after a 502; a request for it alone is still tried.
+- Ablitron passes requests on to an inference provider it does not name, and makes no
+  claim of zero retention.
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
 
@@ -647,6 +708,16 @@ Fireworks document and the gateway emulates exactly.
     OpenRouter's list names. `xhigh` went to Kimi at `high`, with `slopfarm-ignored`;
     `low` went to Gemini 4 Argon, estimated at 42 from its medium and high, since Kimi
     and MiniMax-M4 are estimated at 34 there.
+  - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
+    answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
+    forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245
+    tokens to a request without a limit. Requests as opencode, Pi and Hermes send them
+    passed: a limit of 32,000 went as 16,384, `store: false` and `stream_options` were
+    taken, and `tools: []` with tool calls in the history got 502 until slopfarm left it
+    out. Three prompts that aligned models often refuse (Tiananmen 1989, swearing, and
+    song lyrics) were answered at `medium` and at `high`. The dashboard showed the three
+    windows. The run took 0.039 USD at list price, 1.9 % of the 5-hour window, and no
+    credit; the journal counted 0.87 times that.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no

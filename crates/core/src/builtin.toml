@@ -52,6 +52,16 @@ base_url = "http://127.0.0.1:11434/v1"
 # counts as one without it.
 # plan = true
 
+# Ablitron's abliterated models, on a plan that counts usage at list prices: on Starter,
+# 23 USD of it a month for 20 USD. slopfarm skips Ablitron at a used-up window, before
+# prepaid credit pays.
+# [providers.ablitron]
+# base_url = "https://ablitron.com/v1"
+# api_key_file = "/run/secrets/ablitron"
+# plan = true
+# cost_multiplier = { estimated = 0.87 }
+# routing_models = ["slopfarm/dangerously-skip-refusals"]
+
 # Aliases name a `<provider>/<model>`, or a list of them to try in order when a
 # provider fails: it is unreachable, too slow, overloaded, rejects the key, or is past
 # its upstream budget. An alias with a `*` stands for every model that matches it, and
@@ -70,7 +80,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # `<provider>/<model>`; the longest pattern that matches counts. The cost that
 # OpenRouter, Requesty and OpenCode report counts instead; a request that OpenCode Go's
 # subscription covers costs its share of the 10 USD a month. Without a price here, the
-# price the provider publishes counts, which slopfarm knows for MiniMax.
+# price the provider publishes counts, which slopfarm knows for MiniMax and Ablitron.
 # [prices]
 # "ollama/*" = { input = 0, output = 0 }
 # "openai/gpt-5" = { input = 1.25, output = 10, cached_input = 0.125 }

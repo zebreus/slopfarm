@@ -175,7 +175,7 @@ that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
 price that the provider publishes for its API, which slopfarm knows for
-[MiniMax](crates/core/src/prices.toml). A provider's
+[MiniMax and Ablitron](crates/core/src/prices.toml). A provider's
 `cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
 the provider. For example, it counts a subscription key at a fraction of the API price,
 or not at all with `0`. A request that a budget counts, through a provider that neither
@@ -193,14 +193,17 @@ what they cost. Costs are kept in the journal, so budgets survive restarts. The
 dashboard shows the budgets, the prices that apply and the multipliers.
 
 Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
-monthly allowance, MiniMax the windows of a plan, and OpenRouter the key's budget and its
-free-model requests per day. slopfarm reads them at most once a minute, and again after
-a provider refused a request, so they also count what was used outside slopfarm. A
-target whose provider reports its limit for the model used up is skipped like one past
-its budget; a request for that model alone gets `429` with `code: "quota_exceeded"` and
-a `Retry-After` for when the limit resets. The dashboard shows each provider's limits,
-and for OpenCode Go what they leave of each model: the share of the month that the
-tightest window leaves, times the model's monthly limit, in USD at API prices.
+monthly allowance, MiniMax and Ablitron the windows of a plan, and OpenRouter the key's
+budget and its free-model requests per day. slopfarm reads them at most once a minute,
+and again after a provider refused a request, so they also count what was used outside
+slopfarm. A target whose provider reports its limit for the model used up is skipped
+like one past its budget; a request for that model alone gets `429` with `code:
+"quota_exceeded"` and a `Retry-After` for when the limit resets. That keeps requests to
+Ablitron on its plan, which would pay them from prepaid credit past a limit (see
+[Ablitron](docs/providers.md#ablitron--docs-pricing-pro-core)). The dashboard shows each
+provider's limits, and for OpenCode Go what they leave of each model: the share of the
+month that the tightest window leaves, times the model's monthly limit, in USD at API
+prices.
 
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
