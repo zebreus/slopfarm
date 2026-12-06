@@ -20,14 +20,14 @@ use http_body_util::{BodyExt, Empty, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
 use serde::Deserialize;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 
 use crate::images::{Web, web};
 use crate::journal::{Store, millis, time};
 
-/// The list of language models: with time per task for Pro keys, and below `/free`
-/// without it for all keys.
-const API: &str = "https://artificialanalysis.ai/api/v2/language/models";
+/// The API; below it, the list of language models has time per task for Pro keys, and
+/// below `/free` without it for all keys.
+const API: &str = "https://artificialanalysis.ai/api/v2";
 /// The shortest time between two fetches.
 const OFTEN: Duration = Duration::from_secs(10 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -39,6 +39,8 @@ const PAGE_BYTES: usize = 32 << 20;
 const INTELLIGENCE: &str = "intelligence";
 const COST_PER_TASK: &str = "cost_per_task";
 const TIME_PER_TASK: &str = "time_per_task";
+const INPUT_PRICE: &str = "input_price";
+const OUTPUT_PRICE: &str = "output_price";
 
 /// A model that Artificial Analysis lists or listed, with its values in the scale of the
 /// latest list.
@@ -59,6 +61,9 @@ pub struct Benchmark {
     pub cost_per_task: Option<f64>,
     /// How long one task of the index takes, in seconds.
     pub time_per_task: Option<f64>,
+    /// The price that Artificial Analysis assumes, in USD per million input and output
+    /// tokens, as it lists it last.
+    pub price: Option<(f64, f64)>,
 }
 
 /// The benchmarks as they stand.
@@ -79,11 +84,13 @@ pub struct BenchmarkStatus {
 pub struct Benchmarks(Arc<Source>);
 
 impl Benchmarks {
-    pub(crate) fn new(key_file: PathBuf, store: Store) -> Self {
-        Self(Arc::new(Source::new(API.into(), key_file, store)))
+    pub(crate) fn new(api: Option<&str>, key_file: PathBuf, store: Store) -> Self {
+        let models = format!("{}/language/models", api.unwrap_or(API).trim_end_matches('/'));
+        Self(Arc::new(Source::new(models, key_file, store)))
     }
 
-    /// The benchmarks as they stand; fetches the list in the background when it is due.
+    /// The benchmarks as they stand; fetches the list in the background when it is due,
+    /// and waits for it while none is known.
     pub async fn status(&self) -> BenchmarkStatus {
         self.0.status().await
     }
@@ -98,6 +105,8 @@ struct Source {
     /// Set once the benchmarks in the database are read.
     loaded: OnceCell<()>,
     state: Mutex<State>,
+    /// Tells those that wait for a fetch that it ended.
+    fetched: watch::Sender<()>,
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +130,7 @@ impl Source {
             web: web(),
             loaded: OnceCell::new(),
             state: Mutex::default(),
+            fetched: watch::Sender::new(()),
         }
     }
 
@@ -137,13 +147,23 @@ impl Source {
                 }
             })
             .await;
-        let mut state = self.lock();
-        if !state.fetching && state.next.is_none_or(|next| SystemTime::now() >= next) {
-            state.fetching = true;
+        // Subscribed before the state is read, so that the end of a fetch is not missed.
+        let mut fetched = self.fetched.subscribe();
+        let (due, wait) = {
+            let mut state = self.lock();
+            let due = !state.fetching && state.next.is_none_or(|next| SystemTime::now() >= next);
+            state.fetching |= due;
+            (due, state.fetching && state.status.models.is_empty())
+        };
+        // The fetch runs on its own, so that a caller that gives up does not stop it.
+        if due {
             let source = Arc::clone(self);
             tokio::spawn(async move { source.refresh().await });
         }
-        state.status.clone()
+        if wait {
+            let _ = fetched.changed().await;
+        }
+        self.lock().status.clone()
     }
 
     /// Fetches the list, keeps what changed, and works out the values again.
@@ -187,6 +207,8 @@ impl Source {
                 state.status.error = Some(error);
             }
         }
+        drop(state);
+        self.fetched.send_replace(());
     }
 
     /// Every page of the list: the Pro one, else the free one.
@@ -256,7 +278,7 @@ impl Source {
 impl State {
     fn apply(&mut self, history: &History) {
         self.latest = latest(&history.values);
-        self.status.models = benchmarks(history);
+        self.status.models = benchmarks(history, &self.latest);
     }
 }
 
@@ -329,6 +351,13 @@ struct Listed {
     evaluations: Evaluations,
     artificial_analysis_intelligence_index_cost: Option<IndexCost>,
     performance_v3: Option<PerformanceV3>,
+    pricing: Option<Pricing>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Pricing {
+    price_1m_input_tokens: Option<f64>,
+    price_1m_output_tokens: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -357,8 +386,9 @@ struct PerformanceV3 {
 }
 
 impl Listed {
-    fn values(&self) -> [(&'static str, Option<f64>); 3] {
+    fn values(&self) -> [(&'static str, Option<f64>); 5] {
         let cost = self.artificial_analysis_intelligence_index_cost.as_ref();
+        let pricing = self.pricing.as_ref();
         [
             (INTELLIGENCE, self.evaluations.artificial_analysis_intelligence_index),
             (COST_PER_TASK, cost.and_then(|c| c.cost_per_task.as_ref()?.total_cost)),
@@ -366,6 +396,8 @@ impl Listed {
                 TIME_PER_TASK,
                 self.performance_v3.as_ref().and_then(|p| p.time_per_task_seconds),
             ),
+            (INPUT_PRICE, pricing.and_then(|p| p.price_1m_input_tokens)),
+            (OUTPUT_PRICE, pricing.and_then(|p| p.price_1m_output_tokens)),
         ]
     }
 }
@@ -500,8 +532,10 @@ fn changes(latest: &HashMap<(String, String), f64>, listed: &[Listed]) -> Vec<Va
 }
 
 /// Every model in the database with its values in the scale of the latest list, the most
-/// intelligent first.
-fn benchmarks(history: &History) -> Vec<Benchmark> {
+/// intelligent first. Prices are what they were last, since they are in USD, not in a
+/// scale of Artificial Analysis.
+fn benchmarks(history: &History, prices: &HashMap<(String, String), f64>) -> Vec<Benchmark> {
+    let price = |id: &str, metric: &str| prices.get(&(id.to_owned(), metric.to_owned())).copied();
     let latest = history.models.iter().map(|m| m.last_seen).max().unwrap_or_default();
     let models: HashMap<&str, &Known> = history.models.iter().map(|m| (m.id.as_str(), m)).collect();
     let [intelligence, cost, time_per_task] =
@@ -519,6 +553,7 @@ fn benchmarks(history: &History) -> Vec<Benchmark> {
             intelligence: intelligence.get(m.id.as_str()).copied(),
             cost_per_task: cost.get(m.id.as_str()).copied(),
             time_per_task: time_per_task.get(m.id.as_str()).copied(),
+            price: price(&m.id, INPUT_PRICE).zip(price(&m.id, OUTPUT_PRICE)),
         })
         .collect();
     let rank = |b: &Benchmark| b.intelligence.unwrap_or(f64::NEG_INFINITY);
@@ -632,7 +667,7 @@ mod tests {
         near("old", 30.0 * 0.5 * 3.0);
         near("mid", 10.0 * 3.0);
 
-        let list = benchmarks(&history);
+        let list = benchmarks(&history, &latest(&history.values));
         let order: Vec<_> = list.iter().map(|b| (b.id.as_str(), b.current)).collect();
         assert_eq!(
             order,
@@ -691,7 +726,7 @@ mod tests {
                         "id": id, "name": id.to_uppercase(), "slug": id, "model_creator": {"id": "x", "name": "Lab"},
                         "evaluations": {"artificial_analysis_intelligence_index": (60 - 10 * i) as f64 * scale},
                         "artificial_analysis_intelligence_index_cost": {"total_cost": 100.0, "cost_per_task": {"total_cost": 2.0 * scale}},
-                        "pricing": {"price_1m_input_tokens": 1.0}
+                        "pricing": {"price_1m_input_tokens": 1.0, "price_1m_output_tokens": 4.0 * scale}
                     })
                 })
                 .collect();
@@ -729,6 +764,7 @@ mod tests {
         assert_eq!(status.models[0].intelligence, Some(60.0));
         assert_eq!(status.models[0].cost_per_task, Some(2.0));
         assert_eq!(status.models[0].time_per_task, None, "free keys get no time per task");
+        assert_eq!(status.models[0].price, Some((1.0, 4.0)));
         assert!(source.lock().free, "the Pro list refused the key");
         let next = source
             .lock()
@@ -759,6 +795,30 @@ mod tests {
             ],
             "the model that dropped out is scaled like the others"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_first_fetch_outlasts_a_caller_that_gives_up() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-benchmarks-first-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+        let store = Store::open(&dir.join("db")).await.unwrap();
+        let slow = api(1.0, &["a", "b"]).layer(axum::middleware::from_fn(
+            |request, next: axum::middleware::Next| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                next.run(request).await
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, slow).await.unwrap() });
+        let source = Arc::new(Source::new(format!("http://{addr}/models"), dir.join("aa.key"), store));
+
+        let gave_up = tokio::time::timeout(Duration::from_millis(10), source.status()).await;
+        assert!(gave_up.is_err());
+        let status = source.status().await;
+        assert_eq!(status.models.len(), 2, "the next caller waits for the fetch under way");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

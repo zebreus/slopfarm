@@ -136,6 +136,8 @@ pub struct Totals {
 pub struct ModelTotals {
     pub model: String,
     pub requests: u64,
+    /// The requests that failed.
+    pub errors: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     /// In USD, of the requests whose cost is known.
@@ -344,22 +346,27 @@ impl Store {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT model, count(*) AS n, sum(prompt_tokens), sum(completion_tokens), sum(cost) \
-                 FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
+                "SELECT model, count(*) AS n, sum(status >= 400), sum(prompt_tokens), sum(completion_tokens), \
+                 sum(cost) FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
                 (millis(since),),
             )
             .await?;
-        let mut models = Vec::new();
-        while let Some(row) = rows.next().await? {
-            models.push(ModelTotals {
-                model: row.get(0)?,
-                requests: count(&row, 1)?,
-                prompt_tokens: count(&row, 2)?,
-                completion_tokens: count(&row, 3)?,
-                cost: usd(&row, 4)?,
-            });
-        }
-        Ok(models)
+        model_totals(&mut rows).await
+    }
+
+    /// Totals since `since` of the requests for a model, by the `<provider>/<model>` that
+    /// answered them last, most used first.
+    pub async fn targets(&self, model: &str, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT provider || '/' || upstream_model AS target, count(*) AS n, sum(status >= 400), \
+                 sum(prompt_tokens), sum(completion_tokens), sum(cost) FROM requests \
+                 WHERE at >= ?1 AND model = ?2 GROUP BY target ORDER BY n DESC",
+                (millis(since), model),
+            )
+            .await?;
+        model_totals(&mut rows).await
     }
 }
 
@@ -497,6 +504,22 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         cost: row.get(17)?,
         throttled: row.get(18)?,
     })
+}
+
+/// The totals that a query grouped by model or target.
+async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso::Error> {
+    let mut models = Vec::new();
+    while let Some(row) = rows.next().await? {
+        models.push(ModelTotals {
+            model: row.get(0)?,
+            requests: count(&row, 1)?,
+            errors: count(&row, 2)?,
+            prompt_tokens: count(&row, 3)?,
+            completion_tokens: count(&row, 4)?,
+            cost: usd(&row, 5)?,
+        });
+    }
+    Ok(models)
 }
 
 /// A sum or count, which is NULL when there are no rows.

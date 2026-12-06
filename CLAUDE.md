@@ -25,12 +25,14 @@ files changed, and asks once per set of changes to fit them into the project.
 ## Where things go
 
 - `types`: the OpenAI wire types. `upstream`: the provider client; `Dialect` holds what each
-  provider lacks, how it spells the API and whether it reports costs, and `quota.rs` reads
-  the usage limits a provider reports. Provider-specific APIs stay in `upstream` behind
+  provider lacks, how it spells the API and whether it reports costs, `quota.rs` reads
+  the usage limits a provider reports, and `offer.rs` what its model list says about
+  each model. Provider-specific APIs stay in `upstream` behind
   types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits,
-  cooldowns of targets that failed, the benchmarks of Artificial Analysis, the journal. `app`:
+  cooldowns of targets that failed, the benchmarks of Artificial Analysis, the routing
+  model `slopfarm/recommended-option` (`recommend.rs`), the journal. `app`:
   command line, server and the Dioxus dashboard.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
@@ -41,7 +43,8 @@ files changed, and asks once per set of changes to fit them into the project.
 - Every consumer request that reaches a provider takes one path, `Gateway::generate`:
   permission, routing, budgets, the providers' limits, cooldowns, secret hiding,
   emulation, metering and the journal. New ways to name or pick models (aliases,
-  `internal/`, a future autorouter) change only routing.
+  `internal/`, `slopfarm/recommended-option`) change only routing: the targets to try,
+  each with the effort to send and what its model lacks.
 - A feature is done when it is configured in `config.rs` and `builtin.toml`, shown on the
   dashboard, described in `README.md` and `docs/`, and tested: unit tests next to the code,
   end-to-end tests in `crates/core/tests` against mock providers.

@@ -75,14 +75,16 @@ pre {
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
 
 .scroll { overflow-x: auto; }
+.scroll + .scroll { margin-top: 18px; }
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 tbody tr:last-child td { border-bottom: 0; }
 th { color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.5px; }
 .num { text-align: right; }
 td.muted { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+td.wraps { white-space: normal; min-width: 200px; }
 
-.status { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid; }
+.status { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
 .status.ok { color: var(--accent); border-color: rgba(166, 226, 46, 0.35); }
 .status.bad { color: var(--bad); border-color: rgba(255, 107, 107, 0.45); cursor: help; }
 .status.gone { color: var(--soil); border-color: rgba(192, 138, 75, 0.45); cursor: help; }

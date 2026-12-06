@@ -12,7 +12,7 @@ use axum::http::{Request, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use serde_json::Value;
-use slopfarm_core::{Config, Gateway, Limits, Record, Source, Store};
+use slopfarm_core::{Config, Gateway, Limits, Recommender, Record, Source, Store};
 use tower::ServiceExt;
 
 /// Serves a mock provider on a free port; its base URL.
@@ -56,6 +56,8 @@ pub struct Setup<M> {
     pub mock: M,
     /// The limits that the providers report, as the dashboard sees them.
     pub limits: Limits,
+    /// The routing model, if the benchmarks are configured.
+    pub recommended: Option<Recommender>,
     writer: tokio::task::JoinHandle<()>,
 }
 
@@ -68,6 +70,7 @@ impl<M> Setup<M> {
         let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
         Self {
             limits: gateway.limits(),
+            recommended: gateway.recommended(),
             api: slopfarm_downstream::router(gateway),
             store,
             dir,

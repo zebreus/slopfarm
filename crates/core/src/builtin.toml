@@ -42,6 +42,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.
 # A subscription key, for example, costs a fraction of the API price:
 # cost_multiplier = { estimated = 0.2, reported = 1 }
+# Whether a subscription pays for the requests, such as a coding plan. The model
+# `slopfarm/recommended-option` prefers such providers to those paid by use; OpenCode Go
+# counts as one without it.
+# plan = true
 
 # Aliases name a `<provider>/<model>`, or a list of them to try in order when a
 # provider fails: it is unreachable, too slow, overloaded, rejects the key, or is past
@@ -90,8 +94,12 @@ base_url = "http://127.0.0.1:11434/v1"
 # needs a Pro key). Its Insights Platform gives free keys. The list is fetched at most
 # every 10 minutes and within the key's daily quota; the database keeps every model ever
 # listed, with values scaled through later changes of the index.
+# With them, the model `slopfarm/recommended-option` picks for each conversation one of
+# the providers' models that score over 40 and take 350,000 tokens: free ones first, then
+# those on a plan, then those paid by use, the cheapest per task first.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
+# base_url = "https://artificialanalysis.ai/api/v2"
 
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key

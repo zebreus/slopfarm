@@ -18,6 +18,7 @@ mod journal;
 mod meter;
 mod pricing;
 mod quota;
+mod recommend;
 mod secret;
 
 pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
@@ -31,5 +32,6 @@ pub use gateway::{Caller, Gateway};
 pub use journal::{Journal, ModelTotals, Record, Store, Totals};
 pub use pricing::ListedPrice;
 pub use quota::{Limits, ProviderQuota};
+pub use recommend::{Candidate, CandidateStatus, RECOMMENDED, RecommendedStatus, Recommender, Tier, Usability};
 /// Why the database failed.
 pub use turso::Error as DatabaseError;

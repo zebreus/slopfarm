@@ -26,7 +26,7 @@ fn lookup<'a>(prices: &'a BTreeMap<String, Price>, name: &str) -> Option<&'a Pri
 }
 
 /// Prices by patterns of `<provider>/<model>`, as configured.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Prices(pub(crate) BTreeMap<String, Price>);
 
 impl Prices {

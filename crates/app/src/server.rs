@@ -6,13 +6,16 @@ use std::time::{Duration, SystemTime};
 
 use axum::Extension;
 use dioxus::cli_config;
-use slopfarm_core::{BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, Source, Spending, Store};
+use slopfarm_core::{
+    BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, ModelTotals, RECOMMENDED, Recommender, Source,
+    Spending, Store, Tier, Usability,
+};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{
-    BenchmarkRow, BenchmarksView, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow, PriceRow,
-    ProviderRow, RequestRow, Setup, Totals, WindowRow,
+    BenchmarkRow, BenchmarksView, BudgetRow, CandidateRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow,
+    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -133,6 +136,7 @@ pub struct State {
     spending: Spending,
     limits: Limits,
     benchmarks: Option<Benchmarks>,
+    recommended: Option<Recommender>,
     setup: Setup,
 }
 
@@ -187,6 +191,7 @@ impl State {
             spending: gateway.spending(),
             limits: gateway.limits(),
             benchmarks: gateway.benchmarks(),
+            recommended: gateway.recommended(),
             setup,
         }
     }
@@ -207,19 +212,7 @@ impl State {
                 mean_duration_ms: totals.mean_duration.map(ms),
                 cost: totals.cost,
             },
-            models: self
-                .store
-                .models(day)
-                .await?
-                .into_iter()
-                .map(|m| ModelRow {
-                    model: m.model,
-                    requests: m.requests,
-                    prompt_tokens: m.prompt_tokens,
-                    completion_tokens: m.completion_tokens,
-                    cost: m.cost,
-                })
-                .collect(),
+            models: self.store.models(day).await?.into_iter().map(model_row).collect(),
             recent: self
                 .store
                 .recent(50)
@@ -303,8 +296,65 @@ impl State {
                 Some(benchmarks) => Some(benchmarks_view(benchmarks, now).await),
                 None => None,
             },
+            recommended: match &self.recommended {
+                Some(recommender) => Some(self.recommended_view(recommender, now, day).await?),
+                None => None,
+            },
             hidden: self.store.hidden_secrets().await?,
         })
+    }
+}
+
+impl State {
+    /// The routing model for the dashboard: its usage and its candidates.
+    async fn recommended_view(
+        &self,
+        recommender: &Recommender,
+        now: SystemTime,
+        day: SystemTime,
+    ) -> Result<RecommendedView, DatabaseError> {
+        let status = recommender.status().await?;
+        let usage = self.store.targets(RECOMMENDED, day).await?;
+        let seconds = |at: SystemTime| at.duration_since(now).unwrap_or_default().as_secs();
+        Ok(RecommendedView {
+            name: RECOMMENDED.into(),
+            age: status
+                .built
+                .map(|at| now.duration_since(at).unwrap_or_default().as_secs()),
+            errors: status.errors,
+            usage: usage.into_iter().map(model_row).collect(),
+            candidates: (status.candidates.into_iter())
+                .map(|c| CandidateRow {
+                    target: c.candidate.target(),
+                    benchmark: c.candidate.benchmark,
+                    intelligence: c.candidate.intelligence,
+                    tier: match c.candidate.tier {
+                        Tier::Free => "free",
+                        Tier::Plan => "plan",
+                        Tier::Usage => "by use",
+                    }
+                    .into(),
+                    cost: c.candidate.cost,
+                    unusable: match c.usability {
+                        Usability::Usable => None,
+                        Usability::Unusable { until, reason } => Some((reason, until.map(seconds))),
+                    },
+                    best: c.best,
+                    conversations: c.conversations,
+                })
+                .collect(),
+        })
+    }
+}
+
+fn model_row(m: ModelTotals) -> ModelRow {
+    ModelRow {
+        model: m.model,
+        requests: m.requests,
+        errors: m.errors,
+        prompt_tokens: m.prompt_tokens,
+        completion_tokens: m.completion_tokens,
+        cost: m.cost,
     }
 }
 

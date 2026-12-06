@@ -83,6 +83,8 @@ pub struct Config {
 pub struct ArtificialAnalysis {
     /// The file that holds an API key of its Insights Platform.
     pub api_key_file: PathBuf,
+    /// Where its API is; `https://artificialanalysis.ai/api/v2` if not set.
+    pub base_url: Option<String>,
 }
 
 /// Rolling budgets, by patterns of model names.
@@ -163,6 +165,11 @@ pub struct Provider {
     /// what they cost.
     #[serde(default)]
     pub cost_multiplier: CostMultiplier,
+    /// Whether a subscription pays for the requests, such as a coding plan. The routing
+    /// model `slopfarm/recommended-option` prefers such providers to those paid by use.
+    /// OpenCode Go's models count as on a plan without it.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key

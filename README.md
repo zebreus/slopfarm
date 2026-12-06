@@ -31,7 +31,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   provider that the client may use.
 - `GET /`: the dashboard.
 
-A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, or an alias.
+A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or
+`slopfarm/recommended-option`, which picks a model for each conversation (see below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
 `<provider>/<model>`. Every request that reaches a provider takes the same path:
@@ -220,6 +221,48 @@ longer listed keeps its last value times the ratios of every change since.
 ```toml
 [artificial_analysis]
 api_key_file = "/run/secrets/artificial-analysis"
+```
+
+With the benchmarks, slopfarm also offers the model `slopfarm/recommended-option`. It
+picks among the providers' models that Artificial Analysis scores over 40 in its
+Intelligence Index and that take 350,000 tokens of input. Free models come first, then
+models on a plan, then models paid by use. A model is free when its price is 0, and on a
+plan when its provider has `plan = true` or is OpenCode Go. Within each group the
+cheapest per task comes first: what one task of the index would count against budgets on
+that target. That is Artificial Analysis's cost per task, scaled by the provider's price
+against the price Artificial Analysis assumes, by OpenCode Go's share of the plan, and by
+the provider's `cost_multiplier`.
+
+A new conversation gets a random one of the best: the models of the first group that
+cost at most 1.5 times its cheapest. A conversation keeps its model while the provider's
+prompt cache lasts, 5 minutes after its last request, unless a model of a cheaper group
+can answer again; after that it gets a new pick, so the load moves between models and
+accounts. slopfarm tells conversations apart by
+`prompt_cache_key`, else by the messages up to the first from the user. Models past a
+limit their provider reports, past an upstream budget or cooling down come last, and are
+skipped like the targets of an alias.
+
+Artificial Analysis measures some models at several efforts, such as `Gemini 4 Argon
+(High)`. slopfarm takes the cheapest effort that scores over 40 and that the model's
+provider lists, and sends it in place of the consumer's `reasoning_effort`, `reasoning`,
+`thinking`, `enable_thinking` and `thinking_budget`, since the score holds only at that
+effort. A model measured without an effort gets the provider's default. A score with
+reasoning on but no effort counts for nothing, since providers differ in how to ask for
+it. The `slopfarm-ignored` header names `reasoning_effort` when the consumer asked for
+another. A model whose cost a budget would count but slopfarm cannot tell, without a
+price and from a provider that reports none, is left out.
+Larger inputs, at four characters a token, get `400` with `code:
+"context_length_exceeded"`; without a model, requests get `503` with `code:
+"no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
+again every 10 minutes. The dashboard shows how much the model is used, by the targets
+that answered, and every candidate: its benchmark and effort, its cost per task,
+whether it can answer now, and how many conversations keep it.
+
+```toml
+[providers.minimax]
+base_url = "https://api.minimax.io/v1"
+api_key_file = "/run/secrets/minimax-plan"
+plan = true                                 # a subscription: before models paid by use
 ```
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;

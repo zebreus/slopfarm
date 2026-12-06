@@ -18,6 +18,8 @@ pub struct Dashboard {
     pub cooling: Vec<CoolingRow>,
     /// The benchmarks of Artificial Analysis, if it is configured.
     pub benchmarks: Option<BenchmarksView>,
+    /// The routing model `slopfarm/recommended-option`, if the benchmarks are configured.
+    pub recommended: Option<RecommendedView>,
     /// How many secrets of each kind were hidden from providers.
     pub hidden: Vec<(String, u64)>,
 }
@@ -108,6 +110,38 @@ pub struct BenchmarkRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecommendedView {
+    pub name: String,
+    /// Seconds since the candidates were worked out.
+    pub age: Option<u64>,
+    /// Why providers' model lists or the benchmarks could not be read.
+    pub errors: Vec<String>,
+    /// Its requests of the last 24 hours, by the `<provider>/<model>` that answered.
+    pub usage: Vec<ModelRow>,
+    /// In the order a new conversation tries them.
+    pub candidates: Vec<CandidateRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CandidateRow {
+    pub target: String,
+    /// Artificial Analysis's name of the model and the effort it measured, which is sent
+    /// in place of the consumer's; without an effort, the model's default.
+    pub benchmark: String,
+    pub intelligence: f64,
+    /// `free`, `plan` or `by use`.
+    pub tier: String,
+    /// What one task of the Intelligence Index counts against budgets here, in USD.
+    pub cost: Option<f64>,
+    /// Why it cannot answer now, and for how many seconds if known; `None` if it can.
+    pub unusable: Option<(String, Option<u64>)>,
+    /// Whether a new conversation may get it.
+    pub best: bool,
+    /// How many conversations keep it now.
+    pub conversations: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoolingRow {
     /// The `<provider>/<model>`.
     pub target: String,
@@ -177,6 +211,8 @@ pub struct Totals {
 pub struct ModelRow {
     pub model: String,
     pub requests: u64,
+    /// The requests that failed.
+    pub errors: u64,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     /// In USD.

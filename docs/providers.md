@@ -350,6 +350,9 @@ Fireworks document and the gateway emulates exactly.
   key limited to 0 USD: `0.00 of 0.00 USD` and `0 of 1000 requests`.
 - Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
   `Retry-After` on 429 and 503.
+- `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
+  `reasoning.supported_efforts` and `supported_parameters`, which
+  `slopfarm/recommended-option` reads.
 
 ### Requesty — [chat completions](https://docs.requesty.ai/api-reference/endpoint/chat-completions-create)
 
@@ -369,10 +372,11 @@ Fireworks document and the gateway emulates exactly.
   and a user agent of the client's own, and refuses requests without the session with
   400 `MissingSessionID` (seen live). Its terms allow only your own use, not use on
   behalf of others, and forbid several accounts to get around usage limits.
-- `/v1/models` lists each model's API price, its monthly limit on each plan, and per
-  model the tool choices, sampling, structured output and input it supports; many
-  models take only `tool_choice: "auto"`. To keep to one model's gaps, configure it as a
-  provider of its own with `lacks`.
+- `/v1/models` lists each model's API price, context, efforts, its monthly limit on each
+  plan, and per model the tool choices, sampling, structured output and input it
+  supports; many models take only `tool_choice: "auto"`. `slopfarm/recommended-option`
+  reads these, and refuses or emulates a forced tool choice for such a model. Elsewhere,
+  to keep to one model's gaps, configure it as a provider of its own with `lacks`.
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
   of it. A model's monthly limit is the API price of the usage that takes the whole
   allowance, such as 15 USD for Kimi K3 and 200 USD for GLM-5.3. Past a limit Go
@@ -611,6 +615,13 @@ Fireworks document and the gateway emulates exactly.
   - Provider limits on 2026-12-05: two OpenCode Go accounts, MiniMax and OpenRouter
     read live; MiniMax's used-up week made an alias fall back to Go, and a request for
     MiniMax alone got 429 `quota_exceeded` with `Retry-After` until the week resets.
+  - `slopfarm/recommended-option` on 2026-12-06 with the free Artificial Analysis key,
+    two OpenCode Go accounts, MiniMax and OpenRouter: 31 candidates, the best Kimi K3.1
+    Pro on both Go accounts at 0.61 USD per task; MiniMax-M4 skipped while its week was
+    used up, and OpenRouter's paid models while the key's budget was. Four conversations
+    went to both accounts, a second turn kept its account, the consumer's effort was
+    replaced and reported in `slopfarm-ignored`, a stream answered, and an input of
+    about 375,000 tokens got 400 without a request upstream.
   - Portkey's open-source gateway (1.15.2, from npm) in front of Ollama
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no

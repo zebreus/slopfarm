@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 
 use crate::api::{
     self, BenchmarksView, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow, PriceRow, ProviderRow,
-    RequestRow, Setup, Totals,
+    RecommendedView, RequestRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -76,6 +76,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         limits,
         cooling,
         benchmarks,
+        recommended,
         hidden,
     } = dashboard;
     rsx! {
@@ -91,6 +92,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         main { class: "wrap",
             Connect { setup: setup.clone() }
             Tiles { day }
+            if let Some(view) = recommended {
+                Recommended { view }
+            }
             if !budgets.is_empty() {
                 Budgets { budgets }
             }
@@ -310,6 +314,87 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The routing model: how much it is used, and the models it routes to.
+#[component]
+fn Recommended(view: RecommendedView) -> Element {
+    let built = view
+        .age
+        .map_or("not yet".into(), |seconds| format!("{} ago", age(seconds)));
+    let requests = view.usage.iter().map(|u| u.requests).sum::<u64>();
+    let failed = view.usage.iter().map(|u| u.errors).sum::<u64>();
+    let cost = view.usage.iter().map(|u| u.cost).sum::<f64>();
+    let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
+    let total = view.candidates.len();
+    rsx! {
+        section { class: "card",
+            h2 { "Recommended option" }
+            p { class: "muted",
+                code { "{view.name}" }
+                " routes to the models that "
+                a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
+                " scores over 40 and that take 350,000 tokens of input: free ones first, then those on a plan, then those paid by use, the cheapest per task first. "
+                "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
+                "Each model gets the effort in its benchmark's name, else its default. Candidates worked out {built}."
+            }
+            for error in view.errors {
+                p { key: "{error}", span { class: "status bad", "{error}" } }
+            }
+            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}. {usable} of {total} candidates can answer now." }
+            if !view.usage.is_empty() {
+                div { class: "scroll",
+                    table {
+                        thead { tr { th { "Answered by" } th { class: "num", "Requests" } th { class: "num", "Failed" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } } }
+                        tbody {
+                            for u in view.usage {
+                                tr { key: "{u.model}",
+                                    td { code { "{u.model}" } }
+                                    td { class: "num", "{count(u.requests)}" }
+                                    td { class: "num", "{count(u.errors)}" }
+                                    td { class: "num", "{count(u.prompt_tokens)} / {count(u.completion_tokens)}" }
+                                    td { class: "num", "{usd(u.cost)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Candidate" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", "Cost per task" } th { "Now" } th { class: "num", "Conversations" } } }
+                    tbody {
+                        for c in view.candidates {
+                            tr { key: "{c.target}",
+                                td {
+                                    code { "{c.target}" }
+                                    if c.best {
+                                        span { class: "chip", title: "a new conversation may get it", "best" }
+                                    }
+                                }
+                                td { "{c.benchmark}" }
+                                td { class: "num", "{c.intelligence:.1}" }
+                                td { "{c.tier}" }
+                                td { class: "num", {c.cost.map_or("–".into(), usd)} }
+                                td { class: "wraps",
+                                    match c.unusable {
+                                        None => rsx! { span { class: "status ok", "usable" } },
+                                        Some((reason, seconds)) => rsx! {
+                                            span { class: "status bad", title: "{reason}",
+                                                {seconds.map_or("unusable".into(), |s| format!("back in {}", age(s)))}
+                                            }
+                                            span { class: "muted", " {reason}" }
+                                        },
+                                    }
+                                }
+                                td { class: "num", "{c.conversations}" }
                             }
                         }
                     }

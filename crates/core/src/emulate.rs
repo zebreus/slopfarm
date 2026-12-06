@@ -13,8 +13,8 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, ChatRequest, ChunkChoice, Completion, CompletionChoice, CompletionRequest,
-    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, FunctionCallDelta, NamedToolChoice, Reported,
-    ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage,
+    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, FunctionCallDelta, NamedToolChoice,
+    ReasoningEffort, Reported, ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage,
 };
 use slopfarm_upstream::{Capabilities, Feature, Normalize, Wire};
 
@@ -34,7 +34,19 @@ pub(crate) trait Emulate:
 
     /// The URLs of images that are not inline.
     fn remote_images(&mut self) -> Vec<&mut String>;
+
+    /// Takes out the consumer's reasoning settings, for a routing model that sends its
+    /// own: `None` if there were none, `Some(effort)` for a `reasoning_effort` alone, and
+    /// `Some(None)` for any other spelling, such as `thinking`.
+    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>>;
+
+    /// Sets the effort; `None` leaves the model's default.
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>);
 }
+
+/// How providers spell reasoning settings besides `reasoning_effort`: OpenRouter,
+/// Anthropic-style providers and Qwen.
+const REASONING: [&str; 4] = ["reasoning", "thinking", "enable_thinking", "thinking_budget"];
 
 /// How the gateway serves a request with a provider.
 #[derive(Debug, Clone, Default)]
@@ -140,6 +152,22 @@ fn stop_list(stop: Option<Stop>) -> Vec<String> {
 impl Emulate for ChatRequest {
     fn choices(&self) -> u32 {
         self.n.unwrap_or(1).max(1)
+    }
+
+    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>> {
+        let spelled = REASONING
+            .iter()
+            .filter(|name| self.extra.remove(**name).is_some())
+            .count()
+            > 0;
+        match self.reasoning_effort.take() {
+            _ if spelled => Some(None),
+            effort => effort.map(Some),
+        }
+    }
+
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.reasoning_effort = effort;
     }
 
     fn remote_images(&mut self) -> Vec<&mut String> {
@@ -356,6 +384,12 @@ impl Emulate for CompletionRequest {
     fn remote_images(&mut self) -> Vec<&mut String> {
         Vec::new()
     }
+
+    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>> {
+        None
+    }
+
+    fn set_effort(&mut self, _: Option<ReasoningEffort>) {}
 
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
         use Feature::*;
@@ -898,7 +932,28 @@ impl Piece for Completion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn reasoning_settings_are_taken_out_in_every_spelling() {
+        let request = |body: Value| -> ChatRequest {
+            let mut body = body;
+            body["model"] = "m".into();
+            body["messages"] = json!([]);
+            serde_json::from_value(body).unwrap()
+        };
+        let mut plain = request(json!({}));
+        assert_eq!(plain.take_reasoning(), None);
+        let mut effort = request(json!({"reasoning_effort": "high"}));
+        assert_eq!(effort.take_reasoning(), Some(Some(ReasoningEffort::High)));
+        assert_eq!(effort.reasoning_effort, None);
+        let mut spelled =
+            request(json!({"reasoning_effort": "low", "thinking": {"type": "enabled"}, "enable_thinking": true}));
+        assert_eq!(spelled.take_reasoning(), Some(None), "not just an effort");
+        assert_eq!((&spelled.reasoning_effort, spelled.extra.len()), (&None, 0));
+        spelled.set_effort(Some(ReasoningEffort::Max));
+        assert_eq!(spelled.reasoning_effort, Some(ReasoningEffort::Max));
+    }
 
     #[test]
     fn reported_costs_add_up() {

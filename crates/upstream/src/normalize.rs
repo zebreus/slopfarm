@@ -7,6 +7,8 @@ use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, Completion, Extra, FinishReason, FunctionCall, ToolCall, Usage, Value,
 };
 
+use crate::offer::{GO_ALLOWANCE, GO_PRICE};
+
 /// An answer that can be brought into the OpenAI shape. Streams keep a state across
 /// their chunks.
 pub trait Normalize: Sized {
@@ -143,10 +145,6 @@ impl Normalize for Completion {
     }
 }
 
-/// What a unit of OpenCode Go's `opencode.allowance` costs: seen live on 2026-12-05, a
-/// month of Go for 10 USD has 60 units.
-const GO_USD_PER_ALLOWANCE: f64 = 10.0 / 60.0;
-
 /// Puts cached prompt tokens where OpenAI reports them: Together has sent them flat as
 /// `cached_tokens`, DeepSeek as `prompt_cache_hit_tokens`. A request that OpenCode Go's
 /// subscription covers costs its share of the subscription, which OpenCode reports as
@@ -156,7 +154,7 @@ fn normalize_usage(usage: &mut Usage) {
         && opencode["billing_source"] == "go"
         && let Some(allowance) = opencode["allowance"].as_f64()
     {
-        usage.cost = Some(allowance * GO_USD_PER_ALLOWANCE);
+        usage.cost = Some(allowance * GO_PRICE / GO_ALLOWANCE);
     }
     let details = usage.prompt_tokens_details.get_or_insert_default();
     if details.cached_tokens.is_none() {
