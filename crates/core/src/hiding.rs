@@ -432,9 +432,10 @@ fn rewrite_body(body: Bytes, f: impl FnMut(&str) -> Option<String>) -> Bytes {
     serde_json::to_vec(&value).map_or(body, Bytes::from)
 }
 
-/// Calls `f` with every string of a value but URLs, binary data and ids: images are
-/// fetched by their URL as it is, base64 data is no text, and an id, such as a
-/// `tool_call_id` or a `file_id`, names what the provider must find.
+/// Calls `f` with every string of a value but URLs, binary data, names, ids and JSON
+/// schemas: images are fetched by their URL as it is, base64 data is no text, and the
+/// rest names things the provider must find as they are, such as a tool, a tool call, a
+/// file or the properties of an object.
 fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mut String)) {
     match value {
         Value::String(text) if !text.starts_with("data:") => f(path, text),
@@ -451,8 +452,12 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
         }
         Value::Object(fields) => {
             for (key, item) in fields {
-                let id = key == "id" || key.ends_with("_id");
-                if item.is_string() && (id || matches!(key.as_str(), "url" | "data" | "file_data")) {
+                let skipped = match key.as_str() {
+                    "parameters" | "schema" => true,
+                    "url" | "data" | "file_data" | "name" | "id" => item.is_string(),
+                    key => key.ends_with("_id") && item.is_string(),
+                };
+                if skipped {
                     continue;
                 }
                 path.push(Step::Key(key.clone()));
@@ -1106,6 +1111,20 @@ mod tests {
             "a placeholder stays: {sent}"
         );
         assert_eq!(hidden.reveal_text(&sent).as_deref(), Some(text));
+    }
+
+    #[tokio::test]
+    async fn names_and_schemas_stay() {
+        let secrets = secrets().await;
+        let (tool, property) = ("get_HTTPResponseHeadersForUrl", "image_base64EncodedContentV2");
+        let schema = json!({"type": "object", "properties": {property: {"type": "string"}}, "required": [property]});
+        let mut request = json!({
+            "messages": [{"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": tool, "arguments": "{}"}}]}],
+            "tools": [{"type": "function", "function": {"name": tool, "parameters": schema}}],
+            "tool_choice": {"type": "function", "function": {"name": tool}},
+            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
+        });
+        assert!(!secrets.hide_value(&mut request, &mut Hidden::default()), "{request}");
     }
 
     #[tokio::test]
