@@ -74,20 +74,24 @@ impl Setup<Seen> {
     }
 }
 
-/// Secrets of three kinds, built from pieces so that scanners do not take them for real.
-fn secrets() -> [String; 3] {
+/// Secrets of four kinds, built from pieces so that scanners do not take them for real:
+/// the last of a provider that no kind names.
+fn secrets() -> [String; 4] {
     [
         format!("{}{}", "AK", "IAQ3ZRV7T2N8LMXWCB"),
         format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM"),
         format!("{}{}", "sk-ant-", "api03-") + &"Ab3_Cd5-Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7".repeat(2) + "AA",
+        format!("{}{}", "ow", "m_9ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm"),
     ]
 }
 
 #[tokio::test]
 async fn providers_see_placeholders_and_consumers_their_secrets() {
     let setup = gateway(true).await;
-    let [aws, github, anthropic] = secrets();
-    let text = format!("AWS key {aws}, GitHub token {github}, Claude key {anthropic}.\nDB_PASSWORD=hunter2hunter2\n");
+    let [aws, github, anthropic, weather] = secrets();
+    let text = format!(
+        "AWS key {aws}, GitHub token {github}, Claude key {anthropic}, weather key {weather}.\nDB_PASSWORD=hunter2hunter2\n"
+    );
 
     assert_eq!(setup.ask(&text, false).await, text, "whole");
     assert_eq!(
@@ -98,13 +102,14 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
 
     let seen = setup.mock.lock().unwrap();
     for sent in seen.iter() {
-        for secret in [&aws, &github, &anthropic, &"hunter2hunter2".to_owned()] {
+        for secret in [&aws, &github, &anthropic, &weather, &"hunter2hunter2".to_owned()] {
             assert!(!sent.contains(secret.as_str()), "{secret} reached the provider: {sent}");
         }
         for kept in [
             "AWS key AKIA",
             "GitHub token ghp_",
             "Claude key sk-ant-api03-",
+            "weather key owm_",
             "DB_PASSWORD=",
         ] {
             assert!(sent.contains(kept), "{kept} stays: {sent}");

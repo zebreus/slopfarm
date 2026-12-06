@@ -67,6 +67,14 @@ settings, bearer tokens and more. The list is
 [crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the rules
 of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license).
 
+Keys of providers that the list does not name are found by their shape: a prefix of
+lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then at least
+20 letters and digits in a row. API ids such as `call_…` and some names of hashes look
+the same. In text they are hidden too and put back like keys, and the dashboard counts
+them as `prefixed_key`. Such a key right before a `/` or `+`, as in a URL path, stays
+visible, since it looks like base64 data. Fields named `id` or ending in `_id` are not
+searched, since the provider must find what they name.
+
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays; the rest comes
 from the secret through HMAC-SHA256, so a secret always gets the same placeholder. The

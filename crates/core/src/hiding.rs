@@ -420,8 +420,9 @@ fn rewrite_body(body: Bytes, f: impl FnMut(&str) -> Option<String>) -> Bytes {
     serde_json::to_vec(&value).map_or(body, Bytes::from)
 }
 
-/// Calls `f` with every string of a value but URLs and binary data: images are fetched
-/// by their URL as it is, and base64 data is no text.
+/// Calls `f` with every string of a value but URLs, binary data and ids: images are
+/// fetched by their URL as it is, base64 data is no text, and an id, such as a
+/// `tool_call_id` or a `file_id`, names what the provider must find.
 fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mut String)) {
     match value {
         Value::String(text) if !text.starts_with("data:") => f(path, text),
@@ -438,7 +439,8 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
         }
         Value::Object(fields) => {
             for (key, item) in fields {
-                if item.is_string() && matches!(key.as_str(), "url" | "data" | "file_data") {
+                let id = key == "id" || key.ends_with("_id");
+                if item.is_string() && (id || matches!(key.as_str(), "url" | "data" | "file_data")) {
                     continue;
                 }
                 path.push(Step::Key(key.clone()));
@@ -805,7 +807,26 @@ mod tests {
                     + &guid(41),
                 "https://acme.webhook.office.com/webhookb2/",
             ),
+            // Keys of providers that no kind names, such as the owner's examples and
+            // slopfarm's own.
+            (
+                "prefixed_key",
+                p("dfsa_", "sk_") + "747mq384908krdxqx293rr8frenvrt98rxm",
+                "dfsa_sk_",
+            ),
+            (
+                "prefixed_key",
+                p("ow", "m_") + "9ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm",
+                "owm_",
+            ),
+            ("prefixed_key", p("s", "f-") + &fill(HEX, 48, 42), "sf-"),
         ]
+    }
+
+    /// The kinds that find secrets in a text, in order.
+    fn kinds(secrets: &Secrets, text: &str) -> Vec<String> {
+        let parts = secrets.parts(text, &HashMap::new());
+        parts.into_iter().map(|(_, kind)| kind.name.clone()).collect()
     }
 
     async fn secrets() -> Secrets {
@@ -835,6 +856,8 @@ mod tests {
         let secrets = secrets().await;
         for (kind, secret, kept) in samples() {
             let text = format!("{secret}\n");
+            let found = kinds(&secrets, &text);
+            assert!(found.iter().all(|k| k == kind), "{kind} found as {found:?}");
             let mut hidden = Hidden::default();
             let mut value = json!(text);
             assert!(secrets.hide_value(&mut value, &mut hidden), "{kind} found");
@@ -961,6 +984,11 @@ mod tests {
     #[tokio::test]
     async fn ordinary_text_stays() {
         let secrets = secrets().await;
+        let made = [
+            format!("\"integrity\": \"sha512-{}==\"", fill(B64, 86, 50)),
+            format!("\"narHash\": \"sha256-{}=\"", fill(B64, 43, 51)),
+            format!("an opaque blob ab_{}", fill(B62, 297, 52)),
+        ];
         for text in [
             "MAX_TOKENS=100000000",
             "the bearer of the news",
@@ -971,10 +999,84 @@ mod tests {
             "sourcegraph indexed commit 3f786850e387550fdab836ed7e6dc881de23001b",
             "API_KEY=${API_KEY}\nDB_PASSWORD=$DB_PASSWORD",
             "{\"password\": \"{{ .Values.password }}\", \"api_key\": \"process.env.API_KEY\"}",
-        ] {
+            "post-ResolveCanonicalModel and nil-ResponsesToolMessage",
+            "agent_rest_tasks_taskId_pushNotificationConfigs_configId_delete",
+            "see #what-is---chatcompletionsadapter",
+            "target/debug/deps/slopfarm_core-1a2b3c4d5e6f7a8b",
+            "request 123e4567-e89b-42d3-a456-426614174000",
+            "anthropic-beta: interleaved-thinking-2025-05-14",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(made)
+        {
             let mut value = json!(text);
             assert!(!secrets.hide_value(&mut value, &mut Hidden::default()), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_key_gets_the_same_placeholder_in_every_context() {
+        let secrets = secrets().await;
+        let key = format!("{}{}", "ow", "m_9ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm");
+        let other = format!("{}{}", "ow", "m_8ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm");
+        let mut hidden = Hidden::default();
+        let mut prose = json!(format!("use {key} here"));
+        secrets.hide_value(&mut prose, &mut hidden);
+        let placeholder = prose.as_str().unwrap()[4..4 + key.len()].to_owned();
+        assert!(placeholder.starts_with("owm_") && placeholder != key, "{placeholder}");
+        for text in [
+            format!("OWM_API_KEY={key}\n"),
+            format!("curl 'https://api.openweathermap.org/data/2.5/weather?q=Berlin&appid={key}&units=metric'"),
+            format!("Authorization: Bearer {key}"),
+            format!("{key} {other}"),
+            serde_json::to_string(&json!({"path": ".env", "content": format!("A=1\nOWM_API_KEY={key}\n")})).unwrap(),
+        ] {
+            let mut value = json!(text);
+            secrets.hide_value(&mut value, &mut hidden);
+            let sent = value.as_str().unwrap();
+            assert!(sent.contains(&placeholder), "{sent}");
+            assert!(!sent.contains(&key) && !sent.contains(&other), "{sent}");
+            assert_eq!(hidden.reveal_text(sent), Some(text));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_even_key_keeps_its_placeholder_when_it_comes_back() {
+        let secrets = secrets().await;
+        let text = "API_KEY=ab-aaaaaaaaaabbbbbbbbbb1111111111\n";
+        let mut value = json!(text);
+        secrets.hide_value(&mut value, &mut Hidden::default());
+        let sent = value.as_str().unwrap().to_owned();
+        assert_ne!(sent, text);
+        let mut again = json!(sent);
+        let mut hidden = Hidden::default();
+        assert!(
+            !secrets.hide_value(&mut again, &mut hidden),
+            "a placeholder stays: {sent}"
+        );
+        assert_eq!(hidden.reveal_text(&sent).as_deref(), Some(text));
+    }
+
+    #[tokio::test]
+    async fn ids_stay_for_the_provider_to_find() {
+        let secrets = secrets().await;
+        let call = format!("call_{}", fill(B62, 24, 60));
+        let file = format!("file-{}", fill(B62, 24, 61));
+        let mut request = json!({"messages": [
+            {"role": "assistant", "tool_calls": [{"id": call, "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": call, "content": format!("done, see {call}")},
+            {"role": "user", "content": [{"type": "file", "file": {"file_id": file}}]},
+        ]});
+        let mut hidden = Hidden::default();
+        secrets.hide_value(&mut request, &mut hidden);
+        let messages = &request["messages"];
+        assert_eq!(messages[0]["tool_calls"][0]["id"], call);
+        assert_eq!(messages[1]["tool_call_id"], call);
+        assert_eq!(messages[2]["content"][0]["file"]["file_id"], file);
+        let content = messages[1]["content"].as_str().unwrap();
+        assert!(!content.contains(&call), "an id in text looks like a key: {content}");
+        assert_eq!(hidden.reveal_text(content), Some(format!("done, see {call}")));
     }
 
     #[tokio::test]
