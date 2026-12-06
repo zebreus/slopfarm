@@ -11,7 +11,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
 use futures_core::Stream;
-use regex::bytes::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+use regex::bytes::{Regex, RegexBuilder};
 use ring::hmac;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,13 @@ impl Kind {
             allowlist: spec.allowlist.iter().map(|r| compile(r)).collect(),
         }
     }
+
+    /// Whether the kind looks at a text, given in small letters. As in gitleaks, a kind
+    /// with keywords looks only at text with one of them, which is much cheaper to find
+    /// than a match of its pattern.
+    fn looks_at(&self, lower: &str) -> bool {
+        self.keywords.is_empty() || self.keywords.iter().any(|k| lower.contains(k.as_str()))
+    }
 }
 
 /// Hides secrets and remembers every placeholder it made.
@@ -142,8 +149,6 @@ impl Kind {
 pub(crate) struct Secrets {
     key: hmac::Key,
     kinds: Vec<Kind>,
-    /// All patterns at once, to find the kinds a text has in one pass.
-    any: RegexSet,
     /// Values that are no secrets, whatever kind finds them.
     allowlist: Vec<Regex>,
     stopwords: Vec<String>,
@@ -162,17 +167,9 @@ impl Secrets {
         let key = store.hiding_key().await?;
         let known = store.placeholders().await?.into_iter().collect();
         let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
-        let kinds: Vec<Kind> = catalog.kind.into_iter().map(Kind::new).collect();
-        let any = RegexSetBuilder::new(kinds.iter().map(|kind| kind.pattern.as_str()))
-            .unicode(false)
-            .size_limit(256 << 20)
-            .dfa_size_limit(64 << 20)
-            .build()
-            .expect("the patterns are valid");
         Ok(Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()),
-            kinds,
-            any,
+            kinds: catalog.kind.into_iter().map(Kind::new).collect(),
             allowlist: catalog.allowlist.regexes.iter().map(|r| compile(r)).collect(),
             stopwords: catalog.allowlist.stopwords,
             known: RwLock::new(known),
@@ -232,17 +229,9 @@ impl Secrets {
 
     /// The secret parts of a text, without overlaps; the earlier kind wins.
     fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
-        let matched = self.any.matches(text.as_bytes());
-        if !matched.matched_any() {
-            return Vec::new();
-        }
         let lower = text.to_ascii_lowercase();
         let mut parts: Vec<(Range<usize>, &Kind)> = Vec::new();
-        for index in matched.iter() {
-            let kind = &self.kinds[index];
-            if !kind.keywords.is_empty() && !kind.keywords.iter().any(|k| lower.contains(k.as_str())) {
-                continue;
-            }
+        for kind in self.kinds.iter().filter(|kind| kind.looks_at(&lower)) {
             for captures in kind.pattern.captures_iter(text.as_bytes()) {
                 let found: Vec<Range<usize>> = kind
                     .groups
@@ -879,6 +868,24 @@ mod tests {
             let mut again = json!(text);
             secrets.hide_value(&mut again, &mut Hidden::default());
             assert_eq!(again, json!(replaced), "{kind} always gets the same placeholder");
+        }
+    }
+
+    #[tokio::test]
+    async fn keywords_skip_only_kinds_that_find_nothing() {
+        let secrets = secrets().await;
+        let secrets_alone = samples().into_iter().map(|(_, secret, _)| secret);
+        let all = secrets_alone.clone().collect::<Vec<_>>().join("\n");
+        let arguments = serde_json::to_string(&json!({"content": all})).unwrap();
+        for text in secrets_alone.chain([all, arguments]) {
+            let lower = text.to_ascii_lowercase();
+            for kind in &secrets.kinds {
+                assert!(
+                    kind.looks_at(&lower) || !kind.pattern.is_match(text.as_bytes()),
+                    "{} finds a secret without its keywords in {text}",
+                    kind.name
+                );
+            }
         }
     }
 
