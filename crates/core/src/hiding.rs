@@ -230,9 +230,10 @@ impl Secrets {
     /// The secret parts of a text, without overlaps; the earlier kind wins.
     fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
         let lower = text.to_ascii_lowercase();
+        let unescaped = unescaped(text);
         let mut parts: Vec<(Range<usize>, &Kind)> = Vec::new();
         for kind in self.kinds.iter().filter(|kind| kind.looks_at(&lower)) {
-            for captures in kind.pattern.captures_iter(text.as_bytes()) {
+            for captures in kind.pattern.captures_iter(&unescaped) {
                 let found: Vec<Range<usize>> = kind
                     .groups
                     .iter()
@@ -362,6 +363,28 @@ fn entropy(text: &str) -> f64 {
             -p * p.log2()
         })
         .sum()
+}
+
+/// The text as the kinds read it: an escaped line break or tab, as in JSON text such as
+/// tool call arguments, is white space, so that a secret after it starts a word and a
+/// line. It has the length of the text, so their ranges are the same.
+fn unescaped(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut escaped_until = 0;
+    for (at, _) in text.match_indices('\\') {
+        if at < escaped_until {
+            continue;
+        }
+        escaped_until = at + 2;
+        let space = match bytes.get(at + 1) {
+            Some(b'n') => b'\n',
+            Some(b'r') => b'\r',
+            Some(b't') => b'\t',
+            _ => continue,
+        };
+        bytes[at..at + 2].fill(space);
+    }
+    bytes
 }
 
 /// A text with the ranges replaced; the ranges are sorted and do not overlap.
@@ -881,12 +904,32 @@ mod tests {
             let lower = text.to_ascii_lowercase();
             for kind in &secrets.kinds {
                 assert!(
-                    kind.looks_at(&lower) || !kind.pattern.is_match(text.as_bytes()),
+                    kind.looks_at(&lower) || !kind.pattern.is_match(&unescaped(&text)),
                     "{} finds a secret without its keywords in {text}",
                     kind.name
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn escaped_line_breaks_separate_words_and_lines() {
+        let secrets = secrets().await;
+        let p = |a: &str, b: &str| format!("{a}{b}");
+        let file = format!(
+            "A=1\n{}hunter2hunter2\n{}\n\t{}\n",
+            p("DB_PASS", "WORD="),
+            p("gh", "p_") + &fill(B62, 36, 8),
+            p("AK", "IA") + &fill(UPPER, 16, 6),
+        );
+        let written = serde_json::to_string(&json!({"path": ".env", "content": file})).unwrap();
+        assert_eq!(kinds(&secrets, &file), ["env", "github", "aws_access_key"]);
+        assert_eq!(kinds(&secrets, &written), kinds(&secrets, &file), "{written}");
+        assert_eq!(
+            unescaped(r"a\nb\\nc\t"),
+            b"a\n\nb\\\\nc\t\t",
+            "an escaped backslash escapes no n"
+        );
     }
 
     #[tokio::test]
