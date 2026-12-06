@@ -43,6 +43,8 @@ pub enum Dialect {
     OpenCode,
     /// Ablitron's abliterated models.
     Ablitron,
+    /// OpenLux, a relay that bills by use and runs a fork of new-api.
+    OpenLux,
     OpenRouter,
     Requesty,
     /// Vercel's AI Gateway.
@@ -102,6 +104,7 @@ impl Dialect {
             _ if on("api.minimax.io") || on("api.minimaxi.com") => Self::MiniMax,
             _ if on("opencode.ai") => Self::OpenCode,
             _ if on("ablitron.com") => Self::Ablitron,
+            _ if on("openlux.ai") => Self::OpenLux,
             _ if on("openrouter.ai") => Self::OpenRouter,
             _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
             _ if on("ai-gateway.vercel.sh") => Self::Vercel,
@@ -348,6 +351,21 @@ impl Dialect {
                 MessageNames,
                 TextCompletions,
             ],
+            // Its list of parameters lacks the rest; seen live, the groups that resell
+            // Codex ignore `n`, `stop` and `logprobs`, and `/completions` fails.
+            Self::OpenLux => &[
+                MultipleChoices,
+                Stop,
+                Logprobs,
+                TextCompletions,
+                Prediction,
+                Metadata,
+                ServiceTier,
+                AudioOutput,
+                Verbosity,
+                PromptCaching,
+                Functions,
+            ],
             // OpenRouter passes parameters it does not list to providers that may ignore them.
             // Some of its models have no endpoint that fetches image URLs.
             Self::OpenRouter => &[
@@ -392,6 +410,24 @@ impl Dialect {
         matches!(self, Self::OpenRouter | Self::Requesty | Self::OpenCode)
     }
 
+    /// Whether the provider publishes the prices of the models a key may use, which the
+    /// client fetches with [`Client::prices`](crate::Client::prices).
+    pub fn publishes_prices(self) -> bool {
+        matches!(self, Self::OpenLux)
+    }
+
+    /// The name under which the provider prices a model: for OpenLux, the name without
+    /// a suffix that only sets how it picks a group, such as `:floor`.
+    pub fn priced_as(self, model: &str) -> &str {
+        const PRIORITIES: [&str; 6] = [":price", ":floor", ":speed", ":nitro", ":success_rate", ":stable"];
+        match self {
+            Self::OpenLux => (PRIORITIES.iter())
+                .find_map(|suffix| model.strip_suffix(suffix))
+                .unwrap_or(model),
+            _ => model,
+        }
+    }
+
     /// The header that names the conversation of a request, for providers that route
     /// and cache by it.
     pub(crate) fn session_header(self) -> Option<http::HeaderName> {
@@ -421,6 +457,7 @@ impl Dialect {
             Self::Fireworks => spell_fireworks,
             Self::MiniMax => spell_minimax,
             Self::Ablitron => spell_ablitron,
+            Self::OpenLux => end_user_as_user,
             // Seen live: text models fail on content parts, even text ones.
             Self::MistralRs => |request| request.messages.iter_mut().for_each(flatten_text),
             _ if text_format || no_tools => |_| {},
@@ -565,10 +602,15 @@ fn spell_vercel(request: &mut ChatRequest) {
 
 /// Fireworks takes the end user as `user`, and the token limit once.
 fn spell_fireworks(request: &mut ChatRequest) {
+    end_user_as_user(request);
+    one_limit(request);
+}
+
+/// The end user as `user`, for providers that do not take `safety_identifier`.
+fn end_user_as_user(request: &mut ChatRequest) {
     if let Some(id) = request.safety_identifier.take() {
         request.user.get_or_insert(id);
     }
-    one_limit(request);
 }
 
 /// The lower of two token limits as `max_completion_tokens`, for providers that take
@@ -629,6 +671,7 @@ mod tests {
             ("https://api.minimaxi.com/v1", Dialect::MiniMax),
             ("https://opencode.ai/inference/go/openai/v1", Dialect::OpenCode),
             ("https://ablitron.com/v1", Dialect::Ablitron),
+            ("https://api.openlux.ai/v1", Dialect::OpenLux),
             ("https://openrouter.ai/api/v1", Dialect::OpenRouter),
             ("https://router.eu.requesty.ai/v1", Dialect::Requesty),
             ("https://ai-gateway.vercel.sh/v1", Dialect::Vercel),
@@ -662,6 +705,7 @@ mod tests {
             "minimax",
             "opencode",
             "ablitron",
+            "openlux",
         ] {
             let parsed: Dialect = serde_json::from_value(json!(name)).unwrap();
             assert_eq!(parsed.to_string(), name);
@@ -828,5 +872,33 @@ mod tests {
         assert!(Dialect::OpenRouter.reports_costs() && Dialect::Requesty.reports_costs());
         assert!(Dialect::OpenCode.reports_costs());
         assert!(!Dialect::MiniMax.reports_costs() && !Dialect::OpenAi.reports_costs());
+        assert!(
+            !Dialect::OpenLux.reports_costs() && Dialect::OpenLux.publishes_prices(),
+            "OpenLux's answers carry no cost; its price list does"
+        );
+        assert!(!Dialect::OpenRouter.publishes_prices());
+    }
+
+    #[test]
+    fn openlux_prices_a_model_without_its_priority() {
+        assert_eq!(Dialect::OpenLux.priced_as("gpt-6.1-terra:floor"), "gpt-6.1-terra");
+        assert_eq!(
+            Dialect::OpenLux.priced_as("gpt-6.1-terra:success_rate"),
+            "gpt-6.1-terra"
+        );
+        assert_eq!(Dialect::OpenLux.priced_as("gpt-6.1-terra"), "gpt-6.1-terra");
+        assert_eq!(
+            Dialect::OpenRouter.priced_as("x/y:floor"),
+            "x/y:floor",
+            "a model of its own elsewhere"
+        );
+        let mut request = ChatRequest::new("m", vec![Message::user("hi")]);
+        request.safety_identifier = Some("u1".into());
+        let spelled = Dialect::OpenLux.spell_chat(&request).unwrap();
+        assert_eq!(
+            (spelled.user.as_deref(), spelled.safety_identifier),
+            (Some("u1"), None),
+            "its list has `user` only"
+        );
     }
 }

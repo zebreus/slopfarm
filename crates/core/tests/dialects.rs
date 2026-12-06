@@ -412,6 +412,41 @@ fn ablitron(b: &Value) -> Option<&'static str> {
     ])
 }
 
+/// [Chat completions](https://doc.openlux.ai/en/reference/): its request body; seen live on
+/// 2026-12-06, the groups that resell Codex return one choice and ignore `stop`.
+fn openlux(b: &Value) -> Option<&'static str> {
+    let listed = [
+        "messages",
+        "model",
+        "enable_thinking",
+        "extra_body",
+        "frequency_penalty",
+        "logit_bias",
+        "max_completion_tokens",
+        "max_tokens",
+        "n",
+        "parallel_tool_calls",
+        "presence_penalty",
+        "reasoning_effort",
+        "response_format",
+        "seed",
+        "stop",
+        "stream",
+        "stream_options",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_p",
+        "user",
+        "web_search_options",
+    ];
+    first([
+        (unlisted(b, &listed), "not a listed parameter"),
+        (n_above_one(b), "one choice whatever `n` is"),
+        (has(b, &["stop"]), "`stop` is ignored"),
+    ])
+}
+
 /// [OpenAI-compatible server](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/).
 fn vllm(b: &Value) -> Option<&'static str> {
     first([(has(b, &["user"]), "`user` is ignored")])
@@ -682,7 +717,7 @@ fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 31] = [
+const PROVIDERS: [(&str, Rules); 32] = [
     ("generic", generic),
     ("openai", openai),
     ("azure", openai),
@@ -704,6 +739,7 @@ const PROVIDERS: [(&str, Rules); 31] = [
     ("openrouter", openrouter),
     ("opencode", opencode),
     ("ablitron", ablitron),
+    ("openlux", openlux),
     ("vllm", vllm),
     ("perplexity", perplexity),
     ("cohere", cohere),

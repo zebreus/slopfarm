@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -15,7 +16,7 @@ use slopfarm_types::{ErrorBody, ModelList};
 use crate::quota::Api;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
-use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Quota, Tape, Wire};
+use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Price, Quota, Tape, Wire, price};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -224,6 +225,20 @@ impl Client {
         .await
     }
 
+    /// The prices of the models that the key may use, by model, where the provider
+    /// [publishes them](Dialect::publishes_prices); none elsewhere.
+    pub async fn prices(&self) -> Result<BTreeMap<String, Price>, Error> {
+        if !self.dialect.publishes_prices() {
+            return Ok(BTreeMap::new());
+        }
+        self.timed(async {
+            let list = self.get(&format!("{}/api/pricing", origin(&self.base))).await?;
+            let subscription = self.get(&self.url("/dashboard/billing/subscription")).await?;
+            price::openlux(&list, &subscription)
+        })
+        .await
+    }
+
     /// The body of a GET request.
     async fn get(&self, url: &str) -> Result<Bytes, Error> {
         self.fetch(Method::GET, url, Bytes::new()).await
@@ -314,6 +329,13 @@ impl Client {
             retry_after,
         })
     }
+}
+
+/// The scheme and host of a URL, such as `https://api.openlux.ai` for
+/// `https://api.openlux.ai/v1`.
+pub(crate) fn origin(url: &str) -> &str {
+    let host = url.find("://").map_or(0, |at| at + 3);
+    url[host..].find('/').map_or(url, |path| &url[..host + path])
 }
 
 /// Up to `limit` bytes of a body; a body that fails counts as ended.

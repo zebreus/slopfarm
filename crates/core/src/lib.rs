@@ -26,13 +26,13 @@ pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 pub use bodies::{BodyUsage, Place};
 pub use budget::{BudgetStatus, Spending};
 pub use config::{
-    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, Price,
-    Provider, Source, Targets, standard_paths,
+    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, Provider,
+    Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
 pub use gateway::{Caller, Gateway};
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
-pub use pricing::ListedPrice;
+pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ProviderQuota};
 pub use recommend::{
     Candidate, CandidateStatus, Curve, RECOMMENDED, RecommendedStatus, Recommender, Step, Tier, Usability,

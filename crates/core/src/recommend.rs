@@ -21,11 +21,10 @@ use futures_util::future::join_all;
 use serde::Serialize;
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort, Value};
-use slopfarm_upstream::{Feature, Offer, Wire};
+use slopfarm_upstream::{Feature, Offer, Price, Wire};
 
 use crate::benchmarks::{Benchmark, Benchmarks};
 use crate::budget::{Budgets, Layer};
-use crate::config::Price;
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, internal, list_models};
 use crate::journal::{Store, millis, time};
@@ -823,12 +822,10 @@ impl Recommender {
         if self.0.lock().built.is_some_and(current) {
             return;
         }
-        let lists = join_all(
-            self.0
-                .providers
-                .iter()
-                .map(|p| async move { (p, list_models(p).await) }),
-        )
+        let lists = join_all(self.0.providers.iter().map(|p| async move {
+            self.0.prices.fetched().ready(p).await;
+            (p, list_models(p).await)
+        }))
         .await;
         let now = SystemTime::now();
         let mut errors = Vec::new();

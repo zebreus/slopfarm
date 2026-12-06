@@ -11,18 +11,18 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort};
-use slopfarm_upstream::{Client, Dialect, Feature, Tape, Window};
+use slopfarm_upstream::{Client, Dialect, Feature, Price, Tape, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
-use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, Price, capture, instant, matches};
+use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images::Images;
 use crate::journal::{Journal, Record, Store};
 use crate::meter::{Metered, Ticket};
-use crate::pricing::{Prices, Pricing};
+use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{MAX_INPUT_TOKENS, RECOMMENDED, Recommender};
 use crate::secret::{Watched, create_key};
@@ -174,7 +174,7 @@ impl Gateway {
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
         let (quotas, cooldowns): (Arc<Quotas>, Arc<Cooldowns>) = Default::default();
-        let prices = Prices(config.prices.clone());
+        let prices = Prices::new(config.prices.clone());
         let benchmarks = (config.artificial_analysis.as_ref())
             .map(|aa| Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()));
         let recommender = benchmarks.clone().map(|benchmarks| {
@@ -458,6 +458,14 @@ fn quota_used_up(provider: &str, window: &Window) -> Error {
     error
 }
 
+/// The error for a target whose cost a budget would count, but slopfarm cannot tell.
+fn unpriced(model: &str, target: &str) -> Error {
+    internal(format!(
+        "a budget limits {model} through {target}, but slopfarm cannot tell what that costs; \
+         give it a price under [prices]"
+    ))
+}
+
 /// The error for a request whose budget is used up.
 fn over_budget(exceeded: &Exceeded) -> Error {
     let seconds = exceeded.retry.as_secs_f64().ceil().max(1.0) as u64;
@@ -568,9 +576,19 @@ impl<E: Emulate> Generate<E> for Gateway {
                 routed,
             } = next;
             let provider = &provider;
-            // A target past its budget, or past a limit that its provider reports, is skipped.
+            self.prices.fetched().ready(provider).await;
+            let pricing = self.pricing(provider, &upstream_model);
+            // A budget counts a target at its price, or at the cost its provider reports;
+            // one of the routing model at the list price of the routing model's pick.
+            let costless = pricing.price.is_none() && !provider.dialect.reports_costs();
+            let uncharged = routed.as_ref().map_or(costless, |routed| routed.price.is_none());
+            let uncounted = (self.budgets.limit(Layer::Downstream, &model) && uncharged)
+                || (self.budgets.limit(Layer::Upstream, &target) && costless);
+            // A target past its budget, past a limit that its provider reports, or whose
+            // cost a budget would count but slopfarm cannot tell, is skipped.
             let past = match self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
                 Err(exceeded) => Some(over_budget(&exceeded)),
+                Ok(()) if uncounted => Some(unpriced(&model, &target)),
                 Ok(()) => (self.quotas)
                     .used_up(provider, &upstream_model)
                     .map(|window| quota_used_up(&provider.name, &window)),
@@ -595,7 +613,6 @@ impl<E: Emulate> Generate<E> for Gateway {
                 );
                 continue;
             }
-            let pricing = self.pricing(provider, &upstream_model);
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
             let tape = ticket.attempt(&provider.name, &upstream_model, pricing, routed);
             *request.model_mut() = upstream_model;
@@ -718,31 +735,14 @@ impl Gateway {
         }
     }
 
-    /// Lets a request go ahead if the budgets of its model have money left, and if
-    /// slopfarm can tell what each target that a budget limits will cost; the budgets of
-    /// each target count when it is tried. Past a budget that throttles, the request
+    /// Lets a request go ahead if the budgets of its model have money left; the budgets
+    /// of each target count when it is tried. Past a budget that throttles, the request
     /// waits for its turn and gets the pace to answer at.
     async fn admit(&self, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
         let limited = self.budgets.limit(Layer::Downstream, model);
         let upstream = |t: &Target| self.budgets.limit(Layer::Upstream, &t.name());
         if !limited && !targets.iter().any(upstream) {
             return Ok(None);
-        }
-        let costless =
-            |t: &Target| self.pricing(&t.provider, &t.model).price.is_none() && !t.provider.dialect.reports_costs();
-        let unpriced = targets.iter().find(|t| {
-            let uncharged = match &t.routed {
-                Some(routed) => routed.price.is_none(),
-                None => costless(t),
-            };
-            (limited && uncharged) || (upstream(t) && costless(t))
-        });
-        if let Some(t) = unpriced {
-            return Err(internal(format!(
-                "a budget limits {model} through {}/{}, but slopfarm cannot tell what that \
-                 costs; give it a price under [prices]",
-                t.provider.name, t.model
-            )));
         }
         self.budgets
             .load(&self.store)
@@ -778,6 +778,11 @@ impl Gateway {
     /// The routing model `slopfarm/recommended-option`, if the benchmarks are configured.
     pub fn recommended(&self) -> Option<Recommender> {
         self.recommender.clone()
+    }
+
+    /// The prices that providers publish for their keys, for the dashboard.
+    pub fn fetched_prices(&self) -> FetchedPrices {
+        self.prices.fetched().clone()
     }
 
     /// The usage limits that the providers report, for the dashboard.

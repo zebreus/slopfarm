@@ -1,0 +1,159 @@
+//! What models cost, and the price lists that some providers publish for a key, in one
+//! shape for every provider. See `docs/providers.md`.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::Deserialize;
+use slopfarm_types::Usage;
+
+use crate::Error;
+use crate::stream::parse;
+
+/// What a model costs, in USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    /// Input tokens from the provider's cache; the input price if not given.
+    pub cached_input: Option<f64>,
+}
+
+impl Price {
+    /// What the tokens of a request cost at this price, in USD.
+    pub fn estimate(&self, usage: &Usage) -> f64 {
+        let cached = usage
+            .prompt_tokens_details
+            .as_ref()
+            .and_then(|d| d.cached_tokens)
+            .unwrap_or(0)
+            .min(usage.prompt_tokens);
+        let usd = |per_million: f64, tokens: u64| per_million * tokens as f64 / 1e6;
+        usd(self.input, usage.prompt_tokens - cached)
+            + usd(self.cached_input.unwrap_or(self.input), cached)
+            + usd(self.output, usage.completion_tokens)
+    }
+}
+
+/// USD per million tokens at a model ratio of 1: new-api's 0.002 USD per 1,000 tokens.
+const RATIO_USD: f64 = 2.0;
+
+/// OpenLux's prices for the models of a key, from its public price list and the key's
+/// groups. A model costs its list price times the ratio of the group that serves the
+/// request, which OpenLux picks among the key's groups that serve the model; this is the
+/// highest of their ratios. A key in auto mode may use every group. Models priced per
+/// call, and models that no group of the key serves, have no price.
+pub(crate) fn openlux(pricing: &[u8], subscription: &[u8]) -> Result<BTreeMap<String, Price>, Error> {
+    let List { data, group_ratio } = parse(pricing)?;
+    let Subscription { group } = parse(subscription)?;
+    let groups: Vec<&str> = group.split(',').map(str::trim).filter(|g| !g.is_empty()).collect();
+    let any = groups.is_empty() || groups.contains(&"auto");
+    let prices = data.into_iter().filter(|m| m.quota_type == 0).filter_map(|m| {
+        let ratio = (m.enable_groups.iter())
+            .filter(|g| any || groups.contains(&g.as_str()))
+            .filter_map(|g| group_ratio.get(g).copied())
+            .reduce(f64::max)?;
+        let input = m.model_ratio? * RATIO_USD * ratio;
+        let price = Price {
+            input,
+            output: input * m.completion_ratio?,
+            cached_input: m.cache_ratio.map(|c| input * c),
+        };
+        Some((m.model_name, price))
+    });
+    Ok(prices.collect())
+}
+
+/// `/api/pricing`: every model with its ratios and the groups that serve it, and the
+/// ratio of each group.
+#[derive(Deserialize)]
+struct List {
+    data: Vec<Listed>,
+    group_ratio: HashMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    model_name: String,
+    /// 0 for prices per token, 1 for a price per call.
+    #[serde(default)]
+    quota_type: u8,
+    model_ratio: Option<f64>,
+    completion_ratio: Option<f64>,
+    cache_ratio: Option<f64>,
+    #[serde(default)]
+    enable_groups: Vec<String>,
+}
+
+/// `/v1/dashboard/billing/subscription`: the key's groups, separated by commas.
+#[derive(Deserialize)]
+struct Subscription {
+    #[serde(default)]
+    group: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// From `/api/pricing` as seen live on 2026-12-06, trimmed.
+    fn list() -> serde_json::Value {
+        let codex = ["Azure-Gpt-3", "Codex-Gpt-1", "Codex-Gpt-2", "Openai-Gpt-2"];
+        json!({"success": true, "data": [
+            {"model_name": "gpt-6.1-terra", "quota_type": 0, "model_ratio": 0.5, "model_price": 0,
+             "completion_ratio": 5, "cache_ratio": 0.05, "enable_groups": codex,
+             "step_ratios": [{"step_size": 272000, "prompt_step_ratio": 1}]},
+            {"model_name": "gpt-4.1-mini-2025-04-14", "quota_type": 0, "model_ratio": 0.2,
+             "completion_ratio": 4, "enable_groups": ["Azure-Gpt-1", "Azure-Gpt-2"]},
+            {"model_name": "gpt-4.1-mini", "quota_type": 0, "model_ratio": 0.2,
+             "completion_ratio": 4, "enable_groups": ["Azure-Gpt-2"]},
+            {"model_name": "gpt-image-2-c", "quota_type": 1, "model_price": 0.04, "enable_groups": ["Codex-Gpt-2"]}
+        ], "group_ratio": {"Azure-Gpt-1": 0.044, "Azure-Gpt-2": 0.1, "Azure-Gpt-3": 0.2,
+                           "Codex-Gpt-1": 0.03677, "Codex-Gpt-2": 0.05883, "Openai-Gpt-2": 0.7353}})
+    }
+
+    fn prices(groups: &str) -> BTreeMap<String, Price> {
+        let subscription = json!({"object": "billing_subscription", "token_name": "slopfarm", "group": groups});
+        openlux(list().to_string().as_bytes(), subscription.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn openlux_prices_a_model_at_the_dearest_group_of_the_key() {
+        let prices = prices("Azure-Gpt-1,Codex-Gpt-2,Codex-Gpt-1");
+        let names: Vec<_> = prices.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["gpt-4.1-mini-2025-04-14", "gpt-6.1-terra"],
+            "only models of the key's groups, priced per token"
+        );
+        let terra = prices["gpt-6.1-terra"];
+        assert!((terra.input - 0.05883).abs() < 1e-12, "{terra:?}");
+        assert!((terra.output - 5.0 * 0.05883).abs() < 1e-12, "{terra:?}");
+        assert!(
+            (terra.cached_input.unwrap() - 0.05 * 0.05883).abs() < 1e-12,
+            "{terra:?}"
+        );
+        let mini = prices["gpt-4.1-mini-2025-04-14"];
+        assert!((mini.input - 0.4 * 0.044).abs() < 1e-12, "{mini:?}");
+        assert_eq!(mini.cached_input, None, "no cache ratio: the input price");
+
+        // Seen live: "Say hi" took 4091 prompt tokens, 3968 of them cached, and 8 completion
+        // tokens at Codex-Gpt-2, and was charged 11 quota: 22 millionths of a USD.
+        let usage: Usage = serde_json::from_value(json!({
+            "prompt_tokens": 4091, "completion_tokens": 8, "total_tokens": 4099,
+            "prompt_tokens_details": {"cached_tokens": 3968}
+        }))
+        .unwrap();
+        let usd = terra.estimate(&usage);
+        assert!((usd * 500_000.0 - 10.63).abs() < 0.01, "{usd}");
+    }
+
+    #[test]
+    fn a_key_in_auto_mode_may_use_every_group() {
+        for groups in ["auto", ""] {
+            let terra = prices(groups)["gpt-6.1-terra"];
+            assert!((terra.input - 0.7353).abs() < 1e-12, "{groups:?}: {terra:?}");
+        }
+    }
+}

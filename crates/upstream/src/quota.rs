@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use slopfarm_types::ErrorBody;
 
+use crate::client::origin;
 use crate::stream::parse;
 use crate::{Dialect, Error};
 
@@ -31,6 +32,9 @@ pub struct ModelLeft {
 /// OpenCode Go's windows, in the order of its meters, with their shares of the monthly
 /// allowance.
 const GO_WINDOWS: [(&str, f64); 3] = [("5 hours", 0.2), ("week", 0.5), ("month", 1.0)];
+
+/// new-api's units of spending per USD, as OpenLux counts them.
+const QUOTA_PER_USD: f64 = 500_000.0;
 
 /// One usage limit of a key.
 #[derive(Debug, Clone)]
@@ -70,6 +74,8 @@ pub(crate) enum Api {
     OpenRouterKey,
     /// The windows of an Ablitron plan.
     AblitronPlan,
+    /// What an OpenLux key spent, of its limit if it has one.
+    OpenLuxToken,
 }
 
 impl Api {
@@ -83,6 +89,7 @@ impl Api {
             Dialect::MiniMax => Some((Self::MiniMaxPlan, format!("{base}/token_plan/remains"))),
             Dialect::OpenRouter => Some((Self::OpenRouterKey, format!("{base}/key"))),
             Dialect::Ablitron => Some((Self::AblitronPlan, format!("{base}/usage"))),
+            Dialect::OpenLux => Some((Self::OpenLuxToken, format!("{}/api/usage/token/", origin(base)))),
             _ => None,
         }
     }
@@ -140,6 +147,27 @@ impl Api {
             Self::AblitronPlan => {
                 let AblitronUsage { plan } = parse(body)?;
                 plan.map(AblitronPlan::windows).unwrap_or_default()
+            }
+            // A key without a limit is never used up; its window shows what it spent.
+            Self::OpenLuxToken => {
+                let Token { data } = parse(body)?;
+                let usd = |quota: f64| quota / QUOTA_PER_USD;
+                let (name, used, detail) = match data.unlimited_quota {
+                    true => ("spent", 0.0, format!("{:.4} USD", usd(data.total_used))),
+                    false => (
+                        "key limit",
+                        share(data.total_used, data.total_granted),
+                        format!("{:.4} of {:.4} USD", usd(data.total_used), usd(data.total_granted)),
+                    ),
+                };
+                vec![Window {
+                    name: name.into(),
+                    used,
+                    detail: Some(detail),
+                    resets_at: None,
+                    exhausted: !data.unlimited_quota && data.total_available <= 0.0,
+                    limits: |_| true,
+                }]
             }
         };
         Ok(Quota {
@@ -375,6 +403,20 @@ impl AblitronPlan {
     }
 }
 
+#[derive(Deserialize)]
+struct Token {
+    data: TokenUsage,
+}
+
+/// What an OpenLux key spent and has left, in new-api's units.
+#[derive(Deserialize)]
+struct TokenUsage {
+    total_granted: f64,
+    total_used: f64,
+    total_available: f64,
+    unlimited_quota: bool,
+}
+
 /// `used` of `limit`, from 0 to 1; all of a limit of 0.
 fn share(used: f64, limit: f64) -> f64 {
     if limit > 0.0 { (used / limit).min(1.0) } else { 1.0 }
@@ -422,6 +464,10 @@ mod tests {
         assert_eq!(
             url(Dialect::Ablitron, "https://ablitron.com/v1").as_deref(),
             Some("https://ablitron.com/v1/usage")
+        );
+        assert_eq!(
+            url(Dialect::OpenLux, "https://api.openlux.ai/v1").as_deref(),
+            Some("https://api.openlux.ai/api/usage/token/")
         );
         assert_eq!(url(Dialect::OpenAi, "https://api.openai.com/v1"), None);
     }
@@ -580,5 +626,43 @@ mod tests {
         assert_eq!(free.detail.as_deref(), Some("12 of 1000 requests"));
         assert!(!free.exhausted && free.limits("x/y:free") && !free.limits("openai/gpt-5"));
         assert_eq!(free.resets_at, Some(UNIX_EPOCH + Duration::from_secs(1_796_515_200)));
+    }
+
+    // As seen live on 2026-12-06; the limited key from new-api's source.
+    #[test]
+    fn openlux_reports_what_its_key_spent() {
+        let token = |unlimited: bool, granted: u64, used: u64, available: i64| {
+            serde_json::json!({"data": {"expires_at": 0, "model_limits": {}, "model_limits_enabled": false,
+                "name": "slopfarm", "object": "token_usage", "total_available": available,
+                "total_granted": granted, "total_used": used, "unlimited_quota": unlimited},
+                "message": "", "success": true})
+        };
+        let windows = read(Api::OpenLuxToken, token(true, 0, 649, -649));
+        let spent = &windows[0];
+        assert_eq!(
+            (
+                spent.name.as_str(),
+                spent.used,
+                spent.detail.as_deref(),
+                spent.exhausted
+            ),
+            ("spent", 0.0, Some("0.0013 USD"), false),
+            "a key without a limit is never used up"
+        );
+        assert!(spent.limits("gpt-6.1-terra"));
+
+        let windows = read(Api::OpenLuxToken, token(false, 500_000, 125_000, 375_000));
+        let limit = &windows[0];
+        assert_eq!(
+            (
+                limit.name.as_str(),
+                limit.used,
+                limit.detail.as_deref(),
+                limit.exhausted
+            ),
+            ("key limit", 0.25, Some("0.2500 of 1.0000 USD"), false)
+        );
+        let windows = read(Api::OpenLuxToken, token(false, 500_000, 500_000, 0));
+        assert!(windows[0].exhausted && windows[0].used == 1.0);
     }
 }

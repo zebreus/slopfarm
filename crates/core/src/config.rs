@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use serde::Deserialize;
+use slopfarm_upstream::Price;
 
 use crate::journal::Retention;
 
@@ -112,16 +113,6 @@ pub struct Budget {
     /// The most the requests may cost in USD within windows such as `1m` or `1h`.
     #[serde(flatten)]
     pub limits: BTreeMap<String, f64>,
-}
-
-/// What a model costs, in USD per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Price {
-    pub input: f64,
-    pub output: f64,
-    /// Input tokens from the provider's cache; the input price if not given.
-    pub cached_input: Option<f64>,
 }
 
 /// The request journal.

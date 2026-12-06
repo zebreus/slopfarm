@@ -2,16 +2,26 @@
 //! model, which the configuration sets or the provider publishes.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use slopfarm_types::Usage;
-use slopfarm_upstream::Dialect;
+use slopfarm_upstream::{Dialect, Price};
+use tokio::sync::watch;
 
-use crate::config::{Config, CostMultiplier, Price, matches};
+use crate::config::{Config, CostMultiplier, matches};
+use crate::gateway::Provider;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
     LazyLock::new(|| toml::from_str(include_str!("prices.toml")).expect("prices.toml is valid"));
+
+/// How long prices fetched from a provider count as current.
+const CURRENT: Duration = Duration::from_secs(600);
+/// How long after a failed fetch the prices are fetched again.
+const RETRY: Duration = Duration::from_secs(60);
+/// How long fetching prices may take; the first request to a provider waits that long.
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
@@ -25,16 +35,132 @@ fn lookup<'a>(prices: &'a BTreeMap<String, Price>, name: &str) -> Option<&'a Pri
     })
 }
 
-/// Prices by patterns of `<provider>/<model>`, as configured.
+/// The prices of the providers' models.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Prices(pub(crate) BTreeMap<String, Price>);
+pub(crate) struct Prices {
+    /// By patterns of `<provider>/<model>`, as configured.
+    configured: BTreeMap<String, Price>,
+    fetched: FetchedPrices,
+}
 
 impl Prices {
-    /// The price of a provider's model: as configured, else as the provider publishes it.
+    pub(crate) fn new(configured: BTreeMap<String, Price>) -> Self {
+        Self {
+            configured,
+            fetched: FetchedPrices::default(),
+        }
+    }
+
+    /// The price of a provider's model, by the name the provider prices it under: as
+    /// configured, else as the provider publishes it for its key, else as slopfarm knows
+    /// the provider publishes it.
     pub(crate) fn of(&self, provider: &str, dialect: Dialect, model: &str) -> Option<Price> {
-        lookup(&self.0, &format!("{provider}/{model}"))
-            .or_else(|| lookup(PUBLISHED.get(&dialect)?, model))
-            .copied()
+        let model = dialect.priced_as(model);
+        (lookup(&self.configured, &format!("{provider}/{model}")).copied())
+            .or_else(|| self.fetched.get(provider, model))
+            .or_else(|| lookup(PUBLISHED.get(&dialect)?, model).copied())
+    }
+
+    /// The prices that providers publish for their keys.
+    pub(crate) fn fetched(&self) -> &FetchedPrices {
+        &self.fetched
+    }
+}
+
+/// The prices that providers publish for their keys, such as OpenLux. They are fetched
+/// at the first request to the provider, which waits for them, and again in the
+/// background once they are 10 minutes old while the provider is used. A failed fetch
+/// keeps the prices fetched before, and is tried again after a minute.
+#[derive(Debug, Clone, Default)]
+pub struct FetchedPrices(Arc<Mutex<HashMap<Arc<str>, Fetched>>>);
+
+#[derive(Debug, Default)]
+struct Fetched {
+    /// The latest prices by model, and when they came.
+    prices: Option<(SystemTime, Arc<BTreeMap<String, Price>>)>,
+    /// Why the latest fetch failed, and when, if it failed.
+    error: Option<(SystemTime, String)>,
+    /// Ends with the fetch under way.
+    fetching: Option<watch::Receiver<()>>,
+}
+
+/// The prices that a provider publishes for its key, as fetched last.
+#[derive(Debug, Clone)]
+pub struct ProviderPrices {
+    pub provider: String,
+    /// When they were fetched, and the prices by model; `None` before a fetch succeeded.
+    pub prices: Option<(SystemTime, Arc<BTreeMap<String, Price>>)>,
+    /// Why the latest fetch failed, if it did.
+    pub error: Option<String>,
+}
+
+impl FetchedPrices {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Arc<str>, Fetched>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fetches the prices of a provider that publishes them, if they are not current: in
+    /// the background, or, while it has none yet, waiting for them.
+    pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
+        if !provider.dialect.publishes_prices() {
+            return;
+        }
+        let fetching = {
+            let mut all = self.lock();
+            let entry = all.entry(provider.name.clone()).or_default();
+            let now = SystemTime::now();
+            let older = |at: &SystemTime, age| now.duration_since(*at).unwrap_or_default() >= age;
+            let stale = entry.prices.as_ref().is_none_or(|(at, _)| older(at, CURRENT))
+                && entry.error.as_ref().is_none_or(|(at, _)| older(at, RETRY));
+            if stale && entry.fetching.is_none() {
+                let (done, fetching) = watch::channel(());
+                entry.fetching = Some(fetching);
+                let (this, provider) = (self.clone(), provider.clone());
+                tokio::spawn(async move {
+                    let fetched = match tokio::time::timeout(TIMEOUT, provider.client.get().prices()).await {
+                        Ok(fetched) => fetched.map_err(|e| e.to_string()),
+                        Err(_) => Err("the provider did not answer in time".into()),
+                    };
+                    this.store(&provider.name, fetched);
+                    drop(done);
+                });
+            }
+            entry.prices.is_none().then(|| entry.fetching.clone()).flatten()
+        };
+        if let Some(mut fetching) = fetching {
+            let _ = tokio::time::timeout(TIMEOUT, fetching.changed()).await;
+        }
+    }
+
+    fn store(&self, provider: &Arc<str>, fetched: Result<BTreeMap<String, Price>, String>) {
+        let mut all = self.lock();
+        let entry = all.entry(provider.clone()).or_default();
+        let now = SystemTime::now();
+        match fetched {
+            Ok(prices) => (entry.prices, entry.error) = (Some((now, Arc::new(prices))), None),
+            Err(error) => entry.error = Some((now, error)),
+        }
+        entry.fetching = None;
+    }
+
+    /// The price of a model as its provider published it last.
+    fn get(&self, provider: &str, model: &str) -> Option<Price> {
+        let all = self.lock();
+        let (_, prices) = all.get(provider)?.prices.as_ref()?;
+        prices.get(model).copied()
+    }
+
+    /// What each provider that publishes prices published last, for the dashboard.
+    pub fn status(&self) -> Vec<ProviderPrices> {
+        let mut status: Vec<_> = (self.lock().iter())
+            .map(|(provider, fetched)| ProviderPrices {
+                provider: provider.to_string(),
+                prices: fetched.prices.clone(),
+                error: fetched.error.as_ref().map(|(_, error)| error.clone()),
+            })
+            .collect();
+        status.sort_by(|a, b| a.provider.cmp(&b.provider));
+        status
     }
 }
 
@@ -53,22 +179,6 @@ impl Pricing {
             return Some(cost * self.multiplier.reported);
         }
         Some(self.price?.estimate(usage) * self.multiplier.estimated)
-    }
-}
-
-impl Price {
-    /// What the tokens of a request cost at this price, in USD.
-    pub(crate) fn estimate(&self, usage: &Usage) -> f64 {
-        let cached = usage
-            .prompt_tokens_details
-            .as_ref()
-            .and_then(|d| d.cached_tokens)
-            .unwrap_or(0)
-            .min(usage.prompt_tokens);
-        let usd = |per_million: f64, tokens: u64| per_million * tokens as f64 / 1e6;
-        usd(self.input, usage.prompt_tokens - cached)
-            + usd(self.cached_input.unwrap_or(self.input), cached)
-            + usd(self.output, usage.completion_tokens)
     }
 }
 
@@ -109,8 +219,11 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
     use super::*;
     use crate::config::Source;
+    use crate::secret::Watched;
 
     fn price(input: f64) -> Price {
         Price {
@@ -118,6 +231,86 @@ mod tests {
             output: 0.0,
             cached_input: None,
         }
+    }
+
+    /// OpenLux, whose price list fails while `down` is set; counts the fetches.
+    async fn openlux(down: Arc<AtomicBool>, fetches: Arc<AtomicU32>) -> Arc<Provider> {
+        use axum::routing::get;
+        let list = move || async move {
+            fetches.fetch_add(1, Ordering::Relaxed);
+            let list = serde_json::json!({"data": [{"model_name": "m", "model_ratio": 1, "completion_ratio": 2,
+                "enable_groups": ["g"]}], "group_ratio": {"g": 0.5}});
+            match down.load(Ordering::Relaxed) {
+                true => Err(axum::http::StatusCode::SERVICE_UNAVAILABLE),
+                false => Ok(axum::Json(list)),
+            }
+        };
+        let groups = || async { axum::Json(serde_json::json!({"group": "g"})) };
+        let router = axum::Router::new()
+            .route("/api/pricing", get(list))
+            .route("/v1/dashboard/billing/subscription", get(groups));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = slopfarm_upstream::Client::new(&base)
+            .unwrap()
+            .with_dialect(Dialect::OpenLux);
+        Arc::new(Provider {
+            name: "lux".into(),
+            dialect: Dialect::OpenLux,
+            multiplier: CostMultiplier::default(),
+            plan: false,
+            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+        })
+    }
+
+    /// Makes what was fetched older, and waits for a fetch under way.
+    async fn later(fetched: &FetchedPrices, by: Duration) {
+        let pending = {
+            let mut all = fetched.lock();
+            let entry = all.get_mut("lux").unwrap();
+            for at in (entry.prices.iter_mut().map(|(at, _)| at)).chain(entry.error.iter_mut().map(|(at, _)| at)) {
+                *at -= by;
+            }
+            entry.fetching.clone()
+        };
+        if let Some(mut pending) = pending {
+            let _ = pending.changed().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fetched_prices_outlast_failures_and_are_fetched_again() {
+        let (down, fetches) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU32::new(0)));
+        let provider = openlux(down.clone(), fetches.clone()).await;
+        let prices = Prices::default();
+        let (fetched, input) = (prices.fetched(), || {
+            prices.of("lux", Dialect::OpenLux, "m").map(|p| p.input)
+        });
+        let error = || fetched.status()[0].error.clone();
+
+        fetched.ready(&provider).await;
+        assert_eq!(input(), None);
+        assert!(error().is_some_and(|e| e.contains("503")), "{:?}", error());
+        fetched.ready(&provider).await;
+        assert_eq!(fetches.load(Ordering::Relaxed), 1, "not again within a minute");
+
+        down.store(false, Ordering::Relaxed);
+        later(fetched, RETRY).await;
+        fetched.ready(&provider).await;
+        assert_eq!(input(), Some(1.0), "2 USD per million at a ratio of 0.5");
+        assert_eq!(error(), None);
+
+        down.store(true, Ordering::Relaxed);
+        later(fetched, CURRENT - Duration::from_secs(1)).await;
+        fetched.ready(&provider).await;
+        assert_eq!(fetches.load(Ordering::Relaxed), 2, "current for 10 minutes");
+        later(fetched, Duration::from_secs(1)).await;
+        fetched.ready(&provider).await;
+        later(fetched, Duration::ZERO).await;
+        assert_eq!(fetches.load(Ordering::Relaxed), 3, "fetched again in the background");
+        assert_eq!(input(), Some(1.0), "the prices fetched before stay");
+        assert!(error().is_some());
     }
 
     #[test]
@@ -133,11 +326,12 @@ mod tests {
 
     #[test]
     fn the_most_specific_configured_price_counts_before_the_published_one() {
-        let prices = Prices(BTreeMap::from([
+        let prices = Prices::new(BTreeMap::from([
             ("openrouter/*".to_owned(), price(1.0)),
             ("openrouter/anthropic/*".to_owned(), price(2.0)),
             ("openrouter/anthropic/claude".to_owned(), price(3.0)),
             ("plan/MiniMax-M4".to_owned(), price(0.1)),
+            ("lux/gpt-6.1-terra".to_owned(), price(0.06)),
         ]));
         let of = |provider, dialect, model| prices.of(provider, dialect, model).map(|p| p.input);
         assert_eq!(of("openrouter", Dialect::OpenRouter, "anthropic/claude"), Some(3.0));
@@ -147,6 +341,12 @@ mod tests {
         assert_eq!(of("mm", Dialect::MiniMax, "MiniMax-M4"), Some(0.8), "published");
         assert_eq!(of("mm", Dialect::MiniMax, "MiniMax-M2"), None, "no longer listed");
         assert_eq!(of("plan", Dialect::MiniMax, "MiniMax-M4"), Some(0.1), "configured");
+        assert_eq!(
+            of("lux", Dialect::OpenLux, "gpt-6.1-terra:floor"),
+            Some(0.06),
+            "OpenLux prices a model without its priority"
+        );
+        assert_eq!(of("lux", Dialect::OpenLux, "gpt-5"), None, "nothing fetched");
     }
 
     #[test]
