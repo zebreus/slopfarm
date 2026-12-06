@@ -176,25 +176,23 @@ impl Gateway {
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
         let (quotas, cooldowns): (Arc<Quotas>, Arc<Cooldowns>) = Default::default();
         let prices = Prices::new(config.prices.clone());
-        let benchmarks = (config.artificial_analysis.as_ref())
-            .map(|aa| Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()));
-        let shared = (config.artificial_analysis.as_ref().zip(benchmarks.clone())).map(|(aa, benchmarks)| Shared {
+        let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {
             prices: prices.clone(),
-            benchmarks,
+            benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()),
             ratings: aa.ratings.clone(),
             quotas: quotas.clone(),
             budgets: budgets.clone(),
             cooldowns: cooldowns.clone(),
             store: store.clone(),
         });
-        let routers = (RoutingModel::ALL.into_iter())
-            .filter_map(|model| {
-                let shared = shared.clone()?;
+        let routers = (shared.iter())
+            .flat_map(|shared| RoutingModel::ALL.map(|model| (model, shared)))
+            .filter_map(|(model, shared)| {
                 let named: Vec<_> = (config.providers.iter())
                     .filter(|(_, provider)| provider.routing_models.contains(&model))
                     .map(|(name, _)| providers[name].clone())
                     .collect();
-                (!named.is_empty()).then(|| Recommender::new(model, named, shared))
+                (!named.is_empty()).then(|| Recommender::new(model, named, shared.clone()))
             })
             .collect();
         Ok(Self {
@@ -208,7 +206,7 @@ impl Gateway {
             budgets,
             quotas,
             cooldowns,
-            benchmarks,
+            benchmarks: shared.map(|shared| shared.benchmarks),
             routers,
             prices,
         })
