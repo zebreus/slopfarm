@@ -822,6 +822,14 @@ and an empty `tools` list.
     Pro and MiniMax-M4 at their defaults. Without an effort, Kimi K3.1 Pro answered on
     Go with no `reasoning_effort` sent; `low` went to Kimi at `low`, and `xhigh` to Kimi
     at `high`, with `slopfarm-ignored`.
+  - Both routing models on 2026-12-07, same setup with OpenRouter in none, and Ablitron
+    (generic dialect, `plan = true`) only in `slopfarm/dangerously-skip-refusals`, with
+    `ablitron-pro` rated like GLM-5.3 less 2 points: the recommended option had 11
+    candidates, none from OpenRouter; the other had only Ablitron Pro, as `GLM-5.3
+    (Max) -2` at 30 and 9.22 USD per task. A client without `models` saw only the two
+    routing models and got 403 on other names; an internal one also saw 521 `internal/`
+    names. Ablitron Pro answered at `medium`, whole and streamed, at its own list price
+    (3.9 / 6.5 USD); `low` went to Kimi K3.1 Pro on Go at `low`.
   - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
     answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
     forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245
