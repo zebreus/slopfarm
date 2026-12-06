@@ -227,13 +227,25 @@ impl Secrets {
         Some(splice(text, placeholders))
     }
 
-    /// The secret parts of a text, without overlaps; the earlier kind wins.
+    /// The secret parts of a text, without overlaps. Of overlapping secrets the earlier
+    /// kind wins, unless the later secret holds the earlier one and has letters or digits
+    /// outside its match: then the earlier kind found only a piece of it, as
+    /// `prefixed_key` finds the start of `DB_PASSWORD=pw_…!…`. A placeholder that comes
+    /// back is never a piece.
     fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
         let lower = text.to_ascii_lowercase();
         let read = Unescaped::new(text);
-        let mut parts: Vec<(Range<usize>, &Kind)> = Vec::new();
+        let alphanumeric = |range: Range<usize>| {
+            text.as_bytes()[range]
+                .iter()
+                .filter(|b| b.is_ascii_alphanumeric())
+                .count()
+        };
+        // Each part with the match it comes from.
+        let mut parts: Vec<(Range<usize>, &Kind, Range<usize>)> = Vec::new();
         for kind in self.kinds.iter().filter(|kind| kind.looks_at(&lower)) {
             for captures in kind.pattern.captures_iter(&read.bytes) {
+                let matched = read.in_text(captures.get_match().range());
                 let found: Vec<Range<usize>> = kind
                     .groups
                     .iter()
@@ -245,21 +257,34 @@ impl Secrets {
                 if found.is_empty() || !found.iter().all(whole) {
                     continue;
                 }
-                let free = found.iter().all(|range| {
-                    parts
+                let overlaps = |other: &Range<usize>| {
+                    found
                         .iter()
-                        .all(|(other, _)| range.end <= other.start || range.start >= other.end)
-                });
+                        .any(|range| range.start < other.end && other.start < range.end)
+                };
+                let free = parts
+                    .iter()
+                    .filter(|(other, ..)| overlaps(other))
+                    .all(|(other, _, of)| {
+                        !known.contains_key(&text[other.clone()])
+                            && found.iter().any(|range| {
+                                range.start <= other.start
+                                    && other.end <= range.end
+                                    && alphanumeric(range.clone())
+                                        > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
+                            })
+                    });
                 // Placeholders that come back count whatever they look like.
                 let placeholder = found.iter().all(|range| known.contains_key(&text[range.clone()]));
                 let secret: String = found.iter().map(|range| &text[range.clone()]).collect();
                 if free && (placeholder || self.is_secret(kind, &secret)) {
-                    parts.extend(found.into_iter().map(|range| (range, kind)));
+                    parts.retain(|(other, ..)| !overlaps(other));
+                    parts.extend(found.into_iter().map(|range| (range, kind, matched.clone())));
                 }
             }
         }
-        parts.sort_by_key(|(range, _)| range.start);
-        parts
+        parts.sort_by_key(|(range, ..)| range.start);
+        parts.into_iter().map(|(range, kind, _)| (range, kind)).collect()
     }
 
     /// Whether a value that a kind found is a secret rather than, say, a number or the
@@ -1112,6 +1137,8 @@ mod tests {
             format!("OWM_API_KEY={key}\n"),
             format!("curl 'https://api.openweathermap.org/data/2.5/weather?q=Berlin&appid={key}&units=metric'"),
             format!("Authorization: Bearer {key}"),
+            format!("It sends Authorization: Bearer {key}."),
+            format!("export OWM_API_KEY={key}; make"),
             format!("{key} {other}"),
             serde_json::to_string(&json!({"path": ".env", "content": format!("A=1\nOWM_API_KEY={key}\n")})).unwrap(),
         ] {
@@ -1139,6 +1166,31 @@ mod tests {
             "a placeholder stays: {sent}"
         );
         assert_eq!(hidden.reveal_text(&sent).as_deref(), Some(text));
+    }
+
+    #[tokio::test]
+    async fn a_secret_that_holds_a_key_is_hidden_whole() {
+        let secrets = secrets().await;
+        let key = format!("pw_{}", fill(B62, 24, 70));
+        for text in [
+            format!("DB_PASSWORD={key}!Zx9Qw7Er5Ty3\n"),
+            format!("DB_PASSWORD=Zx9Qw7Er5Ty3!{key}\n"),
+            format!("API_KEY={key}:Zx9Qw7Er5Ty3\n"),
+            format!("postgres://admin:{key}!Zx9Qw7Er5Ty3@db.example.com/app"),
+            format!("Authorization: Bearer {key}~Zx9Qw7Er5Ty3"),
+        ] {
+            let mut hidden = Hidden::default();
+            let mut value = json!(text);
+            secrets.hide_value(&mut value, &mut hidden);
+            let sent = value.as_str().unwrap().to_owned();
+            assert!(!sent.contains("Zx9Qw7Er5Ty3"), "{sent}");
+            assert_eq!(hidden.reveal_text(&sent).as_deref(), Some(text.as_str()));
+            let mut again = json!(sent);
+            assert!(
+                !secrets.hide_value(&mut again, &mut Hidden::default()),
+                "a placeholder stays: {sent}"
+            );
+        }
     }
 
     #[tokio::test]

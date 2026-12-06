@@ -73,10 +73,13 @@ Keys of providers that the list does not name are found by their shape: a prefix
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then at least
 20 letters and digits in a row. API ids such as `call_…` and some names of hashes look
 the same. In text they are hidden too and put back like keys, and the dashboard counts
-them as `prefixed_key`. Such a key right before a `/` or `+`, as in a URL path, stays
-visible, since it looks like base64 data. Fields named `name`, `id`, `parameters` or
-`schema`, or ending in `_id`, are not searched: they hold names, ids and the JSON schemas
-of tools and answers, which the provider must find as they are.
+them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
+stays visible, since it looks like base64 data. A password or token that holds such a
+key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
+just a key after lowercase words, which may hold digits, the words stay visible, such as
+`my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named `name`, `id`, `parameters`
+or `schema`, or ending in `_id`, are not searched: they hold names, ids and the JSON
+schemas of tools and answers, which the provider must find as they are.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays; the rest comes
