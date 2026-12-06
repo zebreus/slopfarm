@@ -12,7 +12,7 @@ pub struct Event<'a> {
 }
 
 /// Turns a byte stream into events. Feed it bytes as they arrive and take events
-/// until it needs more input; nothing is copied beyond the field values.
+/// until it needs more input.
 #[derive(Debug, Default)]
 pub struct Decoder {
     buf: BytesMut,

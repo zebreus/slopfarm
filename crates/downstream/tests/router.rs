@@ -59,7 +59,11 @@ impl<E: Endpoint> Generate<E> for Echo {
             if model == "break" {
                 chunks.push(Err(Error::bad_gateway("lost the upstream")));
             }
-            Ok(Answer::Stream(Box::pin(futures_util::stream::iter(chunks))).into())
+            let answer = Answer::Stream(Box::pin(futures_util::stream::iter(chunks)));
+            Ok(Reply {
+                answer,
+                ignored: Vec::new(),
+            })
         } else {
             let response = json!({"id": "1", "choices": [{"index": 0, "message": {"role": "assistant", "content": model}, "text": model}]});
             Ok(Reply {
@@ -211,7 +215,10 @@ impl Drop for DropFlag {
 
 impl<E: Endpoint> Generate<E> for Silent {
     async fn generate(&self, _: (), _: E) -> Result<Reply<E>, Error> {
-        Ok(Answer::Stream(self.pending()).into())
+        Ok(Reply {
+            answer: Answer::Stream(self.pending()),
+            ignored: Vec::new(),
+        })
     }
 }
 

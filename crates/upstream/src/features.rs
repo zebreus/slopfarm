@@ -182,13 +182,11 @@ impl Wire for ChatRequest {
     /// The consumer's `prompt_cache_key`, else the messages up to the first from the
     /// user, which each later turn repeats.
     fn conversation(&self) -> Option<u64> {
-        let start = match &self.prompt_cache_key {
-            Some(key) => key.as_bytes().to_vec(),
-            None => {
-                let first = self.messages.iter().position(|m| m.role == Role::User);
-                serde_json::to_vec(&self.messages[..first.map_or(self.messages.len(), |i| i + 1)]).ok()?
-            }
-        };
+        if let Some(key) = &self.prompt_cache_key {
+            return Some(stable_hash(key.as_bytes()));
+        }
+        let first = self.messages.iter().position(|m| m.role == Role::User);
+        let start = serde_json::to_vec(&self.messages[..first.map_or(self.messages.len(), |i| i + 1)]).ok()?;
         Some(stable_hash(&start))
     }
 

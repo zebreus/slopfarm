@@ -73,15 +73,6 @@ pub enum Answer<E: Endpoint> {
     Stream(Chunks<E::Chunk>),
 }
 
-impl<E: Endpoint> From<Answer<E>> for Reply<E> {
-    fn from(answer: Answer<E>) -> Self {
-        Self {
-            answer,
-            ignored: Vec::new(),
-        }
-    }
-}
-
 /// The chunks of a streamed reply. An error ends the stream with an error event.
 pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 

@@ -80,7 +80,7 @@ pub(crate) struct Exceeded {
 }
 
 /// All budgets.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Budgets {
     ledgers: Vec<Ledger>,
     /// Set once the spending from before slopfarm started counts.
@@ -209,7 +209,7 @@ impl Budgets {
     }
 
     /// How far back spending counts: the longest window.
-    pub(crate) fn horizon(&self) -> Duration {
+    fn horizon(&self) -> Duration {
         self.ledgers.iter().map(Ledger::horizon).max().unwrap_or_default()
     }
 

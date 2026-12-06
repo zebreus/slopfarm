@@ -7,7 +7,7 @@ use futures_core::Stream;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Incoming};
 use serde::de::DeserializeOwned;
-use slopfarm_types::{ErrorBody, ErrorResponse};
+use slopfarm_types::ErrorBody;
 use tokio::time::{Instant, Sleep};
 
 use crate::sse::{Decoder, Event};
@@ -169,12 +169,13 @@ fn decode<T: DeserializeOwned>(event: &Event<'_>) -> Next<T> {
 
 /// Parses a chunk or a whole response, which may be an error object instead.
 pub(crate) fn parse<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
-    // Some providers report failures as an object with an `error` member. The cheap
-    // substring check keeps the second parse off the path of ordinary chunks.
+    // Some providers report failures as an object with an `error` member, an object or
+    // the message alone. The cheap substring check keeps the second parse off the path of
+    // ordinary chunks.
     if data.windows(7).any(|w| w == b"\"error\"")
-        && let Ok(ErrorResponse { error }) = serde_json::from_slice(data)
+        && serde_json::from_slice::<serde_json::Value>(data).is_ok_and(|v| !v["error"].is_null())
     {
-        return Err(Error::Reported(Box::new(error)));
+        return Err(Error::Reported(Box::new(ErrorBody::from_bytes(data))));
     }
     serde_json::from_slice(data).map_err(Error::Decode)
 }

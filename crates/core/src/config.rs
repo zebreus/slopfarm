@@ -235,7 +235,7 @@ impl Targets {
 }
 
 /// A consumer of the API.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Client {
     /// The file that holds the client's key. If it does not exist, slopfarm creates it

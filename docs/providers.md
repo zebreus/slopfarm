@@ -57,8 +57,9 @@ secret_headers = { "cf-aig-authorization" = "/run/secrets/cloudflare" }
 ### When a feature counts as lacking
 
 A dialect lacks a feature when the provider documents it as unsupported or ignored,
-when its source code shows it, or when the provider publishes a list of supported
-parameters that does not contain it. Where the documentation says nothing, slopfarm
+when its source code shows it, when the provider publishes a list of supported
+parameters that does not contain it, or when a request to the provider shows it (seen
+live, with the date and version). Where the documentation says nothing, slopfarm
 assumes support and passes the request on; the provider's own error then reaches the
 consumer. Use `lacks` for gaps you know of.
 

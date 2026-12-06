@@ -295,20 +295,8 @@ impl Message {
         }
     }
 
-    pub fn system(content: impl Into<Content>) -> Self {
-        Self::new(Role::System, content)
-    }
-
     pub fn user(content: impl Into<Content>) -> Self {
         Self::new(Role::User, content)
-    }
-
-    /// The result of the tool call with the given ID.
-    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<Content>) -> Self {
-        Self {
-            tool_call_id: Some(tool_call_id.into()),
-            ..Self::new(Role::Tool, content)
-        }
     }
 }
 

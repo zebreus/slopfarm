@@ -226,19 +226,20 @@ impl Client {
 
     /// The body of a GET request.
     async fn get(&self, url: &str) -> Result<Bytes, Error> {
-        let response = (self.execute(Method::GET, url, Full::default(), None, &Track::default())).await?;
+        self.fetch(Method::GET, url, Bytes::new()).await
+    }
+
+    /// The body of the answer to a request.
+    async fn fetch(&self, method: Method, url: &str, body: Bytes) -> Result<Bytes, Error> {
+        let response = (self.execute(method, url, Full::new(body), None, &Track::default())).await?;
         Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
     }
 
     /// Passes a request about stored chat completions on, such as `GET /{id}/messages`
     /// below `/chat/completions`, and returns the JSON answer.
     pub async fn stored(&self, method: Method, path_and_query: &str, body: Bytes) -> Result<Bytes, Error> {
-        self.timed(async {
-            let url = self.url(&format!("/chat/completions{path_and_query}"));
-            let response = (self.execute(method, &url, Full::new(body), None, &Track::default())).await?;
-            Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
-        })
-        .await
+        let url = self.url(&format!("/chat/completions{path_and_query}"));
+        self.timed(self.fetch(method, &url, body)).await
     }
 
     /// Posts a request as the dialect spells it, on the tape if there is one; the answer
@@ -249,7 +250,8 @@ impl Client {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
         let url = self.url(E::PATH);
-        let response = (self.execute(Method::POST, &url, Full::new(body), request.conversation(), &track)).await?;
+        let conversation = self.dialect.session_header().and_then(|_| request.conversation());
+        let response = (self.execute(Method::POST, &url, Full::new(body), conversation, &track)).await?;
         Ok((response, track))
     }
 

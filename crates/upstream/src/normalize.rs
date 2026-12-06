@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::Deserialize;
 use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, Completion, Extra, FinishReason, FunctionCall, ToolCall, Usage, Value,
 };
@@ -111,17 +112,18 @@ impl Normalize for ChatCompletion {
                         *id = generated_id()
                     }
                     // A call without `type`, which some providers leave out.
-                    ToolCall::Other(value) if value.get("function").is_some() => {
-                        let Ok(mut function) = serde_json::from_value::<FunctionCall>(value["function"].clone()) else {
+                    ToolCall::Other(Value::Object(fields)) if fields.contains_key("function") => {
+                        let Ok(mut function) = FunctionCall::deserialize(&fields["function"]) else {
                             continue;
                         };
                         function.extra.retain(|_, v| !v.is_null());
-                        let id = value.get("id").and_then(Value::as_str).filter(|id| !id.is_empty());
-                        *call = ToolCall::Function {
-                            id: id.map_or_else(generated_id, str::to_owned),
-                            function,
-                            extra: Extra::new(),
+                        let mut extra = std::mem::take(fields);
+                        extra.retain(|k, v| !v.is_null() && !["function", "type"].contains(&k.as_str()));
+                        let id = match extra.remove("id") {
+                            Some(Value::String(id)) if !id.is_empty() => id,
+                            _ => generated_id(),
                         };
+                        *call = ToolCall::Function { id, function, extra };
                     }
                     _ => {}
                 }
@@ -364,7 +366,8 @@ mod tests {
     fn whole_answers_get_ids_and_types() {
         let mut completion: ChatCompletion = serde_json::from_value(json!({
             "id": "x", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": null,
-                "tool_calls": [{"function": {"name": "f", "arguments": "{}"}}, {"id": "", "type": "function", "function": {"name": "g", "arguments": "{}"}}]}}]
+                "tool_calls": [{"function": {"name": "f", "arguments": "{}"}, "extra_content": {"google": {}}},
+                    {"id": "", "type": "function", "function": {"name": "g", "arguments": "{}"}}]}}]
         }))
         .unwrap();
         completion.normalize(&mut ());
@@ -374,6 +377,8 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c, ToolCall::Function { id, .. } if id.starts_with("call_")))
         );
+        // A call without `type` keeps what else it has, such as Gemini's thought signature.
+        assert!(matches!(&calls[0], ToolCall::Function { extra, .. } if extra.contains_key("extra_content")));
         assert_eq!(completion.choices[0].finish_reason, Some(FinishReason::ToolCalls));
     }
 }

@@ -1,8 +1,9 @@
 //! The providers slopfarm knows: what each lacks and how each spells the OpenAI API.
 //!
 //! A feature counts as lacking when the provider documents it as unsupported or
-//! ignored, when its source code shows it (Ollama), or when the provider publishes a
-//! list of supported parameters without it. Sources are in `docs/providers.md`.
+//! ignored, when its source code shows it (Ollama), when the provider publishes a list
+//! of supported parameters without it, or when a live request shows it. Sources are in
+//! `docs/providers.md`.
 
 use serde::{Deserialize, Serialize};
 use slopfarm_types::{ChatRequest, Content, ContentPart, Message, ReasoningEffort, ResponseFormat, Role, ToolCall};

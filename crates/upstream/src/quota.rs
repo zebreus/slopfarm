@@ -10,7 +10,7 @@ use crate::stream::parse;
 use crate::{Dialect, Error};
 
 /// The usage limits of a key.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Quota {
     pub windows: Vec<Window>,
     /// What the limits leave of each model, where one allowance prices models

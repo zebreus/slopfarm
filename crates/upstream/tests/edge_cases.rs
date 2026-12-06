@@ -154,6 +154,18 @@ async fn error_object_in_a_successful_answer() {
     ))
     .await;
     assert!(matches!(client.models().await, Err(Error::Reported(body)) if body.message == "no key"));
+
+    // The error may be its message alone, in a whole answer or in a stream.
+    let client = serve(chat(post(|| async { axum::Json(json!({"error": "rate limited"})) }))).await;
+    let reported = |result| matches!(result, Err(Error::Reported(body)) if body.message == "rate limited");
+    assert!(reported(client.send(&mut request()).await.map(drop)));
+    let client = serve(chat(post(|| async {
+        let frames = ["data: {\"error\": \"rate limited\"}\n\n"].map(|frame| Ok(Bytes::from(frame)));
+        event_stream(futures_util::stream::iter(frames))
+    })))
+    .await;
+    let mut chunks = client.stream(&mut request()).await.unwrap();
+    assert!(reported(chunks.next().await.unwrap().map(drop)));
 }
 
 #[tokio::test]

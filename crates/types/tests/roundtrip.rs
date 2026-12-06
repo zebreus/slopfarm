@@ -278,16 +278,12 @@ fn models_and_errors() {
 
 #[test]
 fn constructors_serialize_minimally() {
-    let request = ChatRequest::new(
-        "m",
-        vec![Message::system("s"), Message::user("u"), Message::tool("c", "r")],
-    );
+    let request = ChatRequest::new("m", vec![Message::new(Role::System, "s"), Message::user("u")]);
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         json!({"model": "m", "messages": [
             {"role": "system", "content": "s"},
-            {"role": "user", "content": "u"},
-            {"role": "tool", "content": "r", "tool_call_id": "c"}
+            {"role": "user", "content": "u"}
         ]})
     );
 }
