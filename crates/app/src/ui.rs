@@ -349,6 +349,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at its best setting that Artificial Analysis measured and its provider takes: the highest score, the cheaper of two. It runs there, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
+                "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price. "
                 "Answers name the model the same at every provider and count against its budgets at the model's list price, so that consumers cannot tell how a request was paid. "
                 "Candidates worked out {built}."
             }

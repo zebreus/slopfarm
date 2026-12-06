@@ -261,6 +261,21 @@ in its Intelligence Index at their best setting and that take 350,000 tokens of 
 `routing_models = []` keeps a provider out of both, such as one paid by use that only
 aliases should reach. A routing model that no provider names does not exist. Each has
 its own candidates, conversations and budgets; everything else below applies to both.
+
+A model that Artificial Analysis does not list counts if it is rated like one that it
+lists, such as Ablitron Pro, an abliterated GLM-5.3:
+
+```toml
+[artificial_analysis.ratings]
+"ablitron-pro" = { like = "glm-5.3", points = -2 }
+```
+
+It then has the settings of that model, each with `points` added to its score and with
+the tokens of a task at its own price. Its answers count at its own list price: the
+configured price, else the one the provider publishes. Names match as the benchmarks'
+do, and a model's own scores count before a rating. The dashboard names such a setting
+`GLM-5.3 (Max) -2`, and lists a rating whose model Artificial Analysis does not list.
+
 Free models come first, the best score first, since free tiers limit requests rather
 than tokens. Then come models on a plan, then models paid by use, each group the
 cheapest per task first: what one task of the index would cost on that target. That is
@@ -306,7 +321,8 @@ the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage 
 as `cost` what the request counted against the budgets of the routing model, with no
 fields of the provider's own. Those budgets count every model at its list price,
 free ones too, so that consumers cannot use up free models at once: Artificial
-Analysis's price, else the provider's, with cached input at a tenth of input. Upstream
+Analysis's price, else and for a rated model the provider's, with cached input at a
+tenth of input. Upstream
 budgets count what requests cost. A model is left out whose cost an upstream budget
 would count but slopfarm cannot tell, without a price and from a provider that reports
 none; so is one without a list price while the routing model has a budget.

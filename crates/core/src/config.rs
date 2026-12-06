@@ -89,6 +89,20 @@ pub struct ArtificialAnalysis {
     pub api_key_file: PathBuf,
     /// Where its API is; `https://artificialanalysis.ai/api/v2` if not set.
     pub base_url: Option<String>,
+    /// Ratings of models that it does not list, by model name, for the routing models.
+    #[serde(default)]
+    pub ratings: BTreeMap<String, Rating>,
+}
+
+/// A model rated like one that Artificial Analysis lists: at that model's settings, with
+/// its tokens per task, and with points added to its score.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rating {
+    /// The model's name, such as `glm-5.3`.
+    pub like: String,
+    /// How many points of the Intelligence Index it scores more; fewer if negative.
+    pub points: f64,
 }
 
 /// Rolling budgets, by patterns of model names.

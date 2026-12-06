@@ -4,7 +4,8 @@
 //! for the recommended option, whatever the score for the other. It picks a free one
 //! before one on a plan before one paid by use. Free ones go by score, since free tiers
 //! limit requests, not tokens; the others by what one task of the Intelligence Index
-//! would cost.
+//! would cost. A model that Artificial Analysis does not list counts if it is rated like
+//! one it lists.
 //! A model's best setting is the one that Artificial Analysis measured and its provider
 //! takes with the highest score, the cheaper of two. A model runs there, unless the
 //! consumer asks for an effort: then at that one, or the nearest its provider takes.
@@ -15,7 +16,7 @@
 //! routing model has its own catalog and pins.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -27,6 +28,7 @@ use slopfarm_upstream::{Feature, Offer, Price, Wire};
 
 use crate::benchmarks::{Benchmark, Benchmarks};
 use crate::budget::{Budgets, Layer};
+use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, internal, list_models};
 use crate::journal::{Store, millis, time};
@@ -116,13 +118,15 @@ pub struct Candidate {
     pub cost: Option<f64>,
     pub intelligence: f64,
     /// Artificial Analysis's name of the model and its best setting, such as
-    /// `Gemini 4 Argon (High)`.
+    /// `Gemini 4 Argon (High)`; for a rated model, that of the model it is rated like with
+    /// the points, such as `GLM-5.3 (Max) -2`.
     pub benchmark: String,
     /// The model's name at every provider: Artificial Analysis's slug without the setting,
     /// such as `kimi-k3-1-pro`.
     pub name: String,
     /// The list price that its answers are charged at, for the budgets of the routing model:
-    /// Artificial Analysis's, else the provider's; cached input at a tenth of input.
+    /// Artificial Analysis's, else and for a rated model the provider's; cached input at a
+    /// tenth of input.
     pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
@@ -243,14 +247,28 @@ struct Seller {
 /// The providers' models that take 350,000 tokens and that Artificial Analysis scores
 /// over `floor` at their best setting: of the settings it measured and the provider takes,
 /// the one with the highest score, the cheaper of two. A provider takes the model's
-/// default, and the efforts its list names, or every effort if the list names none.
-fn catalog(benchmarks: &[Benchmark], floor: Option<f64>, sellers: &[Seller]) -> Vec<Candidate> {
+/// default, and the efforts its list names, or every effort if the list names none. A
+/// rated model that Artificial Analysis does not score has the settings of the model it is
+/// rated like, with its points added.
+fn catalog(
+    benchmarks: &[Benchmark],
+    ratings: &BTreeMap<String, Rating>,
+    floor: Option<f64>,
+    sellers: &[Seller],
+) -> Vec<Candidate> {
     let scored = by_model(benchmarks);
+    let ratings: HashMap<_, _> = ratings.iter().map(|(model, rating)| (key(model), rating)).collect();
     let mut candidates = Vec::new();
     for seller in sellers {
         for offer in &seller.offers {
             let name = key(&offer.model);
-            let Some(measured) = scored.get(&name) else { continue };
+            let rated = || {
+                let rating = *ratings.get(&name)?;
+                Some((scored.get(&key(&rating.like))?, Some(rating)))
+            };
+            let Some((measured, rating)) = scored.get(&name).map(|own| (own, None)).or_else(rated) else {
+                continue;
+            };
             if offer.context.is_some_and(|context| context < MAX_INPUT_TOKENS) {
                 continue;
             }
@@ -262,9 +280,9 @@ fn catalog(benchmarks: &[Benchmark], floor: Option<f64>, sellers: &[Seller]) -> 
                     .total_cmp(&score(b))
                     .then(by_cost(b.cost_per_task, a.cost_per_task))
             });
-            let floor = floor.unwrap_or(f64::NEG_INFINITY);
-            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| score(benchmark) > floor) {
-                candidates.push(seller.priced(offer, name, benchmark, effort.clone()));
+            let (floor, points) = (floor.unwrap_or(f64::NEG_INFINITY), rating.map_or(0.0, |r| r.points));
+            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| score(benchmark) + points > floor) {
+                candidates.push(seller.priced(offer, name, benchmark, effort.clone(), rating));
             }
         }
     }
@@ -272,14 +290,23 @@ fn catalog(benchmarks: &[Benchmark], floor: Option<f64>, sellers: &[Seller]) -> 
 }
 
 impl Seller {
-    /// One of its models as a candidate at a setting that Artificial Analysis measured.
-    fn priced(&self, offer: &Offer, name: String, benchmark: &Benchmark, effort: Option<ReasoningEffort>) -> Candidate {
+    /// One of its models as a candidate at a setting that Artificial Analysis measured, of
+    /// the model itself or of the one it is rated like.
+    fn priced(
+        &self,
+        offer: &Offer,
+        name: String,
+        benchmark: &Benchmark,
+        effort: Option<ReasoningEffort>,
+        rating: Option<&Rating>,
+    ) -> Candidate {
         let tier = match offer.price {
             Some((input, output)) if input == 0.0 && output == 0.0 => Tier::Free,
             _ if self.plan || offer.plan_share.is_some() => Tier::Plan,
             _ => Tier::Usage,
         };
-        // Artificial Analysis prices a task at its own price; the provider's may differ.
+        // Artificial Analysis prices a task at its own price; the provider's may differ, and
+        // a rated model's task takes the tokens of the model it is rated like at its own.
         let blend = |(input, output): (f64, f64)| 3.0 * input + output;
         let ratio = (offer.price.zip(benchmark.price))
             .map(|(price, reference)| blend(price) / blend(reference))
@@ -291,13 +318,16 @@ impl Seller {
                 .cost_per_task
                 .map(|usd| usd * ratio * offer.plan_share.unwrap_or(1.0) * self.multiplier),
         };
-        let price = (benchmark.price.into_iter().chain(offer.price))
+        // A rated model's list price is its own, not that of the model it is rated like.
+        let listed = benchmark.price.filter(|_| rating.is_none());
+        let price = (listed.into_iter().chain(offer.price))
             .find(|(input, output)| input + output > 0.0)
             .map(|(input, output)| Price {
                 input,
                 output,
                 cached_input: Some(input * CACHED),
             });
+        let points = rating.map_or(0.0, |r| r.points);
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
@@ -305,8 +335,11 @@ impl Seller {
             efforts: offer.efforts.clone(),
             tier,
             cost,
-            intelligence: benchmark.intelligence.unwrap_or_default(),
-            benchmark: benchmark.name.clone(),
+            intelligence: benchmark.intelligence.unwrap_or_default() + points,
+            benchmark: match rating {
+                Some(_) => format!("{} {points:+}", benchmark.name),
+                None => benchmark.name.clone(),
+            },
             name,
             price,
             lacks: offer.lacks.clone(),
@@ -452,6 +485,8 @@ pub struct Recommender(Arc<Inner>);
 pub(crate) struct Shared {
     pub(crate) prices: Prices,
     pub(crate) benchmarks: Benchmarks,
+    /// Ratings of models that Artificial Analysis does not score, by model name.
+    pub(crate) ratings: BTreeMap<String, Rating>,
     pub(crate) quotas: Arc<Quotas>,
     pub(crate) budgets: Arc<Budgets>,
     pub(crate) cooldowns: Arc<Cooldowns>,
@@ -721,6 +756,7 @@ impl Recommender {
         let Shared {
             prices,
             benchmarks,
+            ratings,
             budgets,
             ..
         } = &self.0.shared;
@@ -756,9 +792,19 @@ impl Recommender {
                 }
             })
             .collect();
-        let candidates = Arc::new(catalog(&benchmarks.models, self.0.model.floor(), &sellers));
+        let candidates = Arc::new(catalog(&benchmarks.models, ratings, self.0.model.floor(), &sellers));
+        let scored = by_model(&benchmarks.models);
+        let unrated = (ratings.iter())
+            .filter(|(_, rating)| !scored.is_empty() && !scored.contains_key(&key(&rating.like)))
+            .map(|(model, rating)| {
+                format!(
+                    "{model} is rated like {}, which Artificial Analysis does not list",
+                    rating.like
+                )
+            });
         let mut catalog = self.0.lock();
         catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
+            .chain(unrated)
             .chain(errors)
             .collect();
         catalog.candidates = candidates;
@@ -945,7 +991,12 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
-        catalog(&benchmarks, RoutingModel::Recommended.floor(), &[go, minimax, router])
+        catalog(
+            &benchmarks,
+            &BTreeMap::new(),
+            RoutingModel::Recommended.floor(),
+            &[go, minimax, router],
+        )
     }
 
     #[test]
@@ -1006,7 +1057,7 @@ mod tests {
             7.06,
             (4.0, 20.0),
         )];
-        assert!(catalog(&benchmarks, None, &[go]).is_empty());
+        assert!(catalog(&benchmarks, &BTreeMap::new(), None, &[go]).is_empty());
     }
 
     #[test]
@@ -1070,9 +1121,15 @@ mod tests {
                 ],
             ),
         ];
-        let best: Vec<_> = (catalog(&benchmarks, RoutingModel::Recommended.floor(), &sellers).into_iter())
-            .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
-            .collect();
+        let best: Vec<_> = (catalog(
+            &benchmarks,
+            &BTreeMap::new(),
+            RoutingModel::Recommended.floor(),
+            &sellers,
+        )
+        .into_iter())
+        .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
+        .collect();
         let setting = |target: &str, effort: Option<&str>, benchmark: &str| {
             (target.to_owned(), effort.map(Into::into), benchmark.to_owned())
         };
@@ -1112,7 +1169,12 @@ mod tests {
             ],
         };
         let targets = |model: RoutingModel| {
-            let candidates = catalog(&benchmarks, model.floor(), std::slice::from_ref(&seller));
+            let candidates = catalog(
+                &benchmarks,
+                &BTreeMap::new(),
+                model.floor(),
+                std::slice::from_ref(&seller),
+            );
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
         };
         assert!(targets(RoutingModel::Recommended).is_empty(), "32 is not over 40");
@@ -1121,6 +1183,63 @@ mod tests {
             ["p/glm-5.3"],
             "whatever the score, but not without one"
         );
+    }
+
+    #[test]
+    fn a_rated_model_runs_at_the_settings_of_the_one_it_is_like_at_its_own_price() {
+        let benchmarks = [
+            benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4)),
+            benchmark("GLM-5.3 (Low)", "glm-5-3-low", 23.0, 1.57, (1.4, 4.4)),
+            benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
+        ];
+        let ratings = |points: f64| {
+            let rating = |like: &str| Rating {
+                like: like.into(),
+                points,
+            };
+            BTreeMap::from([
+                ("ablitron-pro".to_owned(), rating("glm-5.3")),
+                ("kimi-k3.1-pro".to_owned(), rating("glm-5.3")),
+                ("other".to_owned(), rating("unlisted")),
+            ])
+        };
+        let seller = Seller {
+            provider: "ablitron".into(),
+            plan: true,
+            multiplier: 1.0,
+            offers: vec![
+                offer("ablitron-pro", Some((3.9, 6.5)), None, None),
+                offer("ablitron-core", Some((1.3, 3.9)), None, None),
+                offer("kimi-k3.1-pro", Some((2.0, 10.0)), None, None),
+                offer("other", Some((1.0, 1.0)), None, None),
+            ],
+        };
+        let sellers = std::slice::from_ref(&seller);
+        let candidates = catalog(&benchmarks, &ratings(-2.0), None, sellers);
+        let [pro, kimi] = candidates.as_slice() else {
+            panic!("only models scored themselves or through a rating: {candidates:?}")
+        };
+        assert_eq!(
+            (pro.benchmark.as_str(), pro.intelligence, &pro.effort, pro.name.as_str()),
+            ("GLM-5.3 (Max) -2", 30.0, &Some(ReasoningEffort::Max), "ablitron-pro")
+        );
+        // GLM-5.3's tokens for a task, at Ablitron's price rather than GLM-5.3's.
+        let cost = 5.01 * (3.0 * 3.9 + 6.5) / (3.0 * 1.4 + 4.4);
+        assert!((pro.cost.unwrap() - cost).abs() < 1e-9, "{:?}", pro.cost);
+        assert_eq!(pro.price.map(|p| (p.input, p.output)), Some((3.9, 6.5)));
+        assert_eq!(
+            (kimi.benchmark.as_str(), kimi.intelligence),
+            ("Kimi K3.1 Pro", 47.0),
+            "a model's own scores count before a rating"
+        );
+
+        // The points count against the floor: 32 + 9 is over 40.
+        let targets = |points| {
+            let candidates = catalog(&benchmarks, &ratings(points), Some(40.0), sellers);
+            candidates.iter().map(Candidate::target).collect::<Vec<_>>()
+        };
+        assert_eq!(targets(-2.0), ["ablitron/kimi-k3.1-pro"]);
+        assert_eq!(targets(9.0), ["ablitron/ablitron-pro", "ablitron/kimi-k3.1-pro"]);
     }
 
     #[test]

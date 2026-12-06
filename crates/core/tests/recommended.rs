@@ -157,8 +157,9 @@ fn plain_provider(name: &'static str, models: &[&str], seen: Seen, lists: Arc<At
 }
 
 /// A gateway with both routing models and with `more` settings: Go's account for the
-/// recommended option, a provider on a plan for the other, and one paid by use in
-/// neither, whose model list fetches are counted.
+/// recommended option; for the other, a provider on a plan with Ablitron's models, the
+/// better rated like GLM-5.3; and one paid by use in neither, whose model list fetches
+/// are counted.
 async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let seen = Seen::default();
     let lists = Arc::new(AtomicUsize::new(0));
@@ -167,25 +168,29 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     benchmarks.as_array_mut().unwrap().push(glm);
     let aa = serve(artificial_analysis(benchmarks)).await;
     let go = serve(go("go-1", false, seen.clone())).await;
-    let uncensored = serve(plain_provider("uncensored", &["glm-5.3"], seen.clone(), Arc::default())).await;
+    let models = ["ablitron-pro", "ablitron-core"];
+    let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
     let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
     let config = format!(
         r#"
         [artificial_analysis]
         api_key_file = "$DIR/aa.key"
         base_url = "{}/api/v2"
+        [artificial_analysis.ratings]
+        "ablitron-pro" = {{ like = "glm-5.3", points = -2 }}
+        "ablitron-max" = {{ like = "glm-6", points = 0 }}
         [providers.go-1]
         base_url = "{}/inference/go/openai/v1"
         dialect = "opencode"
-        [providers.uncensored]
-        base_url = "{uncensored}"
+        [providers.ablitron]
+        base_url = "{ablitron}"
         plan = true
         routing_models = ["{SKIP_REFUSALS}"]
         [providers.paid]
         base_url = "{paid}"
         routing_models = []
         [prices]
-        "uncensored/*" = {{ input = 3.9, output = 6.5 }}
+        "ablitron/*" = {{ input = 3.9, output = 6.5 }}
         {more}
         "#,
         aa.trim_end_matches("/v1"),
@@ -593,24 +598,45 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     let mut skip = ask("one", None);
     skip["model"] = SKIP_REFUSALS.into();
     // The second to answer finds only the first's model lists stored: it fetches its own.
-    for (request, model) in [(ask("one", None), "kimi-k3-1-pro"), (skip, "glm-5-3")] {
+    let mut costs = Vec::new();
+    for (request, model) in [(ask("one", None), "kimi-k3-1-pro"), (skip, "ablitron-pro")] {
         let response = setup.post(None, &request).await;
         let answer = json(response).await;
         assert_eq!(answer["model"], model, "{answer}");
+        costs.push(answer["usage"]["cost"].as_f64().unwrap());
     }
-    // GLM-5.3 scores 32: not over 40, but the other routing model takes any score.
+    // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: not over 40, but the other
+    // routing model takes any score. Ablitron Core has no score.
     assert_eq!(
         got(&setup.mock),
         [
             ("go-1", "kimi-k3.1-pro".into(), json!("max")),
-            ("uncensored", "glm-5.3".into(), json!("max"))
+            ("ablitron", "ablitron-pro".into(), json!("max"))
         ]
+    );
+    // Its answer counts at its own list price, not GLM-5.3's: 1,000 tokens in at 3.9 USD
+    // a million and 100 out at 6.5.
+    assert!((costs[1] - 0.00455).abs() < 1e-12, "{costs:?}");
+    let status = setup.router(SKIP_REFUSALS).status().await.unwrap();
+    let rated: Vec<_> = (status.candidates.iter())
+        .map(|c| {
+            (
+                c.candidate.target(),
+                c.candidate.benchmark.as_str(),
+                c.candidate.intelligence,
+            )
+        })
+        .collect();
+    assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -2", 30.0)]);
+    assert_eq!(
+        status.errors,
+        ["ablitron-max is rated like glm-6, which Artificial Analysis does not list"]
     );
 
     // Each keeps the conversation's pick for itself.
     for (name, target) in [
         (RECOMMENDED, "go-1/kimi-k3.1-pro"),
-        (SKIP_REFUSALS, "uncensored/glm-5.3"),
+        (SKIP_REFUSALS, "ablitron/ablitron-pro"),
     ] {
         let status = setup.router(name).status().await.unwrap();
         let kept: Vec<_> = (status.candidates.iter())

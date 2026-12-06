@@ -178,9 +178,10 @@ impl Gateway {
         let prices = Prices::new(config.prices.clone());
         let benchmarks = (config.artificial_analysis.as_ref())
             .map(|aa| Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()));
-        let shared = benchmarks.clone().map(|benchmarks| Shared {
+        let shared = (config.artificial_analysis.as_ref().zip(benchmarks.clone())).map(|(aa, benchmarks)| Shared {
             prices: prices.clone(),
             benchmarks,
+            ratings: aa.ratings.clone(),
             quotas: quotas.clone(),
             budgets: budgets.clone(),
             cooldowns: cooldowns.clone(),
