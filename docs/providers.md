@@ -431,7 +431,7 @@ and an empty `tools` list.
   `prompt_tokens`. A free model sent the field too, at 0 (seen live on 2026-12-06).
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort` and `supported_parameters`;
-  `slopfarm/recommended-option` reads all but the default. Seen on 2026-12-06: defaults
+  the routing models read all but the default. Seen on 2026-12-06: defaults
   differ by model, such as `medium` for GPT-6.2 Sol, `high` for Claude Fable 5.2 and
   `max` for Kimi K3.1 Pro.
 
@@ -458,8 +458,8 @@ and an empty `tools` list.
   supports. Some models also list their default effort, as
   `capabilities.reasoning.default: {"type": "effort", "value": "max"}`, which slopfarm
   does not read. Many models take only `tool_choice: "auto"`; a model whose list names
-  no tool choices counts as one of them. `slopfarm/recommended-option` reads the efforts
-  and tool choices, and refuses or emulates a forced tool choice for such a model.
+  no tool choices counts as one of them. The routing models read the efforts and tool
+  choices, and refuse or emulate a forced tool choice for such a model.
   Elsewhere, to keep to one model's gaps, configure it as a provider of its own with
   `lacks`.
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
@@ -475,8 +475,8 @@ and an empty `tools` list.
   budgets for `go/*` of 2 USD per 5 hours, 5 USD per week and 10 USD per month keep to
   Go's limits. Seen again on 2026-12-06: Kimi K3.1 Pro (monthly limit 60) used 1 unit
   per USD of `list_cost`, MiniMax-M4 (limit 15) 4 units. So models differ in how much of
-  the plan a USD at API price uses, not in discounts. `slopfarm/recommended-option`
-  prices a Go model at its API price times 10 over its monthly limit. Go Plus and Go
+  the plan a USD at API price uses, not in discounts. The routing models price a Go
+  model at its API price times 10 over its monthly limit. Go Plus and Go
   Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),

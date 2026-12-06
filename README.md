@@ -39,9 +39,10 @@ which picks a model for each conversation (see below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
 `<provider>/<model>`. Without clients, the API is open and every name works. With
-clients, a client may use the routing models, and other names only if its `models`
-lists them; an internal client may also use every `internal/` name. Every request that
-reaches a provider takes the same path:
+clients, a client may use the names that its `models` patterns match, and without
+`models` only the routing models, `slopfarm/*`. A list that should keep the routing
+models names `slopfarm/*` too. An internal client may also use every `internal/` name.
+Every request that reaches a provider takes the same path:
 secret hiding, emulation, budgets, the providers' limits, cooldowns and the journal.
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
 through unchanged in both directions.
@@ -339,8 +340,8 @@ that cannot be fetched counts as the one stored. The dashboard shows each routin
 how much it is used, by the targets that answered, with their token shares, their speed,
 what the requests cost and what they counted at list prices, and every candidate: the
 effort and benchmark of its best setting, its cost per task there, whether it can answer
-now, and how many conversations keep it. The Providers card shows which routing models
-name each provider.
+now, and how many conversations keep it. The Providers card shows the routing models of
+each provider and whether it is on a plan.
 
 ```toml
 [providers.minimax]
