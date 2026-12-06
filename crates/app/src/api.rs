@@ -16,6 +16,8 @@ pub struct Dashboard {
     pub budgets: Vec<BudgetRow>,
     /// What the providers report about the usage limits of their keys.
     pub limits: Vec<LimitsRow>,
+    /// The prices that providers publish for their keys, as fetched last.
+    pub fetched: Vec<FetchedRow>,
     /// The targets that cool down after failing.
     pub cooling: Vec<CoolingRow>,
     /// The benchmarks of Artificial Analysis, if it is configured.
@@ -57,6 +59,18 @@ pub struct PriceRow {
     pub cached_input: Option<f64>,
     /// Whether the provider publishes the price, rather than the configuration setting it.
     pub published: bool,
+}
+
+/// The prices that a provider publishes for its key, such as OpenLux.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchedRow {
+    pub provider: String,
+    /// Seconds since they were fetched; `None` before a fetch succeeded.
+    pub age: Option<u64>,
+    /// Why the latest fetch failed.
+    pub error: Option<String>,
+    /// By model: input, cached input and output, in USD per million tokens.
+    pub prices: Vec<(String, f64, Option<f64>, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

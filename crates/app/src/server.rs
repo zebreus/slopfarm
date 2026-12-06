@@ -7,16 +7,16 @@ use std::time::{Duration, SystemTime};
 use axum::Extension;
 use dioxus::cli_config;
 use slopfarm_core::{
-    BUILTIN, Benchmarks, Config, DatabaseError, Gateway, Limits, ModelTotals, Place, RECOMMENDED, Recommender, Source,
-    Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Place, RECOMMENDED,
+    Recommender, Source, Spending, Store, Tier, Usability,
 };
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
-    Dashboard, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow, Setup, StepRow,
-    Totals, WindowRow,
+    Dashboard, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow,
+    Setup, StepRow, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -136,6 +136,7 @@ pub struct State {
     store: Store,
     spending: Spending,
     limits: Limits,
+    fetched: FetchedPrices,
     benchmarks: Option<Benchmarks>,
     recommended: Option<Recommender>,
     setup: Setup,
@@ -193,6 +194,7 @@ impl State {
             store,
             spending: gateway.spending(),
             limits: gateway.limits(),
+            fetched: gateway.fetched_prices(),
             benchmarks: gateway.benchmarks(),
             recommended: gateway.recommended(),
             setup,
@@ -283,6 +285,16 @@ impl State {
                             .collect(),
                         provider: p.provider,
                     }
+                })
+                .collect(),
+            fetched: (self.fetched.status().into_iter())
+                .map(|p| FetchedRow {
+                    age: p.prices.as_ref().map(|(at, _)| secs(*at, now)),
+                    prices: (p.prices.iter().flat_map(|(_, prices)| prices.iter()))
+                        .map(|(model, price)| (model.clone(), price.input, price.cached_input, price.output))
+                        .collect(),
+                    error: p.error,
+                    provider: p.provider,
                 })
                 .collect(),
             cooling: self

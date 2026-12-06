@@ -112,6 +112,7 @@ and an empty `tools` list.
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
 | `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: the consumer's `prompt_cache_key`, else a hash of the messages up to the first from the user, the same in every turn of a conversation. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
+| `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
 | `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
 | `portkey` | `api.portkey.ai` | | Needs `x-portkey-api-key` and `x-portkey-provider` (or `x-portkey-config`): use `secret_headers` and `headers`. Forwards only the parameters its mapping for the backend lists: give it the backend's `dialect` and `lacks` for the rest (see [Portkey](#portkey--headers-introduction-gateway)). Gateway errors as `{"status": "failure", "message"}`. |
@@ -491,6 +492,89 @@ and an empty `tools` list.
   Seen live on 2026-12-06 with Qwen3.8-Flash and `cache_control`: a prompt of 7,389
   tokens wrote 7,372 to the cache, and the next request read them. Several models price
   cache writes above input, such as Qwen3.8-Flash at 0.20 against 0.15 USD per million.
+
+### OpenLux — [chat completions](https://doc.openlux.ai/en/reference/), [price list](https://api.openlux.ai/api/pricing), [terms](https://www.openlux.ai/policies/terms)
+
+- A relay that runs a fork of new-api, run by COGNIS AI PTE. LTD. in Singapore. Base
+  `https://api.openlux.ai/v1` with an `sk-` key as Bearer. It also serves the Responses,
+  Anthropic Messages and Gemini APIs, but not `/completions`, which its list of
+  endpoints lacks (seen live: 503 after 61 s).
+- A request costs the model's list price times the price ratio of the group that served
+  it. A group is a pool of upstream channels. The key's groups are set in OpenLux's
+  console, and OpenLux picks one of them for each request, by the key's routing mode or
+  by a suffix of the model name: `:price` or `:floor`, `:speed` or `:nitro`,
+  `:success_rate` or `:stable`. Such a name passes through slopfarm as it is. A request
+  cannot pin a group: seen live, `provider.only`, `provider.order` and a `group` field
+  were ignored.
+- Answers report no cost. slopfarm fetches the public `GET /api/pricing` (about 1 MB)
+  and the key's groups from `GET /v1/dashboard/billing/subscription`. A model costs
+  `model_ratio` × 2 USD per million input tokens, that times `completion_ratio` for
+  output and times `cache_ratio` for cached input, all times the highest ratio of the
+  key's groups that serve the model. A key in auto mode counts every group. A model
+  priced per call, or one that no group of the key serves, has no price, so a budget
+  skips it. A suffix such as `:floor` costs the model's price. The first request waits
+  up to 10 s for the list; then slopfarm fetches it again every 10 minutes while
+  OpenLux is used. A failed fetch keeps the list from before and is tried again after a
+  minute. The dashboard shows the prices and when they were fetched.
+- Seen live on 2026-12-06 with a key of the groups Azure-Gpt-1, Codex-Gpt-1 and
+  Codex-Gpt-2: list price times the group's ratio matched the key's spending, rounded
+  per request to units of 1/500,000 USD. "Say hi" to `gpt-6.1-terra` (4091 prompt
+  tokens, 3968 of them cached, and 8 completion tokens) cost 11 units at Codex-Gpt-2
+  (0.05883). Without a suffix, every request was billed at the highest ratio of the
+  key's groups for its model. The answer header `x-routing-group` named a cheaper group
+  than the one billed for two of six `:price` requests, and `vip` on whole Azure
+  answers, so slopfarm does not price by it. A `:price` request that Codex-Gpt-1
+  (0.03677) bills counts 1.6 times its cost. In auto mode the highest ratio for
+  `gpt-6.1-terra` is 12 times that of Codex-Gpt-2, so keep a key on fixed groups.
+- Not counted: `step_ratios` raise the prices of 37 models for long prompts, such as
+  `gpt-6.1-terra` above 272,000 prompt tokens (input × 2, output × 1.5; read from the
+  list, not seen live). OpenLux bills requests that the client gave up on: seen live,
+  a client that gave up after 3 s without a byte was charged. Errors (429, 503, 404,
+  401) cost nothing.
+- `GET /api/usage/token/` reports what the key spent, `total_used` in units of
+  1/500,000 USD, and for a key with a limit what is left. slopfarm shows it with the
+  providers' limits: as `spent` for a key without a limit, which is never used up, else
+  as `key limit`, used up at `total_available` 0. The difference to what slopfarm
+  counted shows requests it gave up on. Set a daily limit on the key in OpenLux's
+  console: it is the only hard stop for those requests. Whether a daily limit shows in
+  this API is not known. The account's balance is not visible with the key; an empty
+  balance gives 403 `insufficient_user_quota` (new-api's source).
+- Reliability, seen live: the first byte of small requests took 1 s on Azure groups,
+  2 to 26 s on Codex-Gpt-2 and up to 100 s on Codex-Gpt-1, the cheapest. Codex groups
+  do not stream the reasoning, so the first chunk comes after it; then chunks follow
+  with gaps under 0.3 s. 429 `upstream_saturated` with `Retry-After` 10 or 60 was
+  frequent, and cools the target down for that long. No independent reports on its
+  reliability were found on 2026-12-06. Use `timeout = 300` and `idle_timeout = 120`:
+  a shorter timeout saves no money, and an alias that tries the next target then pays
+  twice.
+- What it lacks: its list of chat parameters has no `logprobs`, `prediction`, `store`,
+  `metadata`, `service_tier`, `audio` or `modalities`, `verbosity`,
+  `prompt_cache_key`, `safety_identifier` or `functions`; it has `user`, so slopfarm
+  sends `safety_identifier` as `user`. Seen live, Codex groups return one choice
+  whatever `n` is and ignore `stop` and `logprobs`, which Azure groups honour; for a key
+  of Azure groups, `supports = ["logprobs"]` turns it on. Both take `json_schema`,
+  forced and required tool choices, the `developer` role, content parts and image
+  URLs; Codex groups accept the sampling parameters, whether they use them or not.
+  Codex groups add a hidden prompt of about 4,000 tokens, which is cached; an answer
+  that reports no cached tokens costs about 11 times as much.
+- Use the model names of the key's `/v1/models`. Seen live, `gpt-4.1-mini` answered
+  through Azure-Gpt-1, although the price list names that group only for
+  `gpt-4.1-mini-2025-04-14`; slopfarm has no price for `gpt-4.1-mini`.
+- A guess: the groups named after Codex, Kiro and Claude Code resell subscriptions
+  (a hidden Codex prompt, Codex headers), so prompts may pass through third parties.
+- Configure it out of the routing models, with a budget:
+
+  ```toml
+  [providers.openlux]
+  base_url = "https://api.openlux.ai/v1"
+  api_key_file = "/run/secrets/openlux"
+  timeout = 300
+  idle_timeout = 120
+  routing_models = []
+
+  [budgets.upstream]
+  "openlux/*" = { "1d" = 1 }
+  ```
 
 ### Vercel AI Gateway — [chat completions](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/chat-completions), [streaming](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/streaming), [reasoning](https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning)
 

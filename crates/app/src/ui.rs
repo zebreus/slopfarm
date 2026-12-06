@@ -6,8 +6,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, LimitsRow, ModelRow,
-    PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals,
+    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, FetchedRow, LimitsRow,
+    ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -75,6 +75,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         bodies,
         budgets,
         limits,
+        fetched,
         cooling,
         benchmarks,
         recommended,
@@ -108,7 +109,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             }
             Providers { setup: setup.clone() }
             div { class: "columns",
-                Prices { prices: setup.prices.clone(), providers: setup.providers.clone() }
+                Prices { prices: setup.prices.clone(), fetched, providers: setup.providers.clone() }
                 Secrets { on: setup.hide_secrets, hidden }
             }
             if let Some(view) = benchmarks {
@@ -498,15 +499,16 @@ fn Meter(part: f64) -> Element {
     }
 }
 
-/// What requests cost: the prices, and the providers whose costs count more or less.
+/// What requests cost: the prices, those that providers publish for their keys, and the
+/// providers whose costs count more or less.
 #[component]
-fn Prices(prices: Vec<PriceRow>, providers: Vec<ProviderRow>) -> Element {
+fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<ProviderRow>) -> Element {
     let multiplied: Vec<_> = providers
         .into_iter()
         .filter(|p| p.cost_multiplier != (1.0, 1.0))
         .map(|p| (p.name, p.cost_multiplier))
         .collect();
-    if prices.is_empty() && multiplied.is_empty() {
+    if prices.is_empty() && fetched.is_empty() && multiplied.is_empty() {
         return rsx! {};
     }
     rsx! {
@@ -528,7 +530,36 @@ fn Prices(prices: Vec<PriceRow>, providers: Vec<ProviderRow>) -> Element {
                     }
                 }
             }
-            p { class: "muted", "OpenRouter, Requesty and OpenCode report what requests cost; that counts first, else the price." }
+            for f in fetched {
+                details { key: "{f.provider}",
+                    summary {
+                        code { "{f.provider}" }
+                        span { class: "muted",
+                            match f.age {
+                                Some(seconds) => format!(" publishes {} prices for its key, fetched {} ago", f.prices.len(), age(seconds)),
+                                None => " publishes prices for its key; none fetched yet".into(),
+                            }
+                        }
+                        if let Some(error) = f.error {
+                            span { class: "status bad", "{error}" }
+                        }
+                    }
+                    table {
+                        thead { tr { th { "Model" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
+                        tbody {
+                            for (model, input, cached, output) in f.prices {
+                                tr { key: "{model}",
+                                    td { code { "{model}" } }
+                                    td { class: "num", "{input:.4}" }
+                                    td { class: "num", {cached.map_or("–".into(), |c| format!("{c:.4}"))} }
+                                    td { class: "num", "{output:.4}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p { class: "muted", "OpenRouter, Requesty and OpenCode report what requests cost; that counts first, else the price. A price that a provider publishes for its key counts at the dearest of the key's groups." }
             for (name, (estimated, reported)) in multiplied {
                 p { key: "{name}", class: "muted",
                     code { "{name}" }

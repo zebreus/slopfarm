@@ -5,9 +5,9 @@ passes each request to the provider that the model name selects and passes the a
 back, chunk by chunk as it arrives. On the way it emulates what a provider lacks, hides
 secrets from providers and keeps models and providers within rolling budgets and the
 limits that providers report. A read-only dashboard shows the configuration, the
-budgets, the providers' limits, benchmarks of models, what requests cost and the latest
-requests, with the providers they went to and their bodies on both sides. For each
-model, it shows how its tokens split into new input, cache reads, cache writes and
+budgets, the providers' limits and prices, benchmarks of models, what requests cost and
+the latest requests, with the providers they went to and their bodies on both sides. For
+each model, it shows how its tokens split into new input, cache reads, cache writes and
 output, and how fast and how reliably it answered.
 
 ## Use
@@ -116,6 +116,14 @@ api_key_file = "/run/secrets/opencode-go-1"
 base_url = "https://opencode.ai/inference/go/openai/v1"
 api_key_file = "/run/secrets/opencode-go-2"
 
+# Paid by use; slow to the first token and billed for requests given up on.
+[providers.openlux]
+base_url = "https://api.openlux.ai/v1"
+api_key_file = "/run/secrets/openlux"
+timeout = 300
+idle_timeout = 120
+routing_models = []                         # in no routing model
+
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
 
@@ -147,6 +155,7 @@ fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of re
 [budgets.upstream]                          # OpenCode Go's own limits, for each account
 "go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 "go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
+"openlux/*" = { "1d" = 1 }                  # at most 1 USD a day
 ```
 
 An alias with a `*` stands for every model that matches it, and the `*` of its targets
@@ -174,12 +183,21 @@ fifth of the month's allowance per 5 hours and half of it per week, also for ali
 that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
-price that the provider publishes for its API, which slopfarm knows for
-[MiniMax and Ablitron](crates/core/src/prices.toml). A provider's
+price that the provider publishes. OpenLux publishes the prices for a key: slopfarm
+fetches them at the first request, which waits for them up to 10 seconds, and again
+every 10 minutes while OpenLux is used, and counts each model at the dearest of the
+key's groups that serve it (see [docs/providers.md](docs/providers.md)). For
+[MiniMax and Ablitron](crates/core/src/prices.toml), slopfarm knows them. A provider's
 `cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
 the provider. For example, it counts a subscription key at a fraction of the API price,
-or not at all with `0`. A request that a budget counts, through a provider that neither
-reports costs nor has a price, is refused.
+or not at all with `0`. A target that a budget counts, through a provider that neither
+reports costs nor has a price, is skipped like one past its budget: an alias tries its
+next target, and a request for that target alone is refused.
+
+A provider paid by use can bill more than slopfarm counts: OpenLux bills requests that
+slopfarm gave up on at `timeout`, and starts to answer only after the model thought, up
+to minutes later on its cheapest groups. Give such a provider long timeouts, an upstream
+budget and, in its own console, a daily limit for the key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
 when enough spending is older than the window. A budget with `chars_per_second` throttles
@@ -193,13 +211,14 @@ what they cost. Costs are kept in the journal, so budgets survive restarts. The
 dashboard shows the budgets, the prices that apply and the multipliers.
 
 Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
-monthly allowance, MiniMax and Ablitron the windows of a plan, and OpenRouter the key's
-budget and its free-model requests per day. slopfarm reads them at most once a minute,
-and again after a provider refused a request, so they also count what was used outside
-slopfarm. A target whose provider reports its limit for the model used up is skipped
-like one past its budget; a request for that model alone gets `429` with `code:
-"quota_exceeded"` and a `Retry-After` for when the limit resets. That keeps most
-requests to Ablitron on its plan, which would pay them from prepaid credit past a limit;
+monthly allowance, MiniMax and Ablitron the windows of a plan, OpenRouter the key's
+budget and its free-model requests per day, and OpenLux what the key spent, of its limit
+if it has one. slopfarm reads them at most once a minute, and again after a provider
+refused a request, so they also count what was used outside slopfarm. A target whose
+provider reports its limit for the model used up is skipped like one past its budget; a
+request for that model alone gets `429` with `code: "quota_exceeded"` and a
+`Retry-After` for when the limit resets. That keeps most requests to Ablitron on its
+plan, which would pay them from prepaid credit past a limit;
 [Ablitron](docs/providers.md#ablitron--docs-pricing-pro-core) says when credit may still
 pay. The dashboard shows each provider's limits, and for OpenCode Go what they leave of
 each model: the share of the month that the tightest window leaves, times the model's
@@ -376,7 +395,7 @@ migrated further, so that going back to an older version cannot damage it.
 | Crate | Purpose |
 | --- | --- |
 | [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
-| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits that a provider reports in one shape for all. |
+| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
 | [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering and the journal. |
 | [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging, server and dashboard. |
