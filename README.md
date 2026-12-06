@@ -262,13 +262,16 @@ prices). A model is free when its price is 0, and on a plan when its provider ha
 `plan = true` or is OpenCode Go.
 
 A new conversation gets a random one of the best: the models of the first group that
-cost at most 1.5 times its cheapest, or of free models those with the top score. A conversation keeps its model while the provider's
-prompt cache lasts, 5 minutes after its last request, unless a model of a cheaper group
-can answer again; after that it gets a new pick, so the load moves between models and
-accounts. slopfarm tells conversations apart by
-`prompt_cache_key`, else by the messages up to the first from the user. Models past a
-limit their provider reports, past an upstream budget or cooling down come last, and are
-skipped like the targets of an alias.
+cost at most 1.5 times its cheapest, or of free models those with the top score. A
+conversation keeps its model for 5 minutes after its last request, unless a model of a
+cheaper group can answer again; after that it gets a new pick, so the load moves between
+models and accounts. 5 minutes is the shortest common life of a prompt cache; MiniMax
+keeps its cache longer. slopfarm tells conversations apart by `prompt_cache_key`, else
+by the messages up to the first from the user. So an agent's compaction that rewrites
+these messages, as opencode's and Pi's do, gets a new pick; opencode's summary request
+repeats the conversation and keeps the model, and Hermes keeps its first exchange and so
+its model. Models past a limit their provider reports, past an upstream budget or
+cooling down come last, and are skipped like the targets of an alias.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider takes, the one with the highest score, the cheaper of two. Artificial

@@ -316,6 +316,9 @@ and an empty `tools` list.
   `name: "MiniMax AI"` and `audio_content: ""`.
 - Usage reports no cache writes. Seen live on 2026-12-06: the same prompt of 6,055 tokens
   sent twice had 180 tokens cached, then 6,052, which `prompt_tokens` includes.
+- The prompt cache lasts 21 to 31 minutes without use: seen live on 2026-12-06 with
+  MiniMax-M4 and a prefix of about 19,000 tokens, read from the cache after 6, 11 and
+  21 minutes, and not after 31.
 
 ### Ablitron — [docs](https://ablitron.com/docs), [pricing](https://ablitron.com/pricing), [Pro](https://ablitron.com/models/ablitron-pro), [Core](https://ablitron.com/models/ablitron-core)
 
@@ -507,6 +510,9 @@ and an empty `tools` list.
   Seen live on 2026-12-06 with Qwen3.8-Flash and `cache_control`: a prompt of 7,389
   tokens wrote 7,372 to the cache, and the next request read them. Several models price
   cache writes above input, such as Qwen3.8-Flash at 0.20 against 0.15 USD per million.
+- The two accounts share one prompt cache: seen live on 2026-12-06, a Kimi K3.1 Pro
+  prefix of 5,838 tokens written on one account was read on the other seven seconds
+  later, 5,120 tokens cached, with the same `x-opencode-session`.
 
 ### OpenLux — [chat completions](https://doc.openlux.ai/en/reference/), [price list](https://api.openlux.ai/api/pricing), [terms](https://www.openlux.ai/policies/terms)
 
