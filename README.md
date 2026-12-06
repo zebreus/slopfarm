@@ -29,8 +29,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   of all clients.
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
-- `GET /v1/models` and `GET /v1/models/{model}`: the aliases and the models of every
-  provider that the client may use.
+- `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
+  models of every provider that the client may use.
 - `GET /`: the dashboard.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
@@ -38,7 +38,10 @@ routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refus
 which picks a model for each conversation (see below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
-`<provider>/<model>`. Every request that reaches a provider takes the same path:
+`<provider>/<model>`. Without clients, the API is open and every name works. With
+clients, a client may use the routing models, and other names only if its `models`
+lists them; an internal client may also use every `internal/` name. Every request that
+reaches a provider takes the same path:
 secret hiding, emulation, budgets, the providers' limits, cooldowns and the journal.
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
 through unchanged in both directions.
@@ -136,7 +139,7 @@ smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
 [clients.alice]                             # key created in <state>/keys/alice
 [clients.bob]
 key_file = "/run/secrets/slopfarm-bob"      # created if it does not exist
-models = ["fast", "ollama/*"]               # default: all models
+models = ["fast", "ollama/*"]               # default: the routing models, slopfarm/*
 expires = 2027-06-30                        # default: never
 [clients.me]
 internal = true                             # also internal/<provider>/<model>, past aliases
@@ -507,7 +510,7 @@ the service, which reads them below `/run/credentials/slopfarm.service/`:
       budgets.upstream."go/*" = { "5h" = 2; "7d" = 5; "30d" = 10; };
       budgets.downstream."*" = { "1d" = 5; };
       # Its key appears in /var/lib/slopfarm/keys/agents, readable by root.
-      clients.agents = { };
+      clients.agents.models = [ "coder" ];
     };
   };
 }

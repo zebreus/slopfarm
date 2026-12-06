@@ -16,9 +16,13 @@ self:
           "nowhere/small"
           "elsewhere/small"
         ];
-        clients.alice.key_file = "/run/credentials/slopfarm.service/alice";
-        # No key file: slopfarm creates one in its state directory.
-        clients.bob.models = [ "fast" ];
+        clients.alice = {
+          key_file = "/run/credentials/slopfarm.service/alice";
+          models = [ "fast" ];
+        };
+        # No key file: slopfarm creates one in its state directory. No models: only the
+        # routing models, which need Artificial Analysis.
+        clients.bob = { };
       };
     };
   };

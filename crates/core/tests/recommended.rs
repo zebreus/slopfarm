@@ -654,3 +654,49 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     assert!(ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&SKIP_REFUSALS.to_owned()));
     assert!(ids.contains(&"paid/kimi-k3.1-pro".to_owned()), "still there by name");
 }
+
+/// A client uses the routing models, and other names only if its `models` grant them; an
+/// internal client also every `internal/` name.
+#[tokio::test]
+async fn clients_use_the_routing_models_unless_granted_more() {
+    let (setup, _) = routing_models(
+        "[aliases]\nfast = \"go-1/minimax-m4\"\n\
+         [clients.agent]\nkey_file = \"$DIR/agent\"\n\
+         [clients.me]\nkey_file = \"$DIR/me\"\ninternal = true\n\
+         [clients.narrow]\nkey_file = \"$DIR/narrow\"\nmodels = [\"slopfarm/recommended-option\", \"fast\"]",
+    )
+    .await;
+    let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
+    let allowed = |client: &str, model: &str| {
+        let (setup, key, model) = (&setup, key(client), model.to_owned());
+        async move {
+            let mut request = ask("one", None);
+            request["model"] = model.into();
+            let status = setup.post(Some(&key), &request).await.status();
+            assert!([StatusCode::OK, StatusCode::FORBIDDEN].contains(&status), "{status}");
+            status == StatusCode::OK
+        }
+    };
+    let direct = "internal/go-1/minimax-m4";
+    for (client, models) in [
+        ("agent", [true, true, false, false, false]),
+        ("me", [true, true, false, false, true]),
+        ("narrow", [true, false, true, false, false]),
+    ] {
+        for (model, expected) in [RECOMMENDED, SKIP_REFUSALS, "fast", "go-1/minimax-m4", direct]
+            .iter()
+            .zip(models)
+        {
+            assert_eq!(allowed(client, model).await, expected, "{client} {model}");
+        }
+    }
+
+    assert_eq!(setup.model_ids(Some(&key("agent"))).await, [SKIP_REFUSALS, RECOMMENDED]);
+    assert_eq!(setup.model_ids(Some(&key("narrow"))).await, ["fast", RECOMMENDED]);
+    let ids = setup.model_ids(Some(&key("me"))).await;
+    assert!(ids.contains(&direct.to_owned()), "{ids:?}");
+    assert!(
+        ids.iter()
+            .all(|id| id.starts_with("slopfarm/") || id.starts_with("internal/"))
+    );
+}

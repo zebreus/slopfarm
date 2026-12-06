@@ -200,8 +200,8 @@ pub struct BudgetRow {
 pub struct ClientRow {
     pub name: String,
     pub key_file: String,
-    /// The models the client may use; all without.
-    pub models: Option<Vec<String>>,
+    /// The patterns of the models the client may use.
+    pub models: Vec<String>,
     pub expires: Option<String>,
     /// Whether it may also use `internal/<provider>/<model>`.
     pub internal: bool,

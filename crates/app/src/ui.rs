@@ -173,11 +173,13 @@ fn Connect(setup: Setup) -> Element {
                 p { class: "muted",
                     "Request models as "
                     code { "<provider>/<model>" }
-                    " or by alias. "
+                    ", by alias, or as a routing model such as "
+                    code { "slopfarm/recommended-option" }
+                    ". "
                     if setup.clients.is_empty() {
                         "The API is open: no client keys are configured."
                     } else {
-                        "Each request needs a client key."
+                        "Each request needs a client key, for the models that its client may use."
                     }
                 }
             }
@@ -626,6 +628,13 @@ fn Clients(clients: Vec<ClientRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Clients" }
+            p { class: "muted",
+                "A client may use the models that its patterns match, by default the routing models, "
+                code { "slopfarm/*" }
+                ". An internal client may also use every provider's models as "
+                code { "internal/<provider>/<model>" }
+                "."
+            }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Name" } th { "Key file" } th { "Models" } th { "Expires" } } }
@@ -639,7 +648,7 @@ fn Clients(clients: Vec<ClientRow>) -> Element {
                                     }
                                 }
                                 td { class: "muted", code { "{key_file}" } }
-                                td { {models.map_or("all".into(), |models| models.join(", "))} }
+                                td { if models.is_empty() { "none" } else { {models.join(", ")} } }
                                 td { {expires.unwrap_or_else(|| "never".into())} }
                             }
                         }

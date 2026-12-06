@@ -371,7 +371,7 @@ async fn rotated_provider_keys_are_picked_up() {
 async fn client_keys_are_created_rotated_restricted_and_expire() {
     let setup = setup(
         "[clients.alice]\nkey_file = \"$DIR/keys/alice\"\nmodels = [\"fast\", \"mock/refuse*\"]\n\
-         [clients.bob]\nkey_file = \"$DIR/keys/bob\"\n\
+         [clients.bob]\nkey_file = \"$DIR/keys/bob\"\nmodels = [\"fast\"]\n\
          [clients.carol]\nkey_file = \"$DIR/keys/carol\"\nexpires = 2000-01-01",
     )
     .await;
@@ -458,7 +458,10 @@ async fn models_can_be_looked_up_one_by_one() {
 
 #[tokio::test]
 async fn stored_completions_go_to_the_provider_that_made_them() {
-    let setup = setup("[clients.alice]\nkey_file = \"$DIR/alice\"\n[clients.bob]\nkey_file = \"$DIR/bob\"").await;
+    let setup = setup(
+        "[clients.alice]\nkey_file = \"$DIR/alice\"\nmodels = [\"fast\"]\n[clients.bob]\nkey_file = \"$DIR/bob\"",
+    )
+    .await;
     let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
     let (alice, bob) = (key("alice"), key("bob"));
     let completion = json(setup.chat(Some(&alice), "fast", false).await).await;

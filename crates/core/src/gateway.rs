@@ -116,7 +116,7 @@ impl Target {
 #[derive(Debug)]
 pub struct Caller {
     pub name: Arc<str>,
-    models: Option<Vec<String>>,
+    models: Vec<String>,
     expires: Option<SystemTime>,
     internal: bool,
 }
@@ -125,7 +125,7 @@ impl Caller {
     fn may_use(&self, model: &str) -> bool {
         match model.starts_with(INTERNAL) {
             true => self.internal,
-            false => (self.models.as_ref()).is_none_or(|patterns| patterns.iter().any(|p| matches(p, model))),
+            false => self.models.iter().any(|pattern| matches(pattern, model)),
         }
     }
 }

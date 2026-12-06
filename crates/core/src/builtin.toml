@@ -149,6 +149,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key
 # file does not exist, slopfarm creates it with a new random key.
+# A client may use the models that its `models` match: the routing models if not set.
+# Aliases and `<provider>/<model>` need patterns of their own.
 # An internal client may also use every provider's models as
 # `internal/<provider>/<model>`, which go straight to the provider, past aliases and
 # whatever `models` says. Otherwise such a request takes the path of any other: its
@@ -156,6 +158,6 @@ base_url = "http://127.0.0.1:11434/v1"
 # providers' limits and cooldowns apply.
 # [clients.alice]
 # key_file = "/var/lib/slopfarm/keys/alice"  # default: keys/<name> in the state directory
-# models = ["fast", "ollama/*"]              # default: all models
+# models = ["slopfarm/*", "fast", "ollama/*"]  # default: ["slopfarm/*"]
 # expires = 2027-06-30                       # default: never
 # internal = false

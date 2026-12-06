@@ -250,9 +250,10 @@ pub struct Client {
     /// The file that holds the client's key. If it does not exist, slopfarm creates it
     /// with a new random key. Defaults to `keys/<name>` in the state directory.
     pub key_file: Option<PathBuf>,
-    /// The models that the client may use, by patterns such as `fast` or `go/*`.
-    /// Without it, the client may use all models.
-    pub models: Option<Vec<String>>,
+    /// The models that the client may use, by patterns such as `fast` or `go/*`; the
+    /// routing models, `slopfarm/*`, if not set.
+    #[serde(default = "routing_models")]
+    pub models: Vec<String>,
     /// Whether the client may also use every provider's models as
     /// `internal/<provider>/<model>`, which go straight to the provider, past aliases
     /// and whatever `models` says.
@@ -412,6 +413,10 @@ fn info() -> String {
 
 fn recommended() -> Vec<RoutingModel> {
     vec![RoutingModel::Recommended]
+}
+
+fn routing_models() -> Vec<String> {
+    vec!["slopfarm/*".into()]
 }
 
 fn ten_minutes() -> u64 {
