@@ -12,7 +12,7 @@ use slopfarm_types::{Reported, Usage};
 use crate::budget::Budgets;
 use crate::emulate::{Piece, Upstream};
 
-use crate::gateway::upstream_error;
+use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Journal, Record};
 use crate::pricing::Pricing;
 
@@ -26,6 +26,8 @@ pub(crate) struct Ticket {
     started: Instant,
     /// How the request counts against budgets, by the model it went to last.
     pricing: Pricing,
+    /// How the routing model shows the answers of the model it went to last.
+    routed: Option<Routed>,
     record: Option<Record>,
 }
 
@@ -36,18 +38,20 @@ impl Ticket {
             budgets,
             started: Instant::now(),
             pricing: Pricing::default(),
+            routed: None,
             record: Some(record),
         }
     }
 
     /// Notes that the request goes to a provider, again if an earlier one failed.
-    pub(crate) fn attempt(&mut self, provider: &Arc<str>, model: &str, pricing: Pricing) {
+    pub(crate) fn attempt(&mut self, provider: &Arc<str>, model: &str, pricing: Pricing, routed: Option<Routed>) {
         if let Some(record) = &mut self.record {
             record.provider = provider.clone();
             model.clone_into(&mut record.upstream_model);
             record.attempts += 1;
         }
         self.pricing = pricing;
+        self.routed = routed;
     }
 
     /// Notes that the request is answered at a throttled pace.
@@ -57,7 +61,9 @@ impl Ticket {
         }
     }
 
-    /// Notes the provider's answer, whole or each chunk: its ID and usage.
+    /// Notes the provider's answer, whole or each chunk: its ID and usage. Answers of the
+    /// routing model name the model as every provider would, and report as their cost what
+    /// they were charged, so that they look the same however the provider is paid.
     pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
         if let Some(record) = &mut self.record {
             if record.response_id.is_none() && !answer.id().is_empty() {
@@ -67,12 +73,20 @@ impl Ticket {
                 record.ttft = Some(self.started.elapsed());
             }
         }
+        if let Some(routed) = &self.routed {
+            routed.name.clone_into(answer.model_mut());
+        }
         if let Some(usage) = answer.usage_mut() {
             self.usage(usage);
         }
     }
 
-    fn usage(&mut self, usage: &Usage) {
+    fn usage(&mut self, usage: &mut Usage) {
+        let cost = self.pricing.cost(usage);
+        let charged = match &self.routed {
+            Some(routed) => routed.price.map(|price| price.estimate(usage)),
+            None => cost,
+        };
         if let Some(record) = &mut self.record {
             record.prompt_tokens = Some(usage.prompt_tokens);
             record.completion_tokens = Some(usage.completion_tokens);
@@ -81,7 +95,13 @@ impl Ticket {
                 .completion_tokens_details
                 .as_ref()
                 .and_then(|d| d.reasoning_tokens);
-            record.cost = self.pricing.cost(usage);
+            (record.cost, record.charged) = (cost, charged);
+        }
+        if self.routed.is_some() {
+            // Providers report costs in fields of their own, such as OpenCode Go's
+            // allowance.
+            usage.cost = charged;
+            usage.extra.clear();
         }
     }
 
@@ -92,11 +112,9 @@ impl Ticket {
             Ok(()) => (200, None),
             Err(error) => (error.status.as_u16(), Some(error.body.message.clone())),
         };
-        if let Some(cost) = record.cost {
-            let target = format!("{}/{}", record.provider, record.upstream_model);
-            self.budgets
-                .charge(&record.model, &target, record.at + record.duration, cost);
-        }
+        let target = format!("{}/{}", record.provider, record.upstream_model);
+        let finished = record.at + record.duration;
+        (self.budgets).charge(&record.model, &target, finished, record.charged, record.cost);
         let ms = |d: std::time::Duration| d.as_millis() as u64;
         tracing::info!(
             client = record.client.as_deref(),
@@ -109,6 +127,7 @@ impl Ticket {
             prompt_tokens = record.prompt_tokens,
             completion_tokens = record.completion_tokens,
             cost = record.cost,
+            charged = record.charged,
             throttled = record.throttled,
             ttft_ms = record.ttft.map(ms),
             duration_ms = ms(record.duration),

@@ -157,8 +157,8 @@ impl Budgets {
     pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
         self.history
             .get_or_try_init(|| async {
-                for (model, target, finished, cost) in store.costs(SystemTime::now() - self.horizon()).await? {
-                    self.charge(&model, &target, finished, cost);
+                for (model, target, finished, charged, cost) in store.costs(SystemTime::now() - self.horizon()).await? {
+                    self.charge(&model, &target, finished, charged, cost);
                 }
                 Ok::<_, turso::Error>(())
             })
@@ -228,19 +228,26 @@ impl Budgets {
         throttled.map_or(Ok(()), Err)
     }
 
-    /// Notes what a request cost when it finished, for the model as the consumer
-    /// requested it and for the `<provider>/<model>` that answered.
-    pub(crate) fn charge(&self, model: &str, target: &str, finished: SystemTime, cost: f64) {
-        let ledgers = self
-            .of(Layer::Downstream, model)
-            .chain(self.of(Layer::Upstream, target));
-        for ledger in ledgers {
+    /// Notes a request when it finished: what it was charged for the model as the consumer
+    /// requested it, and what it cost the `<provider>/<model>` that answered.
+    pub(crate) fn charge(
+        &self,
+        model: &str,
+        target: &str,
+        finished: SystemTime,
+        charged: Option<f64>,
+        cost: Option<f64>,
+    ) {
+        let ledgers = (self.of(Layer::Downstream, model).map(|ledger| (ledger, charged)))
+            .chain(self.of(Layer::Upstream, target).map(|ledger| (ledger, cost)));
+        for (ledger, usd) in ledgers {
+            let Some(usd) = usd else { continue };
             let mut spent = ledger.spent.lock().unwrap_or_else(PoisonError::into_inner);
             let at = spent
                 .iter()
                 .rposition(|(other, _)| *other <= finished)
                 .map_or(0, |i| i + 1);
-            spent.insert(at, (finished, cost));
+            spent.insert(at, (finished, usd));
         }
     }
 }
@@ -491,10 +498,10 @@ mod tests {
         ])
         .unwrap();
         let now = SystemTime::now();
-        budgets.charge("smart", "p/m", now, 1.5);
+        budgets.charge("smart", "p/m", now, Some(1.5), Some(1.5));
         let exceeded = budgets.admit(Layer::Downstream, "smart", now).unwrap_err();
         assert!(exceeded.throttle.is_some(), "only the throttling budget is used up");
-        budgets.charge("smart", "p/m", now, 1.0);
+        budgets.charge("smart", "p/m", now, Some(1.0), Some(1.0));
         let exceeded = budgets.admit(Layer::Downstream, "smart", now).unwrap_err();
         assert_eq!(exceeded.pattern, "*");
         assert!(exceeded.throttle.is_none(), "a refusing budget wins");
@@ -549,8 +556,8 @@ mod tests {
         let at = |seconds: u64| t0 + Duration::from_secs(seconds);
         let admit = |model, now| budgets.admit(Layer::Downstream, model, now);
         assert!(admit("smart", t0).is_ok());
-        budgets.charge("smart", "p/m", at(0), 0.6);
-        budgets.charge("smart", "p/m", at(10), 0.5);
+        budgets.charge("smart", "p/m", at(0), Some(0.6), Some(0.6));
+        budgets.charge("smart", "p/m", at(10), Some(0.5), Some(0.5));
         let exceeded = admit("smart", at(20)).unwrap_err();
         assert_eq!((exceeded.window.as_str(), exceeded.limit), ("1m", 1.0));
         assert!((exceeded.spent - 1.1).abs() < 1e-9);
@@ -564,7 +571,7 @@ mod tests {
 
         // Spending a dollar a minute stays within the first window but not the second.
         for minute in 1..=4 {
-            budgets.charge("smart", "p/m", at(60 * minute + 30), 0.99);
+            budgets.charge("smart", "p/m", at(60 * minute + 30), Some(0.99), Some(0.99));
         }
         let exceeded = admit("smart", at(5 * 60)).unwrap_err();
         assert_eq!(exceeded.window, "10m");
@@ -579,8 +586,8 @@ mod tests {
     fn a_pattern_shares_its_budget() {
         let budgets = budgets(&[("openrouter/*", &[("1h", 1.0)])]);
         let now = SystemTime::now();
-        budgets.charge("openrouter/a", "openrouter/a", now, 0.7);
-        budgets.charge("openrouter/b", "openrouter/b", now, 0.4);
+        budgets.charge("openrouter/a", "openrouter/a", now, Some(0.7), Some(0.7));
+        budgets.charge("openrouter/b", "openrouter/b", now, Some(0.4), Some(0.4));
         assert!(budgets.admit(Layer::Downstream, "openrouter/c", now).is_err());
         assert!(budgets.limit(Layer::Downstream, "openrouter/c") && !budgets.limit(Layer::Downstream, "ollama/c"));
     }
@@ -593,8 +600,8 @@ mod tests {
         })
         .unwrap();
         let now = SystemTime::now();
-        budgets.charge("coder", "go/kimi-k3", now, 1.0);
-        budgets.charge("other", "go/glm-5.3", now, 1.0);
+        budgets.charge("coder", "go/kimi-k3", now, Some(1.0), Some(1.0));
+        budgets.charge("other", "go/glm-5.3", now, Some(1.0), Some(1.0));
         assert!(budgets.admit(Layer::Downstream, "smart", now).is_ok(), "1 of 1.5 USD");
         let exceeded = budgets.admit(Layer::Upstream, "go/minimax-m4", now).unwrap_err();
         assert_eq!(exceeded.pattern, "go/*");
@@ -610,5 +617,11 @@ mod tests {
             .map(|b| (b.pattern.clone(), b.upstream))
             .collect();
         assert_eq!(layers, [("coder|smart".to_owned(), false), ("go/*".to_owned(), true)]);
+
+        // The routing model charges a free model at its list price; it costs nothing.
+        budgets.charge("smart", "go/free", now, Some(0.5), Some(0.0));
+        let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].1).collect();
+        assert_eq!(spent, [1.5, 2.0]);
+        assert!(budgets.admit(Layer::Downstream, "coder", now).is_err());
     }
 }

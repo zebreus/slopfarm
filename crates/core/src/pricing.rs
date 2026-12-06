@@ -52,7 +52,13 @@ impl Pricing {
         if let Some(cost) = usage.cost {
             return Some(cost * self.multiplier.reported);
         }
-        let price = self.price?;
+        Some(self.price?.estimate(usage) * self.multiplier.estimated)
+    }
+}
+
+impl Price {
+    /// What the tokens of a request cost at this price, in USD.
+    pub(crate) fn estimate(&self, usage: &Usage) -> f64 {
         let cached = usage
             .prompt_tokens_details
             .as_ref()
@@ -60,10 +66,9 @@ impl Pricing {
             .unwrap_or(0)
             .min(usage.prompt_tokens);
         let usd = |per_million: f64, tokens: u64| per_million * tokens as f64 / 1e6;
-        let estimated = usd(price.input, usage.prompt_tokens - cached)
-            + usd(price.cached_input.unwrap_or(price.input), cached)
-            + usd(price.output, usage.completion_tokens);
-        Some(estimated * self.multiplier.estimated)
+        usd(self.input, usage.prompt_tokens - cached)
+            + usd(self.cached_input.unwrap_or(self.input), cached)
+            + usd(self.output, usage.completion_tokens)
     }
 }
 

@@ -146,6 +146,8 @@ pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Sen
 pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpin + 'static {
     /// The ID that the provider gave the completion.
     fn id(&self) -> &str;
+    /// The model that answered.
+    fn model_mut(&mut self) -> &mut String;
     /// The token usage, if the object reports it.
     fn usage_mut(&mut self) -> &mut Option<Usage>;
     /// Whether the object has choices; the final usage chunk of a stream has none.

@@ -15,7 +15,7 @@ use slopfarm_upstream::{Dialect, Feature, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
-use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
+use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, Price, capture, instant, matches};
 use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
@@ -77,11 +77,23 @@ struct AliasTarget {
 pub(crate) struct Target {
     pub(crate) provider: Arc<Provider>,
     pub(crate) model: String,
-    /// The effort to send in place of the consumer's: `Some(None)` sends none, `None`
-    /// leaves the consumer's.
-    pub(crate) effort: Option<Option<ReasoningEffort>>,
     /// What the model lacks beyond what its provider lacks.
     pub(crate) lacks: Vec<Feature>,
+    /// How the routing model sends the request and shows the answer; `None` for others.
+    pub(crate) routed: Option<Routed>,
+}
+
+/// How the routing model sends a request to a target and shows its answer: the same
+/// whichever provider answers and however it is paid.
+#[derive(Debug, Clone)]
+pub(crate) struct Routed {
+    /// The effort sent in place of the consumer's settings; `None` leaves the model's
+    /// default.
+    pub(crate) effort: Option<ReasoningEffort>,
+    /// The model's name as answers give it.
+    pub(crate) name: String,
+    /// The list price that answers are charged at, for the budgets of the routing model.
+    pub(crate) price: Option<Price>,
 }
 
 impl Target {
@@ -89,9 +101,14 @@ impl Target {
         Self {
             provider: provider.clone(),
             model,
-            effort: None,
             lacks: Vec::new(),
+            routed: None,
         }
+    }
+
+    /// Its `<provider>/<model>`.
+    fn name(&self) -> String {
+        format!("{}/{}", self.provider.name, self.model)
     }
 }
 
@@ -486,9 +503,14 @@ impl<E: Emulate> Generate<E> for Gateway {
     async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         permit(caller.as_ref(), &model)?;
-        let targets = match &self.recommender {
-            Some(recommender) if model == RECOMMENDED => recommender.route(&request).await?,
-            _ => self.route(&model)?,
+        // The routing model sends its targets an effort of its own: the consumer's, in
+        // whatever spelling, or the nearest the target takes.
+        let (targets, asked) = match &self.recommender {
+            Some(recommender) if model == RECOMMENDED => {
+                let asked = request.take_reasoning();
+                (recommender.route(&request, asked.clone().flatten()).await?, asked)
+            }
+            _ => (self.route(&model)?, None),
         };
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();
@@ -515,6 +537,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 attempts: 0,
                 response_id: None,
                 cost: None,
+                charged: None,
                 throttled: false,
             },
         );
@@ -527,23 +550,17 @@ impl<E: Emulate> Generate<E> for Gateway {
         };
         ticket.throttle(pace.is_some());
 
-        // A routing model sends each target the effort it measured, in place of the
-        // consumer's.
-        let asked = match targets.iter().any(|t| t.effort.is_some()) {
-            true => request.take_reasoning(),
-            false => None,
-        };
         let mut targets = targets.into_iter().peekable();
-        while let Some(Target {
-            provider,
-            model: upstream_model,
-            effort,
-            lacks,
-        }) = targets.next()
-        {
+        while let Some(next) = targets.next() {
+            let target = next.name();
+            let Target {
+                provider,
+                model: upstream_model,
+                lacks,
+                routed,
+            } = next;
             let provider = &provider;
             // A target past its budget, or past a limit that its provider reports, is skipped.
-            let target = format!("{}/{upstream_model}", provider.name);
             let past = match self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
                 Err(exceeded) => Some(over_budget(&exceeded)),
                 Ok(()) => (self.quotas)
@@ -570,18 +587,20 @@ impl<E: Emulate> Generate<E> for Gateway {
                 );
                 continue;
             }
-            ticket.attempt(&provider.name, &upstream_model, self.pricing(provider, &upstream_model));
+            let pricing = self.pricing(provider, &upstream_model);
+            ticket.attempt(&provider.name, &upstream_model, pricing, routed.clone());
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
-            let replaced =
-                (effort.as_ref()).is_some_and(|effort| asked.as_ref().is_some_and(|a| a.is_none() || a != effort));
-            if let Some(effort) = effort {
-                request.set_effort(effort);
+            // Whether the effort sent differs from what the consumer asked for.
+            let replaced = (routed.as_ref())
+                .is_some_and(|routed| asked.as_ref().is_some_and(|a| a.is_none() || *a != routed.effort));
+            if let Some(routed) = routed {
+                request.set_effort(routed.effort);
             }
             let error = match self.attempt(provider, &lacks, &mut request, stream).await {
                 Ok((produced, mut ignored)) => {
                     self.cooldowns.answered(&target);
-                    if replaced {
+                    if replaced && !ignored.iter().any(|i| i == "reasoning_effort") {
                         ignored.push("reasoning_effort".into());
                     }
                     if !ignored.is_empty() {
@@ -684,16 +703,19 @@ impl Gateway {
     /// waits for its turn and gets the pace to answer at.
     async fn admit(&self, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
         let limited = self.budgets.limit(Layer::Downstream, model);
-        let budgeted: Vec<_> = targets
-            .iter()
-            .filter(|t| limited || (self.budgets).limit(Layer::Upstream, &format!("{}/{}", t.provider.name, t.model)))
-            .collect();
-        if budgeted.is_empty() {
+        let upstream = |t: &Target| self.budgets.limit(Layer::Upstream, &t.name());
+        if !limited && !targets.iter().any(upstream) {
             return Ok(None);
         }
-        let unpriced = budgeted
-            .iter()
-            .find(|t| self.pricing(&t.provider, &t.model).price.is_none() && !t.provider.dialect.reports_costs());
+        let costless =
+            |t: &Target| self.pricing(&t.provider, &t.model).price.is_none() && !t.provider.dialect.reports_costs();
+        let unpriced = targets.iter().find(|t| {
+            let uncharged = match &t.routed {
+                Some(routed) => routed.price.is_none(),
+                None => costless(t),
+            };
+            (limited && uncharged) || (upstream(t) && costless(t))
+        });
         if let Some(t) = unpriced {
             return Err(internal(format!(
                 "a budget limits {model} through {}/{}, but slopfarm cannot tell what that \

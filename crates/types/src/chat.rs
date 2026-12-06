@@ -961,6 +961,9 @@ impl Reported for ChatCompletion {
     fn id(&self) -> &str {
         &self.id
     }
+    fn model_mut(&mut self) -> &mut String {
+        &mut self.model
+    }
     fn usage_mut(&mut self) -> &mut Option<Usage> {
         &mut self.usage
     }
@@ -1043,6 +1046,9 @@ pub struct ChatCompletionChunk {
 impl Reported for ChatCompletionChunk {
     fn id(&self) -> &str {
         &self.id
+    }
+    fn model_mut(&mut self) -> &mut String {
+        &mut self.model
     }
     fn usage_mut(&mut self) -> &mut Option<Usage> {
         &mut self.usage

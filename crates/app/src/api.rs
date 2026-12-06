@@ -125,8 +125,8 @@ pub struct RecommendedView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateRow {
     pub target: String,
-    /// Artificial Analysis's name of the model and the effort it measured, which is sent
-    /// in place of the consumer's; without an effort, the model's default.
+    /// Artificial Analysis's name of the model and the setting it runs at for requests
+    /// without an effort.
     pub benchmark: String,
     pub intelligence: f64,
     /// `free`, `plan` or `by use`.
@@ -217,6 +217,8 @@ pub struct ModelRow {
     pub completion_tokens: u64,
     /// In USD.
     pub cost: f64,
+    /// What the requests counted against the budgets of the models as requested, in USD.
+    pub charged: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, temp_dir};
+use common::{Setup, events, json, serve, sse, temp_dir, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -46,10 +47,29 @@ fn benchmarks() -> Value {
     ])
 }
 
-/// The answer of a provider.
-fn answer(body: &Value) -> Value {
-    json!({"id": "x", "object": "chat.completion", "created": 1, "model": body["model"],
-        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]})
+/// The answer of a provider, streamed if asked for, with 1,000 tokens in and 100 out and
+/// the provider's own fields in the usage.
+fn answer(body: &Value, reported: Value) -> Response {
+    let mut usage = json!({"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100});
+    usage
+        .as_object_mut()
+        .unwrap()
+        .extend(reported.as_object().unwrap().clone());
+    let model = &body["model"];
+    if body["stream"] == true {
+        let chunk = |choices: Value, usage: Value| {
+            json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": model,
+                "choices": choices, "usage": usage})
+        };
+        let choices = json!([{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]);
+        return sse([chunk(choices, Value::Null), chunk(json!([]), usage)]);
+    }
+    axum::Json(
+        json!({"id": "x", "object": "chat.completion", "created": 1, "model": model,
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+        "usage": usage}),
+    )
+    .into_response()
 }
 
 /// An OpenCode Go account, below `/inference/go`, with its 5 hours used up if `used_up`.
@@ -57,7 +77,7 @@ fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
     let models = json!({"object": "list", "data": [
         {"id": "kimi-k3.1-pro", "object": "model", "type": "chat", "limit": {"context": 1_048_576},
          "cost": {"text": {"input": {"price": 2}, "output": {"price": 10}}},
-         "capabilities": {"reasoning": {"effort": ["low", "high", "max"]}},
+         "capabilities": {"reasoning": {"effort": ["low", "high", "max"], "default": {"type": "effort", "value": "max"}}},
          "go": {"monthly_usage": {"go": 60}}},
         {"id": "minimax-m4", "object": "model", "type": "chat", "limit": {"context": 1_000_000},
          "cost": {"text": {"input": {"price": 0.8}, "output": {"price": 3.1}}},
@@ -70,10 +90,12 @@ fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
         "weekly": meter("ok"),
         "monthly": meter("ok"),
     }});
+    // A request on the plan uses 3 units of the allowance, and costs 0.5 cents of 10 USD.
+    let reported = json!({"opencode": {"billing_source": "go", "list_cost": 0.003, "allowance": 0.003}});
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
-        let answer = answer(&body);
+        let answer = answer(&body, reported);
         seen.lock().unwrap().push((name, body));
-        axum::Json(answer)
+        answer
     };
     let list = move || async move { axum::Json(models) };
     Router::new()
@@ -97,9 +119,9 @@ fn openrouter(free: bool, seen: Seen) -> Router {
     }
     let key = json!({"data": {"effective_budget": null}});
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
-        let answer = answer(&body);
+        let answer = answer(&body, json!({"cost": 0, "is_byok": false}));
         seen.lock().unwrap().push(("router", body));
-        axum::Json(answer)
+        answer
     };
     Router::new()
         .route(
@@ -110,10 +132,11 @@ fn openrouter(free: bool, seen: Seen) -> Router {
         .route("/v1/chat/completions", post(chat))
 }
 
-/// A gateway in front of the mocks, with the Go accounts in `used_up` used up and
-/// OpenRouter's paid models on a budget of nothing. A plain provider on a plan lists Go's
-/// models without prices; a budget counts the routing model, so they are no candidates.
-async fn setup(aa: Value, used_up: &[&str], free: bool) -> Setup<Seen> {
+/// A gateway in front of the mocks, with the Go accounts in `used_up` used up,
+/// OpenRouter's paid models on a budget of nothing, and the routing model on a budget of
+/// `budget` USD a day. A plain provider on a plan lists Go's models without prices; a
+/// budget counts them, so they are no candidates.
+async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Seen> {
     let seen = Seen::default();
     let base = |url: String| url.trim_end_matches("/v1").to_owned();
     let aa = base(serve(artificial_analysis(aa)).await);
@@ -141,8 +164,9 @@ async fn setup(aa: Value, used_up: &[&str], free: bool) -> Setup<Seen> {
 
         [budgets.upstream]
         "router/moonshotai/*" = {{ "1d" = 0 }}
+        "plain/*" = {{ "1d" = 10 }}
         [budgets.downstream]
-        "slopfarm/recommended-option" = {{ "1d" = 100 }}
+        "slopfarm/recommended-option" = {{ "1d" = {budget} }}
         "#
     );
     let dir = temp_dir();
@@ -177,29 +201,47 @@ fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
 }
 
 #[tokio::test]
-async fn the_cheapest_plan_model_answers_at_its_measured_effort() {
-    let setup = setup(benchmarks(), &[], false).await;
+async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
+    let setup = setup(benchmarks(), &[], false, 100.0).await;
 
-    // Kimi at its highest effort, max, is the cheapest per task on Go: 3.68 / 6 against
-    // MiniMax-M4's 1.74 / 1.5. OpenRouter's Kimi costs more and its budget is used up.
+    // At low effort, Kimi is the cheapest per task on Go: 3.0 / 6 for the nearest effort
+    // that Artificial Analysis measured, high, against MiniMax-M4's 1.74 / 1.5. OpenRouter's
+    // Kimi costs more and its budget is used up.
     let response = setup.post(None, &ask("one", Some("low"))).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let ignored = response.headers()["slopfarm-ignored"].to_str().unwrap().to_owned();
-    assert!(ignored.contains("reasoning_effort"), "{ignored}");
+    assert!(!response.headers().contains_key("slopfarm-ignored"));
+    // The answer names the model as every provider would, and its cost at the list price:
+    // 1,000 tokens in at 2 USD a million and 100 out at 10.
+    let answer = json(response).await;
+    assert_eq!(answer["model"], "kimi-k3-1-pro");
+    assert_eq!(answer["usage"]["cost"], 0.003);
+    assert_eq!(answer["usage"].get("opencode"), None, "how Go counted it");
     let first = got(&setup.mock);
     assert_eq!(first.len(), 1);
     let (account, model, effort) = &first[0];
     assert!(["go-1", "go-2"].contains(account));
-    assert_eq!((model.as_str(), effort), ("kimi-k3.1-pro", &json!("max")));
+    assert_eq!((model.as_str(), effort), ("kimi-k3.1-pro", &json!("low")));
 
-    // The conversation keeps its account, for the prompt cache.
-    for _ in 0..5 {
-        let response = setup.post(None, &ask("one", None)).await;
+    // The conversation keeps its account, for the prompt cache. Without an effort, the
+    // model runs at its default; an effort it does not take becomes the nearest it does.
+    let mut spelled = ask("one", None);
+    spelled["reasoning"] = json!({"effort": "high"});
+    for (request, effort, ignored) in [
+        (ask("one", None), Value::Null, false),
+        (ask("one", Some("medium")), json!("low"), true),
+        (spelled, json!("high"), false),
+    ] {
+        let response = setup.post(None, &request).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(!response.headers().contains_key("slopfarm-ignored"));
+        assert_eq!(
+            response.headers().contains_key("slopfarm-ignored"),
+            ignored,
+            "{request}"
+        );
+        let seen = setup.mock.lock().unwrap().last().unwrap().clone();
+        assert_eq!((seen.0, &seen.1["reasoning_effort"]), (*account, &effort), "{request}");
+        assert_eq!(seen.1.get("reasoning"), None);
     }
-    let accounts: Vec<_> = got(&setup.mock).into_iter().map(|(account, ..)| account).collect();
-    assert!(accounts.iter().all(|a| a == account), "{accounts:?}");
 
     // New conversations get either account.
     for conversation in 0..20 {
@@ -209,17 +251,19 @@ async fn the_cheapest_plan_model_answers_at_its_measured_effort() {
     assert!(got.iter().any(|(a, ..)| *a == "go-1") && got.iter().any(|(a, ..)| *a == "go-2"));
     assert!(got.iter().all(|(a, m, _)| *a != "router" && m == "kimi-k3.1-pro"));
 
+    // The routing model's budget counts the list price, the account's what Go reports.
     let records = setup.records().await;
-    assert!(
-        records
-            .iter()
-            .all(|r| r.model == "slopfarm/recommended-option" && r.status == 200)
-    );
+    assert!((records.iter()).all(|r| {
+        r.model == "slopfarm/recommended-option"
+            && r.status == 200
+            && r.charged == Some(0.003)
+            && r.cost.is_some_and(|cost| (cost - 0.0005).abs() < 1e-12)
+    }));
 }
 
 #[tokio::test]
 async fn a_used_up_account_leaves_the_other() {
-    let setup = setup(benchmarks(), &["go-1"], false).await;
+    let setup = setup(benchmarks(), &["go-1"], false, 100.0).await;
     for conversation in 0..6 {
         let response = setup.post(None, &ask(&conversation.to_string(), None)).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -251,17 +295,76 @@ async fn a_used_up_account_leaves_the_other() {
 }
 
 #[tokio::test]
-async fn free_models_come_first() {
-    let setup = setup(benchmarks(), &[], true).await;
+async fn free_models_come_first_and_count_at_their_list_price() {
+    // The routing model may spend 0.002 USD a day; a request costs 0.0011 at the list
+    // price of 1 USD a million tokens.
+    let setup = setup(benchmarks(), &[], true, 0.002).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
+    let answer = json(response).await;
+    assert_eq!(answer["model"], "free-one");
+    assert_eq!(answer["usage"]["cost"], 0.0011);
+    assert_eq!(answer["usage"].get("is_byok"), None);
     assert_eq!(got(&setup.mock), [("router", "lab/free-one:free".into(), json!("low"))]);
+
+    let mut streamed = ask("two", None);
+    streamed["stream"] = true.into();
+    streamed["stream_options"] = json!({"include_usage": true});
+    let body = text(setup.post(None, &streamed).await).await;
+    let chunks: Vec<Value> = (events(&body).into_iter())
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect();
+    assert!(chunks.iter().all(|chunk| chunk["model"] == "free-one"), "{body}");
+    assert_eq!(chunks.last().unwrap()["usage"]["cost"], 0.0011, "{body}");
+
+    let response = setup.post(None, &ask("three", None)).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(json(response).await["error"]["code"], "budget_exceeded");
+    let records = setup.records().await;
+    let costs: Vec<_> = records.iter().map(|r| (r.cost, r.charged)).collect();
+    assert_eq!(
+        costs,
+        [(Some(0.0), Some(0.0011)), (Some(0.0), Some(0.0011)), (None, None)]
+    );
+}
+
+#[tokio::test]
+async fn a_plan_without_prices_counts_at_list_prices() {
+    // A provider on a plan that neither lists prices nor is known to report costs: a
+    // budget of the routing model counts its answers at their list price.
+    let seen = Seen::default();
+    let aa = serve(artificial_analysis(benchmarks())).await;
+    let go = serve(go("go-1", false, seen.clone())).await;
+    let config = format!(
+        r#"
+        [artificial_analysis]
+        api_key_file = "$DIR/aa.key"
+        base_url = "{}/api/v2"
+        [providers.plain]
+        base_url = "{}/inference/go/openai/v1"
+        plan = true
+        [budgets.downstream]
+        "slopfarm/recommended-option" = {{ "1d" = 1 }}
+        "#,
+        aa.trim_end_matches("/v1"),
+        go.trim_end_matches("/v1"),
+    );
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    let setup = Setup::new(seen, dir, &config).await;
+    let response = setup.post(None, &ask("one", None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json(response).await["model"], "minimax-m4");
+    let records = setup.records().await;
+    let charged = records[0].charged.unwrap();
+    assert!((charged - 0.00111).abs() < 1e-12, "{charged}");
 }
 
 #[tokio::test]
 async fn paid_models_past_their_budget_are_never_tried() {
     // Both Go accounts are used up, and the budget of OpenRouter's Kimi.
-    let setup = setup(benchmarks(), &["go-1", "go-2"], false).await;
+    let setup = setup(benchmarks(), &["go-1", "go-2"], false, 100.0).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(json(response).await["error"]["code"], "budget_exceeded");
@@ -270,7 +373,7 @@ async fn paid_models_past_their_budget_are_never_tried() {
 
 #[tokio::test]
 async fn long_inputs_are_refused_before_any_provider() {
-    let setup = setup(benchmarks(), &[], false).await;
+    let setup = setup(benchmarks(), &[], false, 100.0).await;
     let mut long = ask("one", None);
     long["messages"][1]["content"] = "word ".repeat(300_000).into();
     let response = setup.post(None, &long).await;
@@ -286,6 +389,7 @@ async fn without_models_over_40_nothing_answers() {
         json!([benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1))]),
         &[],
         false,
+        100.0,
     )
     .await;
     let response = setup.post(None, &ask("one", None)).await;
@@ -296,7 +400,7 @@ async fn without_models_over_40_nothing_answers() {
 
 #[tokio::test]
 async fn the_model_list_has_it() {
-    let setup = setup(benchmarks(), &[], false).await;
+    let setup = setup(benchmarks(), &[], false, 100.0).await;
     let get = |path: &str| axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap();
     let list = json(setup.send(get("/v1/models")).await).await;
     let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == "slopfarm/recommended-option");

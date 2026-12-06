@@ -332,6 +332,7 @@ fn Recommended(view: RecommendedView) -> Element {
     let requests = view.usage.iter().map(|u| u.requests).sum::<u64>();
     let failed = view.usage.iter().map(|u| u.errors).sum::<u64>();
     let cost = view.usage.iter().map(|u| u.cost).sum::<f64>();
+    let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
     rsx! {
@@ -343,16 +344,18 @@ fn Recommended(view: RecommendedView) -> Element {
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores over 40 and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
-                "Each model gets the effort in its benchmark's name, else its default. Candidates worked out {built}."
+                "A model runs at the effort the request asks for, or the nearest it takes, and is scored there; without one, at its default. The list shows the candidates for requests without an effort. "
+                "Answers name the model the same at every provider and count against its budgets at the model's list price, so that consumers cannot tell how a request was paid. "
+                "Candidates worked out {built}."
             }
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}. {usable} of {total} candidates can answer now." }
+            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} at list prices. {usable} of {total} candidates can answer now." }
             if !view.usage.is_empty() {
                 div { class: "scroll",
                     table {
-                        thead { tr { th { "Answered by" } th { class: "num", "Requests" } th { class: "num", "Failed" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } } }
+                        thead { tr { th { "Answered by" } th { class: "num", "Requests" } th { class: "num", "Failed" } th { class: "num", "Tokens in / out" } th { class: "num", "Cost" } th { class: "num", "At list price" } } }
                         tbody {
                             for u in view.usage {
                                 tr { key: "{u.model}",
@@ -361,6 +364,7 @@ fn Recommended(view: RecommendedView) -> Element {
                                     td { class: "num", "{count(u.errors)}" }
                                     td { class: "num", "{count(u.prompt_tokens)} / {count(u.completion_tokens)}" }
                                     td { class: "num", "{usd(u.cost)}" }
+                                    td { class: "num", "{usd(u.charged)}" }
                                 }
                             }
                         }
@@ -554,18 +558,20 @@ fn Providers(setup: Setup) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Providers" }
-            table {
-                thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } } }
-                tbody {
-                    for ProviderRow { name, base_url, has_key, dialect, lacks, .. } in setup.providers {
-                        tr { key: "{name}",
-                            td { code { "{name}" } }
-                            td { class: "muted", "{base_url}" }
-                            td { "{dialect}" }
-                            td { class: "muted", title: lacks.join(", "),
-                                if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } } }
+                    tbody {
+                        for ProviderRow { name, base_url, has_key, dialect, lacks, .. } in setup.providers {
+                            tr { key: "{name}",
+                                td { code { "{name}" } }
+                                td { class: "muted", "{base_url}" }
+                                td { "{dialect}" }
+                                td { class: "muted", title: lacks.join(", "),
+                                    if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
+                                }
+                                td { if has_key { "file" } else { "none" } }
                             }
-                            td { if has_key { "file" } else { "none" } }
                         }
                     }
                 }

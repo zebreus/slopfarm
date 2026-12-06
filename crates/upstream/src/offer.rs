@@ -20,6 +20,9 @@ pub struct Offer {
     pub price: Option<(f64, f64)>,
     /// The effort levels it takes, if the list says.
     pub efforts: Option<Vec<ReasoningEffort>>,
+    /// The effort it runs at when a request names none, if the list says; `none` if it
+    /// does not reason unless asked to.
+    pub default_effort: Option<ReasoningEffort>,
     /// What a request counts against a subscription, in USD per USD of its API price,
     /// for a model that a subscription covers: for OpenCode Go, its share of the plan.
     pub plan_share: Option<f64>,
@@ -41,6 +44,7 @@ impl Dialect {
             context: None,
             price: None,
             efforts: None,
+            default_effort: None,
             plan_share: None,
             lacks: Vec::new(),
         };
@@ -54,6 +58,10 @@ impl Dialect {
                 offer.price = number(&text["input"]["price"]).zip(number(&text["output"]["price"]));
                 let reasoning = extra.get("capabilities").map(|c| &c["reasoning"]);
                 offer.efforts = reasoning.and_then(|r| efforts(&r["effort"]));
+                offer.default_effort = (reasoning.map(|r| &r["default"]))
+                    .filter(|default| default["type"] == "effort")
+                    .and_then(|default| default["value"].as_str())
+                    .map(ReasoningEffort::from);
                 offer.plan_share = (extra.get("go"))
                     .and_then(|go| number(&go["monthly_usage"]["go"]))
                     .filter(|limit| *limit > 0.0)
@@ -80,7 +88,12 @@ impl Dialect {
                 let per_million = |name: &str| pricing.and_then(|p| number(&p[name])).map(|usd| usd * 1e6);
                 offer.context = extra.get("context_length").and_then(Value::as_u64);
                 offer.price = per_million("prompt").zip(per_million("completion"));
-                offer.efforts = extra.get("reasoning").and_then(|r| efforts(&r["supported_efforts"]));
+                let reasoning = extra.get("reasoning");
+                offer.efforts = reasoning.and_then(|r| efforts(&r["supported_efforts"]));
+                offer.default_effort = match reasoning.map(|r| &r["default_enabled"]) {
+                    Some(Value::Bool(false)) => Some(ReasoningEffort::None),
+                    _ => (reasoning.and_then(|r| r["default_effort"].as_str())).map(ReasoningEffort::from),
+                };
                 let supported = extra.get("supported_parameters").and_then(Value::as_array);
                 if supported.is_some_and(|list| !list.iter().any(|p| p == "tool_choice")) {
                     offer.lacks.push(Feature::ToolChoice);
@@ -118,6 +131,7 @@ mod tests {
             offer.efforts,
             Some(vec![ReasoningEffort::Low, ReasoningEffort::High, ReasoningEffort::Max])
         );
+        assert_eq!(offer.default_effort, Some(ReasoningEffort::Max));
         assert_eq!(offer.plan_share, Some(10.0 / 60.0));
         assert!(offer.lacks.is_empty());
 
@@ -149,6 +163,7 @@ mod tests {
         let (input, output) = offer.price.unwrap();
         assert!((input - 0.253).abs() < 1e-9 && (output - 8.1).abs() < 1e-9);
         assert_eq!(offer.efforts.unwrap().len(), 4);
+        assert_eq!(offer.default_effort, Some(ReasoningEffort::Max));
         assert!(offer.lacks.is_empty());
 
         let free = model(
@@ -156,7 +171,15 @@ mod tests {
             "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["tools"]}),
         );
         let offer = Dialect::OpenRouter.offer(&free);
-        assert_eq!(offer.price, Some((0.0, 0.0)));
+        assert_eq!((offer.price, offer.default_effort), (Some((0.0, 0.0)), None));
+
+        let off = model(json!({"id": "openai/gpt-5.4", "reasoning": {"mandatory": false,
+            "default_enabled": false, "supported_efforts": ["high", "medium", "none"], "default_effort": "medium"}}));
+        assert_eq!(
+            Dialect::OpenRouter.offer(&off).default_effort,
+            Some(ReasoningEffort::None),
+            "it reasons only when asked to"
+        );
         assert_eq!(offer.lacks, [Feature::ToolChoice]);
     }
 

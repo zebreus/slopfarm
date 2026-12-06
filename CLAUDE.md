@@ -44,7 +44,8 @@ files changed, and asks once per set of changes to fit them into the project.
   permission, routing, budgets, the providers' limits, cooldowns, secret hiding,
   emulation, metering and the journal. New ways to name or pick models (aliases,
   `internal/`, `slopfarm/recommended-option`) change only routing: the targets to try,
-  each with the effort to send and what its model lacks.
+  each with what its model lacks and, for the routing model, the effort to send, the
+  model's name for answers and the list price its budgets count.
 - A feature is done when it is configured in `config.rs` and `builtin.toml`, shown on the
   dashboard, described in `README.md` and `docs/`, and tested: unit tests next to the code,
   end-to-end tests in `crates/core/tests` against mock providers.

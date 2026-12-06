@@ -351,8 +351,10 @@ Fireworks document and the gateway emulates exactly.
 - Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
   `Retry-After` on 429 and 503.
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
-  `reasoning.supported_efforts` and `supported_parameters`, which
-  `slopfarm/recommended-option` reads.
+  `reasoning.supported_efforts`, `reasoning.default_effort` and `supported_parameters`,
+  which `slopfarm/recommended-option` reads. Seen on 2026-12-06: defaults differ by
+  model, such as `medium` for GPT-6.2 Sol, `high` for Claude Fable 5.2 and `max` for
+  Kimi K3.1 Pro.
 
 ### Requesty — [chat completions](https://docs.requesty.ai/api-reference/endpoint/chat-completions-create)
 
@@ -374,7 +376,8 @@ Fireworks document and the gateway emulates exactly.
   behalf of others, and forbid several accounts to get around usage limits.
 - `/v1/models` lists each model's API price, context, efforts, its monthly limit on each
   plan, and per model the tool choices, sampling, structured output and input it
-  supports; many models take only `tool_choice: "auto"`. `slopfarm/recommended-option`
+  supports. Some models also list their default effort, as
+  `capabilities.reasoning.default: {"type": "effort", "value": "max"}`; many models take only `tool_choice: "auto"`. `slopfarm/recommended-option`
   reads these, and refuses or emulates a forced tool choice for such a model. Elsewhere,
   to keep to one model's gaps, configure it as a provider of its own with `lacks`.
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all

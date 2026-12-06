@@ -355,6 +355,7 @@ fn model_row(m: ModelTotals) -> ModelRow {
         prompt_tokens: m.prompt_tokens,
         completion_tokens: m.completion_tokens,
         cost: m.cost,
+        charged: m.charged,
     }
 }
 

@@ -576,6 +576,7 @@ async fn old_records_are_pruned() {
         attempts: 1,
         response_id: None,
         cost: None,
+        charged: None,
         throttled: false,
     };
     let day = Duration::from_secs(86_400);

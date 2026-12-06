@@ -1,12 +1,13 @@
 //! The routing model `slopfarm/recommended-option`. Of the models that the providers
-//! offer and Artificial Analysis scores over 40 at the highest effort the provider takes,
-//! it picks a free one before one on a plan before one paid by use. Free ones go by
-//! score, since free tiers limit requests, not tokens; the others by what one task of the
-//! Intelligence Index would count against budgets.
-//! A conversation keeps its model while the provider's prompt cache lasts; after that it
-//! gets a new random pick among the best. The model gets the effort that Artificial
-//! Analysis measured, in place of what the consumer asked for, since the score holds only
-//! at that setting. Requests take at most 350,000 tokens of input.
+//! offer and Artificial Analysis scores over 40 at the effort they run at, it picks a free
+//! one before one on a plan before one paid by use. Free ones go by score, since free
+//! tiers limit requests, not tokens; the others by what one task of the Intelligence
+//! Index would cost.
+//! A model runs at the consumer's effort, or the nearest it takes; without one, at its
+//! default. A conversation keeps its model while the provider's prompt cache lasts; after
+//! that it gets a new random pick among the best. Requests take at most 350,000 tokens of
+//! input. Answers name the model and count against the routing model's budgets the same
+//! whichever provider answers: by its name at every provider, at its list price.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -21,8 +22,9 @@ use slopfarm_upstream::{Feature, Offer, Wire};
 
 use crate::benchmarks::{Benchmark, Benchmarks};
 use crate::budget::{Budgets, Layer};
+use crate::config::Price;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{Provider, Target, internal, list_models};
+use crate::gateway::{Provider, Routed, Target, internal, list_models};
 use crate::journal::Store;
 use crate::pricing::Prices;
 use crate::quota::Quotas;
@@ -42,6 +44,19 @@ const BEST: f64 = 1.5;
 const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// What an image, audio or file part counts as, in tokens.
 const MEDIA_TOKENS: u64 = 1_600;
+/// What cached input costs at a list price, as a share of input: a tenth, as most
+/// providers charge it.
+const CACHED: f64 = 0.1;
+/// Efforts from the least to the most.
+const EFFORTS: [ReasoningEffort; 7] = [
+    ReasoningEffort::None,
+    ReasoningEffort::Minimal,
+    ReasoningEffort::Low,
+    ReasoningEffort::Medium,
+    ReasoningEffort::High,
+    ReasoningEffort::Xhigh,
+    ReasoningEffort::Max,
+];
 
 /// How the requests to a model are paid, cheapest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,13 +68,13 @@ pub enum Tier {
     Usage,
 }
 
-/// A provider's model that Artificial Analysis scores over 40.
+/// A provider's model that Artificial Analysis scores over 40 at the effort it runs at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub provider: Arc<str>,
     pub model: String,
-    /// The effort that Artificial Analysis measured, sent in place of the consumer's;
-    /// `None` leaves the model's default.
+    /// The effort sent in place of the consumer's settings; `None` leaves the model's
+    /// default.
     pub effort: Option<ReasoningEffort>,
     pub tier: Tier,
     /// What one task of the Intelligence Index counts against budgets on this target, in
@@ -68,6 +83,12 @@ pub struct Candidate {
     pub intelligence: f64,
     /// Artificial Analysis's name of the model and setting, such as `Gemini 4 Argon (High)`.
     pub benchmark: String,
+    /// The model's name at every provider: Artificial Analysis's slug without the setting,
+    /// such as `kimi-k3-1-pro`.
+    pub name: String,
+    /// The list price that its answers are charged at, for the budgets of the routing model:
+    /// Artificial Analysis's, else the provider's; cached input at a tenth of input.
+    pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
 }
@@ -86,23 +107,22 @@ enum Setting {
     Effort(ReasoningEffort),
 }
 
-/// How high a setting is: an effort by its level, the model's default below every effort.
-fn level(setting: &Setting) -> usize {
-    use ReasoningEffort::*;
-    let efforts = [Minimal, Low, Medium, High, Xhigh, Max];
-    match setting {
-        Setting::Default => 0,
-        Setting::Effort(effort) => efforts.iter().position(|e| e == effort).map_or(0, |at| at + 1),
-    }
+/// How high an effort is; `None` for one that slopfarm does not know.
+fn level(effort: &ReasoningEffort) -> Option<usize> {
+    EFFORTS.iter().position(|e| e == effort)
+}
+
+/// A benchmark's score; none counts as the lowest.
+fn score(benchmark: &Benchmark) -> f64 {
+    benchmark.intelligence.unwrap_or(f64::NEG_INFINITY)
 }
 
 /// The model key of a benchmark and its setting, from the last parenthesis of its name,
 /// such as "Gemini 4 Argon (Medium)" with the slug `gemini-4-argon-medium`. The slug
 /// loses the setting only where it ends with it and the model's name does not: the top
-/// setting's slug has none, and "Qwen4 Max" names no setting. `None` for a setting that
-/// no request can ask for: two at once, or reasoning on without an effort, since hybrid
-/// models differ in how to turn it on; and for reasoning off, which no model worth
-/// routing to needs.
+/// setting's slug has none, and "Qwen4 Max" names no setting. Reasoning off is the effort
+/// `none`. `None` for a setting that no request can ask for: two at once, or reasoning on
+/// without an effort, since hybrid models differ in how to turn it on.
 fn measured(name: &str, slug: &str) -> Option<(String, Setting)> {
     let (model, label) = match name.rsplit_once('(') {
         Some((model, rest)) => (model, rest.split_once(')').map(|(label, _)| label)),
@@ -132,7 +152,8 @@ fn measured(name: &str, slug: &str) -> Option<(String, Setting)> {
     let (setting, word) = match settings.as_slice() {
         [] => (Setting::Default, None),
         [word] => match word.as_str() {
-            "reasoning" | "non-reasoning" => return None,
+            "reasoning" => return None,
+            "non-reasoning" => (Setting::Effort(ReasoningEffort::None), Some(*word)),
             effort => (Setting::Effort(ReasoningEffort::from(effort)), Some(*word)),
         },
         _ => return None,
@@ -158,7 +179,7 @@ fn key(name: &str) -> String {
 }
 
 /// A provider's models, with how its requests count against budgets.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Seller {
     provider: Arc<str>,
     /// Whether the provider is paid by a subscription.
@@ -169,73 +190,147 @@ struct Seller {
     offers: Vec<Offer>,
 }
 
-/// The candidates: each provider model at the highest setting that Artificial Analysis
-/// measured and the model takes, if that scores over 40.
-fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Candidate> {
-    let mut scored: HashMap<String, Vec<(&Benchmark, Setting)>> = HashMap::new();
+/// A provider's model that Artificial Analysis benchmarks, with each setting it measured.
+#[derive(Debug, Clone)]
+struct Listing {
+    provider: Arc<str>,
+    /// Whether the provider is paid by a subscription.
+    plan: bool,
+    /// The cost multiplier that applies to its requests.
+    multiplier: f64,
+    offer: Offer,
+    /// The model's name at every provider.
+    name: String,
+    measured: Vec<(Benchmark, Setting)>,
+}
+
+/// The providers' models that Artificial Analysis benchmarks and that take 350,000 tokens.
+fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Listing> {
+    let mut scored: HashMap<String, Vec<(Benchmark, Setting)>> = HashMap::new();
     for b in benchmarks {
         if let Some((key, setting)) = measured(&b.name, &b.slug) {
-            scored.entry(key).or_default().push((b, setting));
+            scored.entry(key).or_default().push((b.clone(), setting));
         }
     }
-    let score = |b: &Benchmark| b.intelligence.unwrap_or(f64::NEG_INFINITY);
-    let mut candidates = Vec::new();
+    let mut listings = Vec::new();
     for seller in sellers {
         for offer in &seller.offers {
-            if offer.context.is_some_and(|context| context < MAX_INPUT_TOKENS) {
-                continue;
+            let name = key(&offer.model);
+            match scored.get(&name) {
+                Some(measured) if offer.context.is_none_or(|context| context >= MAX_INPUT_TOKENS) => {
+                    listings.push(Listing {
+                        provider: seller.provider.clone(),
+                        plan: seller.plan,
+                        multiplier: seller.multiplier,
+                        offer: offer.clone(),
+                        name,
+                        measured: measured.clone(),
+                    });
+                }
+                _ => {}
             }
-            let Some(variants) = scored.get(&key(&offer.model)) else {
-                continue;
-            };
-            let top = (variants.iter())
-                .filter(|(_, setting)| takes(offer, setting))
-                .max_by(|(a, x), (b, y)| level(x).cmp(&level(y)).then(score(a).total_cmp(&score(b))))
-                .filter(|(benchmark, _)| score(benchmark) > MIN_INTELLIGENCE);
-            candidates.extend(top.map(|(benchmark, setting)| candidate(seller, offer, benchmark, setting)));
         }
     }
-    candidates
+    listings
 }
 
-/// Whether the model takes the setting: an effort only if its provider lists it.
-fn takes(offer: &Offer, setting: &Setting) -> bool {
-    match setting {
-        Setting::Default => true,
-        Setting::Effort(effort) => offer.efforts.as_ref().is_some_and(|efforts| efforts.contains(effort)),
+impl Listing {
+    /// The model as a candidate for a request that asks for an effort, or for none, if it
+    /// scores over 40 there.
+    fn candidate(&self, asked: Option<&ReasoningEffort>) -> Option<Candidate> {
+        let (effort, benchmark) = self.setting(asked)?;
+        (score(benchmark) > MIN_INTELLIGENCE).then(|| self.priced(effort, benchmark))
     }
-}
 
-fn candidate(seller: &Seller, offer: &Offer, benchmark: &Benchmark, setting: &Setting) -> Candidate {
-    let tier = match offer.price {
-        Some((input, output)) if input == 0.0 && output == 0.0 => Tier::Free,
-        _ if seller.plan || offer.plan_share.is_some() => Tier::Plan,
-        _ => Tier::Usage,
-    };
-    // Artificial Analysis prices a task at its own price; the provider's may differ.
-    let blend = |(input, output): (f64, f64)| 3.0 * input + output;
-    let ratio = (offer.price.zip(benchmark.price))
-        .map(|(price, reference)| blend(price) / blend(reference))
-        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
-        .unwrap_or(1.0);
-    let cost = match tier {
-        Tier::Free => Some(0.0),
-        _ => benchmark
-            .cost_per_task
-            .map(|usd| usd * ratio * offer.plan_share.unwrap_or(1.0) * seller.multiplier),
-    };
-    Candidate {
-        provider: seller.provider.clone(),
-        model: offer.model.clone(),
-        effort: match setting {
+    /// The effort to send and the benchmark of how the model does at it. A model runs at
+    /// the effort asked for, or the nearest it takes. Without one it runs at its default,
+    /// unless neither its provider nor Artificial Analysis tells what that is; then it
+    /// gets the highest effort that both its provider lists and Artificial Analysis
+    /// measured.
+    fn setting(&self, asked: Option<&ReasoningEffort>) -> Option<(Option<ReasoningEffort>, &Benchmark)> {
+        let offer = &self.offer;
+        if let Some(asked) = asked {
+            let wanted = level(asked)?;
+            let listed = (offer.efforts.iter().flatten()).filter_map(|effort| Some((effort, level(effort)?)));
+            let sent = match offer.efforts.as_ref().is_some_and(|efforts| !efforts.contains(asked)) {
+                true => (listed.min_by_key(|(_, at)| (at.abs_diff(wanted), *at))).map_or(asked, |(effort, _)| effort),
+                false => asked,
+            };
+            return Some((Some(sent.clone()), self.at(sent)?));
+        }
+        match (&offer.default_effort, self.default()) {
+            (Some(default), _) => Some((None, self.at(default)?)),
+            (None, Some(benchmark)) => Some((None, benchmark)),
+            (None, None) => (self.measured.iter())
+                .filter_map(|(benchmark, setting)| match setting {
+                    Setting::Effort(effort) if offer.efforts.as_ref()?.contains(effort) => {
+                        Some((benchmark, effort, level(effort)?))
+                    }
+                    _ => None,
+                })
+                .max_by(|(a, _, x), (b, _, y)| x.cmp(y).then(score(a).total_cmp(&score(b))))
+                .map(|(benchmark, effort, _)| (Some(effort.clone()), benchmark)),
+        }
+    }
+
+    /// The benchmark of an effort: as measured, else of the nearest effort measured, the
+    /// lower one of two; else of the model's default.
+    fn at(&self, effort: &ReasoningEffort) -> Option<&Benchmark> {
+        let efforts = (self.measured.iter()).filter_map(|(benchmark, setting)| match setting {
+            Setting::Effort(effort) => Some((benchmark, level(effort)?)),
             Setting::Default => None,
-            Setting::Effort(effort) => Some(effort.clone()),
-        },
-        tier,
-        cost,
-        intelligence: benchmark.intelligence.unwrap_or_default(),
-        benchmark: benchmark.name.clone(),
-        lacks: offer.lacks.clone(),
+        });
+        let nearest = level(effort).and_then(|wanted| {
+            let distance = |at: usize| (at.abs_diff(wanted), at);
+            efforts.min_by(|(a, x), (b, y)| distance(*x).cmp(&distance(*y)).then(score(b).total_cmp(&score(a))))
+        });
+        nearest.map(|(benchmark, _)| benchmark).or_else(|| self.default())
+    }
+
+    /// The benchmark of the model's default setting, if Artificial Analysis measured it.
+    fn default(&self) -> Option<&Benchmark> {
+        (self.measured.iter()).find_map(|(benchmark, setting)| (*setting == Setting::Default).then_some(benchmark))
+    }
+
+    /// The candidate at an effort, priced.
+    fn priced(&self, effort: Option<ReasoningEffort>, benchmark: &Benchmark) -> Candidate {
+        let offer = &self.offer;
+        let tier = match offer.price {
+            Some((input, output)) if input == 0.0 && output == 0.0 => Tier::Free,
+            _ if self.plan || offer.plan_share.is_some() => Tier::Plan,
+            _ => Tier::Usage,
+        };
+        // Artificial Analysis prices a task at its own price; the provider's may differ.
+        let blend = |(input, output): (f64, f64)| 3.0 * input + output;
+        let ratio = (offer.price.zip(benchmark.price))
+            .map(|(price, reference)| blend(price) / blend(reference))
+            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            .unwrap_or(1.0);
+        let cost = match tier {
+            Tier::Free => Some(0.0),
+            _ => benchmark
+                .cost_per_task
+                .map(|usd| usd * ratio * offer.plan_share.unwrap_or(1.0) * self.multiplier),
+        };
+        let price = (benchmark.price.into_iter().chain(offer.price))
+            .find(|(input, output)| input + output > 0.0)
+            .map(|(input, output)| Price {
+                input,
+                output,
+                cached_input: Some(input * CACHED),
+            });
+        Candidate {
+            provider: self.provider.clone(),
+            model: offer.model.clone(),
+            effort,
+            tier,
+            cost,
+            intelligence: benchmark.intelligence.unwrap_or_default(),
+            benchmark: benchmark.name.clone(),
+            name: self.name.clone(),
+            price,
+            lacks: offer.lacks.clone(),
+        }
     }
 }
 
@@ -390,7 +485,7 @@ struct Inner {
 
 #[derive(Debug, Default)]
 struct Catalog {
-    candidates: Arc<Vec<Candidate>>,
+    listings: Arc<Vec<Listing>>,
     built: Option<SystemTime>,
     /// Each provider's models as its list had them last.
     offers: HashMap<Arc<str>, Vec<Offer>>,
@@ -443,8 +538,12 @@ impl Recommender {
         }))
     }
 
-    /// The targets to try for a request, in order.
-    pub(crate) async fn route(&self, request: &impl Wire) -> Result<Vec<Target>, Error> {
+    /// The targets to try for a request that asks for an effort, or for none, in order.
+    pub(crate) async fn route(
+        &self,
+        request: &impl Wire,
+        asked: Option<ReasoningEffort>,
+    ) -> Result<Vec<Target>, Error> {
         let tokens = input_tokens(request);
         if tokens > MAX_INPUT_TOKENS {
             let mut error = Error::bad_request(format!(
@@ -454,8 +553,10 @@ impl Recommender {
             error.body.param = Some("messages".into());
             return Err(error);
         }
-        let candidates =
-            (self.candidates().await).map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
+        // An effort that slopfarm does not know counts as none.
+        let asked = asked.filter(|effort| level(effort).is_some());
+        let candidates = (self.candidates(asked.as_ref()).await)
+            .map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
@@ -467,11 +568,12 @@ impl Recommender {
         );
         let Some(first) = ranked.first() else {
             let errors = self.0.lock().errors.join("; ");
+            let at = asked.map_or(String::new(), |effort| format!(" at the effort {effort}"));
             let mut error = Error::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "server_error",
                 format!(
-                    "no model for {RECOMMENDED} scores over {MIN_INTELLIGENCE} and takes {MAX_INPUT_TOKENS} tokens. {errors}"
+                    "no model for {RECOMMENDED} scores over {MIN_INTELLIGENCE}{at} and takes {MAX_INPUT_TOKENS} tokens. {errors}"
                 ),
             );
             error.body.code = Some("no_model_available".into());
@@ -487,16 +589,21 @@ impl Recommender {
                 Some(Target {
                     provider: provider(&c.provider)?,
                     model: c.model.clone(),
-                    effort: Some(c.effort.clone()),
                     lacks: c.lacks.clone(),
+                    routed: Some(Routed {
+                        effort: c.effort.clone(),
+                        name: c.name.clone(),
+                        price: c.price,
+                    }),
                 })
             })
             .collect())
     }
 
-    /// The routing model as it stands, for the dashboard.
+    /// The routing model as it stands for requests that ask for no effort, for the
+    /// dashboard.
     pub async fn status(&self) -> Result<RecommendedStatus, turso::Error> {
-        let candidates = self.candidates().await?;
+        let candidates = self.candidates(None).await?;
         let now = SystemTime::now();
         let ordered = order(&candidates, |c| self.usability(c, now));
         let best = best(&ordered);
@@ -542,9 +649,10 @@ impl Recommender {
         }
     }
 
-    /// The candidates, built again in the background once they are 10 minutes old; the
-    /// first build is waited for. Loads the budgets' spending, which usability needs.
-    async fn candidates(&self) -> Result<Arc<Vec<Candidate>>, turso::Error> {
+    /// The candidates for a request that asks for an effort, or for none. The catalog is
+    /// built again in the background once it is 10 minutes old; the first build is waited
+    /// for. Loads the budgets' spending, which usability needs.
+    async fn candidates(&self, asked: Option<&ReasoningEffort>) -> Result<Vec<Candidate>, turso::Error> {
         self.0.budgets.load(&self.0.store).await?;
         let built = self.0.lock().built;
         match built {
@@ -555,7 +663,13 @@ impl Recommender {
             }
             Some(_) => {}
         }
-        Ok(self.0.lock().candidates.clone())
+        let listings = self.0.lock().listings.clone();
+        // A budget of the routing model charges list prices; a model without is no candidate.
+        let budgeted = self.0.budgets.limit(Layer::Downstream, RECOMMENDED);
+        Ok((listings.iter())
+            .filter_map(|listing| listing.candidate(asked))
+            .filter(|candidate| candidate.price.is_some() || !budgeted)
+            .collect())
     }
 
     /// Reads the benchmarks and every provider's model list, and works out the candidates,
@@ -584,9 +698,7 @@ impl Recommender {
                         // The gateway refuses a request when a budget counts a target whose
                         // cost it cannot tell, so such a model is no candidate.
                         let target = format!("{}/{}", provider.name, offer.model);
-                        let budgets = &self.0.budgets;
-                        let counted =
-                            budgets.limit(Layer::Downstream, RECOMMENDED) || budgets.limit(Layer::Upstream, &target);
+                        let counted = self.0.budgets.limit(Layer::Upstream, &target);
                         if counted && price.is_none() && !provider.dialect.reports_costs() {
                             return None;
                         }
@@ -611,7 +723,7 @@ impl Recommender {
                 offers: catalog.offers.get(&p.name).cloned().unwrap_or_default(),
             })
             .collect();
-        catalog.candidates = Arc::new(self::catalog(&benchmarks.models, &sellers));
+        catalog.listings = Arc::new(self::catalog(&benchmarks.models, &sellers));
         catalog.built = Some(SystemTime::now());
     }
 }
@@ -652,9 +764,18 @@ mod tests {
             context: Some(1_000_000),
             price,
             efforts: efforts.map(|e| e.iter().map(|e| ReasoningEffort::from(*e)).collect()),
+            default_effort: None,
             plan_share,
             lacks: Vec::new(),
         }
+    }
+
+    /// The candidates of the catalog for a request that asks for an effort, or for none.
+    fn candidates(benchmarks: &[Benchmark], sellers: &[Seller], asked: Option<&str>) -> Vec<Candidate> {
+        let asked = asked.map(ReasoningEffort::from);
+        (catalog(benchmarks, sellers).iter())
+            .filter_map(|listing| listing.candidate(asked.as_ref()))
+            .collect()
     }
 
     #[test]
@@ -678,7 +799,12 @@ mod tests {
                 "claude-fable-5-2",
                 Some(Setting::Effort(ReasoningEffort::Max)),
             ),
-            ("GPT-6.1 Terra (Non-reasoning)", "gpt-6-1-terra-non-reasoning", "", None),
+            (
+                "GPT-6.1 Terra (Non-reasoning)",
+                "gpt-6-1-terra-non-reasoning",
+                "gpt-6-1-terra",
+                Some(Setting::Effort(ReasoningEffort::None)),
+            ),
             ("Qwen4 Max", "qwen4-max", "qwen4-max", Some(Setting::Default)),
             ("MiniMax-M4", "minimax-m4", "minimax-m4", Some(Setting::Default)),
             (
@@ -774,13 +900,13 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
-        catalog(&benchmarks, &[go, minimax, router])
+        candidates(&benchmarks, &[go, minimax, router], None)
     }
 
     #[test]
-    fn the_catalog_has_each_model_at_its_highest_effort_over_40() {
-        let candidates = today();
-        let seen: Vec<_> = (candidates.iter())
+    fn without_a_default_a_model_runs_at_its_highest_effort_over_40() {
+        let today = today();
+        let seen: Vec<_> = (today.iter())
             .map(|c| {
                 (
                     c.target(),
@@ -814,6 +940,17 @@ mod tests {
             ],
             "Step 5 scores 40, not over it"
         );
+        let free = &today[5];
+        let price = Price {
+            input: 1.0,
+            output: 1.0,
+            cached_input: Some(0.1),
+        };
+        assert_eq!(
+            (free.name.as_str(), free.price),
+            ("free-one", Some(price)),
+            "the list price"
+        );
 
         // A setting the model does not take leaves it out, or one it does not list; a small
         // context too.
@@ -833,12 +970,126 @@ mod tests {
             7.06,
             (4.0, 20.0),
         )];
-        assert!(catalog(&benchmarks, std::slice::from_ref(&go)).is_empty());
+        assert!(candidates(&benchmarks, std::slice::from_ref(&go), None).is_empty());
         go.offers = vec![Offer {
             context: Some(200_000),
             ..offer("gemini-4-argon", None, Some(&["high"]), None)
         }];
         assert!(catalog(&benchmarks, &[go]).is_empty());
+    }
+
+    #[test]
+    fn a_model_runs_at_the_effort_asked_for_else_at_its_default() {
+        let sol = |name: &str, slug: &str, intelligence, cost| benchmark(name, slug, intelligence, cost, (1.25, 10.0));
+        let benchmarks = [
+            sol("GPT-6.2 Sol (Low)", "gpt-6-2-sol-low", 41.0, 0.18),
+            sol("GPT-6.2 Sol (Medium)", "gpt-6-2-sol-medium", 52.0, 0.41),
+            sol("GPT-6.2 Sol (High)", "gpt-6-2-sol-high", 55.0, 0.56),
+            sol("GPT-6.2 Sol (Max)", "gpt-6-2-sol", 57.0, 1.01),
+            benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
+            benchmark("Gemini 4 Argon (Low)", "gemini-4-argon-low", 38.0, 5.0, (4.0, 20.0)),
+            benchmark(
+                "Gemini 4 Argon (Medium)",
+                "gemini-4-argon-medium",
+                48.0,
+                8.63,
+                (4.0, 20.0),
+            ),
+            benchmark("Gemini 4 Argon (High)", "gemini-4-argon", 51.0, 7.06, (4.0, 20.0)),
+            benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1)),
+            benchmark(
+                "GPT-6.1 Terra (Non-reasoning)",
+                "gpt-6-1-terra-non-reasoning",
+                30.0,
+                0.23,
+                (0.4, 1.6),
+            ),
+            benchmark("GPT-6.1 Terra (High)", "gpt-6-1-terra-high", 43.0, 0.26, (0.4, 1.6)),
+        ];
+        let defaulting = |offer: Offer, default: &str| Offer {
+            default_effort: Some(default.into()),
+            ..offer
+        };
+        let seller = Seller {
+            provider: "p".into(),
+            plan: false,
+            multiplier: 1.0,
+            offers: vec![
+                defaulting(
+                    offer(
+                        "openai/gpt-6.2-sol",
+                        Some((1.25, 10.0)),
+                        Some(&["max", "xhigh", "high", "medium", "low"]),
+                        None,
+                    ),
+                    "medium",
+                ),
+                defaulting(
+                    offer("kimi-k3.1-pro", Some((2.0, 10.0)), Some(&["low", "high", "max"]), None),
+                    "max",
+                ),
+                offer(
+                    "gemini-4-argon",
+                    Some((4.0, 20.0)),
+                    Some(&["low", "medium", "high"]),
+                    None,
+                ),
+                offer("MiniMax-M4", Some((0.8, 3.1)), None, None),
+                // It reasons only when asked to.
+                defaulting(
+                    offer("openai/gpt-6.1-terra", Some((0.4, 1.6)), Some(&["high", "none"]), None),
+                    "none",
+                ),
+            ],
+        };
+        let runs = |asked| {
+            (candidates(&benchmarks, std::slice::from_ref(&seller), asked).into_iter())
+                .map(|c| (c.name, c.effort.map(|e| e.to_string()), c.intelligence, c.cost.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let at = |effort: &str| Some(effort.to_owned());
+        assert_eq!(
+            runs(None),
+            [
+                ("gpt-6-2-sol".into(), None, 52.0, 0.41),
+                ("kimi-k3-1-pro".into(), None, 47.0, 3.68),
+                // Neither its provider nor Artificial Analysis tells its default.
+                ("gemini-4-argon".into(), at("high"), 51.0, 7.06),
+                ("minimax-m4".into(), None, 47.0, 1.74),
+            ],
+            "each at its default; GPT-6.1 Terra scores 30 without reasoning"
+        );
+        assert_eq!(
+            runs(Some("high")),
+            [
+                ("gpt-6-2-sol".into(), at("high"), 55.0, 0.56),
+                ("kimi-k3-1-pro".into(), at("high"), 47.0, 3.68),
+                ("gemini-4-argon".into(), at("high"), 51.0, 7.06),
+                // Its provider does not list efforts.
+                ("minimax-m4".into(), at("high"), 47.0, 1.74),
+                ("gpt-6-1-terra".into(), at("high"), 43.0, 0.26),
+            ]
+        );
+        assert_eq!(
+            runs(Some("medium")),
+            [
+                ("gpt-6-2-sol".into(), at("medium"), 52.0, 0.41),
+                // The nearest effort the model lists, the lower of two.
+                ("kimi-k3-1-pro".into(), at("low"), 47.0, 3.68),
+                ("gemini-4-argon".into(), at("medium"), 48.0, 8.63),
+                ("minimax-m4".into(), at("medium"), 47.0, 1.74),
+                ("gpt-6-1-terra".into(), at("high"), 43.0, 0.26),
+            ]
+        );
+        assert_eq!(
+            runs(Some("minimal")),
+            [
+                ("gpt-6-2-sol".into(), at("low"), 41.0, 0.18),
+                ("kimi-k3-1-pro".into(), at("low"), 47.0, 3.68),
+                ("minimax-m4".into(), at("minimal"), 47.0, 1.74),
+            ],
+            "Gemini 4 Argon scores 38 at low effort, GPT-6.1 Terra 30 at none"
+        );
     }
 
     #[test]

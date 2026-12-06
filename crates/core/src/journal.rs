@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS requests (
     attempts INTEGER NOT NULL,
     response_id TEXT,
     cost REAL,
+    charged REAL,
     throttled INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
@@ -70,7 +71,7 @@ CREATE TABLE IF NOT EXISTS benchmark_values (
 ";
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
-    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, throttled";
+    prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled";
 
 /// How often old records are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -112,8 +113,12 @@ pub struct Record {
     /// The ID that the provider gave the completion.
     pub response_id: Option<String>,
     /// What the request cost in USD, as the provider reported it or by its price, times
-    /// the provider's cost multiplier.
+    /// the provider's cost multiplier. It counts against the budgets of the
+    /// `<provider>/<model>` that answered.
     pub cost: Option<f64>,
+    /// What it counts against the budgets of the model as requested: its cost, except for
+    /// the routing model, which charges the list price of the model that answered.
+    pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,
 }
@@ -142,6 +147,8 @@ pub struct ModelTotals {
     pub completion_tokens: u64,
     /// In USD, of the requests whose cost is known.
     pub cost: f64,
+    /// What the requests counted against the budgets of the models as requested, in USD.
+    pub charged: f64,
 }
 
 /// The database: the records of requests, the hidden secrets, settings and benchmarks.
@@ -214,24 +221,25 @@ impl Store {
     }
 
     /// What the requests that finished since `since` cost: the model requested, the
-    /// `<provider>/<model>` that answered, when they finished, and the cost.
+    /// `<provider>/<model>` that answered, when they finished, what they were charged for
+    /// the model and what they cost.
     pub(crate) async fn costs(
         &self,
         since: SystemTime,
-    ) -> Result<Vec<(String, String, SystemTime, f64)>, turso::Error> {
+    ) -> Result<Vec<(String, String, SystemTime, Option<f64>, Option<f64>)>, turso::Error> {
         let conn = self.connect()?;
         // A request finishes after it starts; none takes longer than a day.
         let mut rows = conn
             .query(
-                "SELECT model, provider || '/' || upstream_model, at + duration_ms, cost FROM requests \
-                 WHERE at >= ?1 - 86400000 AND at + duration_ms >= ?1 AND cost IS NOT NULL",
+                "SELECT model, provider || '/' || upstream_model, at + duration_ms, charged, cost FROM requests \
+                 WHERE at >= ?1 - 86400000 AND at + duration_ms >= ?1 AND (charged IS NOT NULL OR cost IS NOT NULL)",
                 (millis(since),),
             )
             .await?;
         let mut costs = Vec::new();
         while let Some(row) = rows.next().await? {
             let finished = time(row.get(2)?);
-            costs.push((row.get(0)?, row.get(1)?, finished, row.get(3)?));
+            costs.push((row.get(0)?, row.get(1)?, finished, row.get(3)?, row.get(4)?));
         }
         Ok(costs)
     }
@@ -347,7 +355,7 @@ impl Store {
         let mut rows = conn
             .query(
                 "SELECT model, count(*) AS n, sum(status >= 400), sum(prompt_tokens), sum(completion_tokens), \
-                 sum(cost) FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
+                 sum(cost), sum(charged) FROM requests WHERE at >= ?1 GROUP BY model ORDER BY n DESC LIMIT 20",
                 (millis(since),),
             )
             .await?;
@@ -361,7 +369,7 @@ impl Store {
         let mut rows = conn
             .query(
                 "SELECT provider || '/' || upstream_model AS target, count(*) AS n, sum(status >= 400), \
-                 sum(prompt_tokens), sum(completion_tokens), sum(cost) FROM requests \
+                 sum(prompt_tokens), sum(completion_tokens), sum(cost), sum(charged) FROM requests \
                  WHERE at >= ?1 AND model = ?2 GROUP BY target ORDER BY n DESC",
                 (millis(since), model),
             )
@@ -450,7 +458,7 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
-            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
         ))
         .await?;
     for r in batch {
@@ -474,6 +482,7 @@ async fn insert(conn: &Connection, batch: &[Record]) -> Result<(), turso::Error>
             r.attempts.into(),
             r.response_id.as_deref().into(),
             r.cost.into(),
+            r.charged.into(),
             r.throttled.into(),
         ];
         insert.execute(values).await?;
@@ -502,7 +511,8 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         attempts: row.get(15)?,
         response_id: row.get(16)?,
         cost: row.get(17)?,
-        throttled: row.get(18)?,
+        charged: row.get(18)?,
+        throttled: row.get(19)?,
     })
 }
 
@@ -517,6 +527,7 @@ async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso:
             prompt_tokens: count(&row, 3)?,
             completion_tokens: count(&row, 4)?,
             cost: usd(&row, 5)?,
+            charged: usd(&row, 6)?,
         });
     }
     Ok(models)
