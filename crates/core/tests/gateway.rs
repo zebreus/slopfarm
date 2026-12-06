@@ -181,19 +181,7 @@ async fn unreachable_providers_are_bad_gateways() {
 #[tokio::test]
 async fn models_of_all_providers() {
     let setup = setup("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
-    let body = json(
-        setup
-            .send(Request::get("/v1/models").body(Body::empty()).unwrap())
-            .await,
-    )
-    .await;
-    let ids: Vec<_> = body["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["fast", "mock/big", "mock/small"]);
+    assert_eq!(setup.model_ids(None).await, ["fast", "mock/big", "mock/small"]);
 }
 
 /// Several accounts of a provider, each configured as a provider of its own, behind an
@@ -214,18 +202,7 @@ async fn an_alias_with_a_star_tries_each_account() {
     assert_eq!(setup.post(None, &chat("m/small")).await.status(), StatusCode::OK);
     assert_eq!(setup.mock.last().1["model"], "big", "the most specific alias");
 
-    let body = json(
-        setup
-            .send(Request::get("/v1/models").body(Body::empty()).unwrap())
-            .await,
-    )
-    .await;
-    let ids: Vec<_> = body["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap())
-        .collect();
+    let ids = setup.model_ids(None).await;
     assert_eq!(ids, ["fast", "m/big", "m/small", "mock/big", "mock/small"]);
 
     let records = setup.records().await;
@@ -264,21 +241,9 @@ async fn internal_clients_reach_models_directly() {
     );
     assert_eq!(status(&me, "internal/nowhere/x").await, StatusCode::NOT_FOUND);
 
-    let listed = |key: String| {
-        let setup = &setup;
-        async move {
-            let request = Request::get("/v1/models").header(header::AUTHORIZATION, format!("Bearer {key}"));
-            let body = json(setup.send(request.body(Body::empty()).unwrap()).await).await;
-            let ids = body["data"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| m["id"].as_str().unwrap().to_owned());
-            ids.collect::<Vec<_>>()
-        }
-    };
-    assert_eq!(listed(agent).await, ["fast"]);
-    assert_eq!(listed(me).await, ["fast", "internal/mock/big", "internal/mock/small"]);
+    assert_eq!(setup.model_ids(Some(&agent)).await, ["fast"]);
+    let ids = setup.model_ids(Some(&me)).await;
+    assert_eq!(ids, ["fast", "internal/mock/big", "internal/mock/small"]);
 }
 
 /// An internal name changes only which target answers: the request takes the common
@@ -375,14 +340,14 @@ async fn streams_pass_without_buffering_over_tcp() {
         }),
     );
     let base = serve(provider).await;
-    let config = Config::parse(&format!("[providers.mock]\nbase_url = \"{base}\""), Source::Builtin).unwrap();
-    let store = Store::open(&temp_dir().join("journal.db")).await.unwrap();
-    let (journal, writer) = store.journal(config.retention()).unwrap();
-    tokio::spawn(writer);
+    let setup = Setup::new((), temp_dir(), &format!("[providers.mock]\nbase_url = \"{base}\"")).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = format!("http://{}/v1", listener.local_addr().unwrap());
-    let api = slopfarm_downstream::router(Gateway::new(&config, journal, store).unwrap());
-    tokio::spawn(slopfarm_downstream::serve(listener, api, std::future::pending()));
+    tokio::spawn(slopfarm_downstream::serve(
+        listener,
+        setup.api.clone(),
+        std::future::pending(),
+    ));
 
     let client = slopfarm_upstream::Client::new(&gateway).unwrap();
     let mut chunks = client

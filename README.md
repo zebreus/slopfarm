@@ -76,11 +76,12 @@ alternative of every union and enumeration, and checks that nothing ends up unty
 
 ## Configuration
 
-The only command-line argument is the configuration file: `slopfarm [CONFIG]`. Without
-one, slopfarm reads the first file of `$XDG_CONFIG_HOME/slopfarm/config.toml` and
+slopfarm takes the configuration file as its argument: `slopfarm [CONFIG]`. Without
+one, it reads the first file of `$XDG_CONFIG_HOME/slopfarm/config.toml` and
 `/etc/slopfarm/config.toml`. If neither exists, it uses its
 [builtin configuration](crates/core/src/builtin.toml), which uses a local Ollama.
-`slopfarm --help` prints it.
+`slopfarm --help` prints it. `slopfarm --check CONFIG` checks a file without reading or
+creating the files it names.
 
 ```toml
 listen = "127.0.0.1:8484"
@@ -278,7 +279,8 @@ Analysis's price, else the provider's, with cached input at a tenth of input. Up
 budgets count what requests cost. A model is left out whose cost an upstream budget
 would count but slopfarm cannot tell, without a price and from a provider that reports
 none; so is one without a list price while the routing model has a budget.
-Larger inputs, at four characters a token, get `400` with `code:
+Larger inputs, at four characters a token and 1,600 tokens an image, audio or file
+part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes. The database keeps each list as it was fetched last: at start,
@@ -307,6 +309,7 @@ without a restart; other changes need one.
 | --- | --- |
 | A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see below). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
+| A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request once. |
 | A provider does not answer within `timeout` | 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
@@ -315,6 +318,7 @@ without a restart; other changes need one.
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429 until the limit resets. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
+| The database falls behind by 4,096 records | Newer records are dropped, each with a warning in the log. |
 | A key is unknown or expired, or a model is not allowed | 401 or 403, with an OpenAI-shaped error. |
 
 When a stream is silent for 15 seconds, slopfarm sends a keep-alive comment so that

@@ -673,10 +673,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_from_before_migrations_is_migrated_once() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-migrations-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp_dir();
         let path = dir.join("old.db");
-        let _ = fs::remove_file(&path);
         // The tables as the last slopfarm without migrations made them, with a request.
         {
             let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();

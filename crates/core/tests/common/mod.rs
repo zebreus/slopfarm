@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, header};
+use axum::http::{Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -30,6 +30,26 @@ pub fn sse(events: impl IntoIterator<Item = impl Display>) -> Response {
         let _ = write!(body, "data: {event}\n\n");
     }
     ([(header::CONTENT_TYPE, "text/event-stream")], body + "data: [DONE]\n\n").into_response()
+}
+
+/// Serves an image at `/a.png`, a redirect to it at `/moved` and a web page at `/page`;
+/// the base URL.
+pub async fn serve_images() -> String {
+    use axum::routing::get;
+    let router = Router::new()
+        .route(
+            "/a.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG fake"[..]) }),
+        )
+        .route(
+            "/moved",
+            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/a.png")]) }),
+        )
+        .route(
+            "/page",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>") }),
+        );
+    serve(router).await.strip_suffix("/v1").unwrap().to_owned()
 }
 
 /// A new, empty directory.
@@ -90,6 +110,17 @@ impl<M> Setup<M> {
             request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
         }
         self.send(request.body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// The IDs of the models listed for a client's key, or without one.
+    pub async fn model_ids(&self, key: Option<&str>) -> Vec<String> {
+        let mut request = Request::get("/v1/models");
+        if let Some(key) = key {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
+        }
+        let body = json(self.send(request.body(Body::empty()).unwrap()).await).await;
+        let models = body["data"].as_array().unwrap().iter();
+        models.map(|m| m["id"].as_str().unwrap().to_owned()).collect()
     }
 
     /// Stops the gateway; the journal, oldest record first.

@@ -404,14 +404,7 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
     let response = setup.chat(Some(&alice), "mock/ok", false).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(json(response).await["error"]["type"], "permission_error");
-    let models = json(setup.call(Method::GET, "/v1/models", Some(&alice), None).await).await;
-    let ids: Vec<_> = models["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["fast", "mock/refuse"]);
+    assert_eq!(setup.model_ids(Some(&alice)).await, ["fast", "mock/refuse"]);
 
     // Rotation: the old key stops working within a second, the new one works.
     std::fs::write(setup.dir.join("keys/bob"), "sf-rotated").unwrap();
@@ -538,31 +531,6 @@ async fn consumers_that_leave_a_slow_request_are_recorded() {
     assert_eq!(
         (records[0].status, records[0].error.as_deref()),
         (499, Some("the consumer went away"))
-    );
-}
-
-#[tokio::test]
-async fn wrong_methods_and_paths_get_openai_errors() {
-    let setup = setup("").await;
-    let response = setup.call(Method::PUT, "/v1/chat/completions", None, None).await;
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(json(response).await["error"]["type"], "invalid_request_error");
-    let response = setup.call(Method::POST, "/v1/embeddings", None, Some(json!({}))).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let response = setup
-        .call(
-            Method::POST,
-            "/v1/chat/completions",
-            None,
-            Some(json!({"messages": []})),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        json(response).await["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("missing field `model`")
     );
 }
 

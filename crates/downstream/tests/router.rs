@@ -191,9 +191,17 @@ async fn errors_are_openai_shaped() {
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(json(response).await["error"]["message"], "upstream is down");
 
+    let response = call("POST", "/v1/chat/completions", Some("alice"), r#"{"messages":[]}"#).await;
+    let message = json(response).await["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("missing field `model`"), "{message}");
+
     let response = call("POST", "/v1/embeddings", Some("alice"), "{}").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert_eq!(json(response).await["error"]["type"], "not_found_error");
+
+    let response = call("PUT", "/v1/chat/completions", Some("alice"), "").await;
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(json(response).await["error"]["type"], "invalid_request_error");
 }
 
 #[tokio::test]

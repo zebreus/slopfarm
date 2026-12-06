@@ -158,16 +158,9 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("slopfarm-secret-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn changes_take_effect_and_bad_contents_keep_the_old_value() {
-        let dir = temp("watch");
+        let dir = crate::temp_dir();
         let file = dir.join("key");
         fs::write(&file, "one\n").unwrap();
         let watched = Watched::new(vec![file.clone()], |texts| Ok(texts.join(","))).unwrap();
@@ -192,7 +185,7 @@ mod tests {
 
     #[test]
     fn new_keys_are_random_and_private() {
-        let dir = temp("create");
+        let dir = crate::temp_dir();
         let path = dir.join("keys/alice");
         assert!(create_key(&path).unwrap());
         assert!(!create_key(&path).unwrap(), "an existing key stays");

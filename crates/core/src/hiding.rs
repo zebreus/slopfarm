@@ -809,13 +809,7 @@ mod tests {
     }
 
     async fn secrets() -> Secrets {
-        let dir = std::env::temp_dir().join(format!(
-            "slopfarm-hiding-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let store = Store::open(&crate::temp_dir().join("journal.db")).await.unwrap();
         Secrets::load(store).await.unwrap()
     }
 

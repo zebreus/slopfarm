@@ -13,7 +13,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, serve, sse, temp_dir};
+use common::{Setup, json, serve, serve_images, sse, temp_dir};
 
 /// A provider that lacks the features named in `lacks` and rejects requests using them.
 #[derive(Clone, Default)]
@@ -351,7 +351,7 @@ async fn what_cannot_be_emulated_is_refused_or_routed_elsewhere() {
     .await;
     let response = setup.chat(request("say", json!({"logprobs": true}))).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let body = json(response).await;
     assert_eq!(body["error"]["code"], "unsupported_feature");
     assert_eq!(body["error"]["param"], "logprobs");
     assert!(setup.mock.seen.lock().unwrap().is_empty(), "nothing was sent");
@@ -414,24 +414,6 @@ async fn secret_headers_come_from_files() {
 }
 
 /// A server with an image at `/a.png`, a redirect to it at `/moved`, and a page at `/page`.
-async fn serve_images() -> String {
-    use axum::routing::get;
-    let router = Router::new()
-        .route(
-            "/a.png",
-            get(|| async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG fake"[..]) }),
-        )
-        .route(
-            "/moved",
-            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/a.png")]) }),
-        )
-        .route(
-            "/page",
-            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>") }),
-        );
-    serve(router).await.strip_suffix("/v1").unwrap().to_owned()
-}
-
 #[tokio::test]
 async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
     let images = serve_images().await;
@@ -451,7 +433,7 @@ async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
     for path in ["/page", "/missing.png"] {
         let response = setup.chat(with_image(format!("{images}{path}"))).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error: Value = serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let error = json(response).await;
         assert_eq!(error["error"]["code"], "invalid_image_url", "{error}");
     }
 }

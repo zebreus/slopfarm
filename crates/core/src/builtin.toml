@@ -15,7 +15,8 @@
 # same format, and answers get them back. The database keeps the replacements.
 # hide_secrets = true
 
-# The request journal: one record per request, without prompts or answers.
+# The database: one record per request, with each provider it went to, and for a while
+# the bodies on both sides.
 # [database]
 # path = "/var/lib/slopfarm/slopfarm.db"  # default: slopfarm.db in the state directory
 # keep_days = 90                          # default: keep records forever

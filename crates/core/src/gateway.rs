@@ -1113,8 +1113,7 @@ mod tests {
 
     #[test]
     fn checking_neither_reads_nor_creates_files() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-check-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp_dir();
         let check = |text: &str| {
             let text = text.replace("$DIR", &dir.display().to_string());
             Config::parse(&text, Source::Builtin)

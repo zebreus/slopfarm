@@ -205,10 +205,8 @@ mod tests {
         serde_json::to_vec(&serde_json::json!({"model": "m", "messages": messages})).unwrap()
     }
 
-    async fn store_with_requests(name: &str, requests: i64) -> (Store, Connection) {
-        let dir = std::env::temp_dir().join(format!("slopfarm-bodies-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir.join("bodies.db")).await.unwrap();
+    async fn store_with_requests(requests: i64) -> (Store, Connection) {
+        let store = Store::open(&crate::temp_dir().join("bodies.db")).await.unwrap();
         let conn = store.connect().unwrap();
         for at in 0..requests {
             conn.execute(
@@ -224,7 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn bodies_that_share_a_conversation_are_stored_once_and_read_back_whole() {
-        let (db, conn) = store_with_requests("share", 20).await;
+        let (db, conn) = store_with_requests(20).await;
         let turns: Vec<_> = (1..=20).map(conversation).collect();
         for (request, body) in (1..).zip(&turns) {
             let exchange = Exchange {
@@ -259,7 +257,7 @@ mod tests {
 
     #[tokio::test]
     async fn old_bodies_go_first_and_past_the_limit_a_tenth_at_a_time() {
-        let (db, conn) = store_with_requests("prune", 40).await;
+        let (db, conn) = store_with_requests(40).await;
         for request in 1..=40 {
             // Bodies that share nothing, so that each takes its own room.
             let body: Vec<u8> = (0..20_000u32)

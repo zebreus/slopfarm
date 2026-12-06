@@ -744,8 +744,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_are_kept_and_scaled() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-benchmarks-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp_dir();
         std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
         let store = Store::open(&dir.join("db")).await.unwrap();
         let serve = |router: axum::Router| async move {
@@ -800,8 +799,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_fetch_outlasts_a_caller_that_gives_up() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-benchmarks-first-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::temp_dir();
         std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
         let store = Store::open(&dir.join("db")).await.unwrap();
         let slow = api(1.0, &["a", "b"]).layer(axum::middleware::from_fn(

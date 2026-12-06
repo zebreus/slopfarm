@@ -10,13 +10,13 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, events, serve, sse, temp_dir};
+use common::{Setup, events, serve, serve_images, sse, temp_dir};
 
 /// Why a provider's documentation rules out a request, if it does.
 type Rules = fn(&Value) -> Option<&'static str>;
@@ -588,13 +588,39 @@ fn mistralrs(b: &Value) -> Option<&'static str> {
     ])
 }
 
+/// [server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+/// and `server-common.cpp`.
+fn llamacpp(b: &Value) -> Option<&'static str> {
+    let logprobs = b["logprobs"] == true;
+    first([
+        (
+            logprobs && b["stream"] == true && has(b, &["tools"]),
+            "`logprobs` with tools in a stream",
+        ),
+        (
+            has(b, &["top_logprobs"]) && !logprobs,
+            "`top_logprobs` without `logprobs`",
+        ),
+    ])
+}
+
+/// No rules: Gemini, Requesty, Cloudflare, Portkey, SGLang and TGI document nothing as
+/// unsupported.
 fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 22] = [
+const PROVIDERS: [(&str, Rules); 30] = [
     ("generic", generic),
     ("openai", openai),
+    ("azure", openai),
+    ("gemini", generic),
+    ("requesty", generic),
+    ("cloudflare", generic),
+    ("portkey", generic),
+    ("sglang", generic),
+    ("tgi", generic),
+    ("llamacpp", llamacpp),
     ("anthropic", anthropic),
     ("mistral", mistral),
     ("groq", groq),
@@ -723,13 +749,6 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
 }
 
 /// The URL of an image on a local server, for providers whose images the gateway fetches.
-async fn serve_image() -> String {
-    let image = axum::routing::get(|| async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG"[..]) });
-    serve(Router::new().route("/a.png", image))
-        .await
-        .replace("/v1", "/a.png")
-}
-
 /// A provider that answers what its documentation allows and records what it does not.
 fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
     let answer = move |axum::Json(body): axum::Json<Value>| async move {
@@ -813,7 +832,7 @@ async fn no_request_breaks_a_documented_rule() {
         config += &format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"{name}\"\n");
     }
     let setup = Arc::new(Setup::new((), temp_dir(), &config).await);
-    let image = serve_image().await;
+    let image = format!("{}/a.png", serve_images().await);
 
     // The providers at once, each with its requests one after another.
     let checks = PROVIDERS.map(|(name, _)| {

@@ -90,7 +90,8 @@ fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
         "weekly": meter("ok"),
         "monthly": meter("ok"),
     }});
-    // A request on the plan uses 3 units of the allowance, and costs 0.5 cents of 10 USD.
+    // A request on the plan uses 0.003 of the allowance of 60, and so costs 0.05 cents of
+    // the 10 USD.
     let reported = json!({"opencode": {"billing_source": "go", "list_cost": 0.003, "allowance": 0.003}});
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         let answer = answer(&body, reported);
@@ -441,13 +442,16 @@ async fn at_start_the_model_lists_stored_last_count() {
     // last at once, and stay so once fetching the list again failed.
     let again = Setup::new(seen, dir, &config("http://127.0.0.1:9/v1")).await;
     assert_eq!(candidates(&again).await, (fetched.clone(), Vec::new()));
-    let failed = loop {
-        let (targets, errors) = candidates(&again).await;
-        if !errors.is_empty() {
-            break (targets, errors);
+    let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let (targets, errors) = candidates(&again).await;
+            if !errors.is_empty() {
+                break (targets, errors);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
+    });
+    let failed = failed.await.expect("fetching the list fails");
     assert_eq!(failed.0, fetched);
     assert!(failed.1[0].starts_with("go-1: "), "{:?}", failed.1);
 }
