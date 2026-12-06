@@ -8,6 +8,8 @@ use std::time::SystemTime;
 
 use fastcdc::v2020::FastCDC;
 use ring::digest::{SHA256, digest};
+use ruzstd::decoding::FrameDecoder;
+use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use slopfarm_upstream::Exchange;
 use turso::Connection;
 
@@ -73,7 +75,7 @@ async fn chunk(conn: &Connection, piece: &[u8]) -> Result<i64, turso::Error> {
     if let Some(row) = first(conn, "SELECT id FROM chunks WHERE hash = ?1", (hash.clone(),)).await? {
         return row.get(0);
     }
-    let data = zstd::bulk::compress(piece, 0).map_err(|e| turso::Error::Error(format!("cannot compress: {e}")))?;
+    let data = compress_to_vec(piece, CompressionLevel::Fastest);
     conn.execute("INSERT INTO chunks (hash, data) VALUES (?1, ?2)", (hash, data))
         .await?;
     Ok(conn.last_insert_rowid())
@@ -139,11 +141,11 @@ impl Store {
                 (place.request, place.attempt, place.exchange, place.answer),
             )
             .await?;
-        let mut body = Vec::new();
+        let (mut body, mut decoder) = (Vec::new(), FrameDecoder::new());
         while let Some(row) = rows.next().await? {
-            let piece = zstd::bulk::decompress(&row.get::<Vec<u8>>(1)?, row.get::<i64>(0)? as usize)
+            body.reserve(row.get::<i64>(0)? as usize);
+            (decoder.decode_all_to_vec(&row.get::<Vec<u8>>(1)?, &mut body))
                 .map_err(|e| turso::Error::Corrupt(format!("a chunk of a body does not decompress: {e}")))?;
-            body.extend(piece);
         }
         Ok(body)
     }

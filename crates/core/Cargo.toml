@@ -23,6 +23,7 @@ hyper-rustls = { version = "0.27", default-features = false, features = ["http1"
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "http2", "tokio"] }
 regex = "1"
 ring = "0.17"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -30,7 +31,6 @@ tokio = { workspace = true, features = ["sync", "time", "rt"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tracing.workspace = true
 turso = { version = "0.8", default-features = false }
-zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
