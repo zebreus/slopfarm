@@ -121,11 +121,18 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     }
     // A model the list does not price, or a provider whose list cannot be fetched, is
     // skipped while a budget counts it.
-    for model in ["lux/gpt-new", "lux/gpt-4.1-mini", "down/gpt-6.1-terra"] {
+    for (model, why) in [
+        ("lux/gpt-new", "the price list of lux has no price for it"),
+        ("lux/gpt-4.1-mini", "the price list of lux has no price for it"),
+        (
+            "down/gpt-6.1-terra",
+            "the price list of down could not be fetched: upstream responded 503",
+        ),
+    ] {
         let refused = ask(&setup, model, false).await;
         assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR, "{model}");
         let message = json(refused).await["error"]["message"].as_str().unwrap().to_owned();
-        assert!(message.contains("[prices]"), "{message}");
+        assert!(message.contains(why), "{message}");
     }
     for model in ["new", "fallback", "terra", "terra"] {
         assert_eq!(ask(&setup, model, false).await.status(), StatusCode::OK, "{model}");

@@ -22,6 +22,8 @@ const CURRENT: Duration = Duration::from_secs(600);
 const RETRY: Duration = Duration::from_secs(60);
 /// How long the first request to a provider waits for its prices.
 const WAIT: Duration = Duration::from_secs(10);
+/// How long fetching prices may take.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
@@ -117,8 +119,11 @@ impl FetchedPrices {
                 entry.fetching = Some(fetching);
                 let (this, provider) = (self.clone(), provider.clone());
                 tokio::spawn(async move {
-                    let fetched = provider.client.get().prices().await;
-                    this.store(&provider.name, fetched.map_err(|e| e.to_string()));
+                    let fetched = match tokio::time::timeout(TIMEOUT, provider.client.get().prices()).await {
+                        Ok(fetched) => fetched.map_err(|e| e.to_string()),
+                        Err(_) => Err("the provider did not answer in time".into()),
+                    };
+                    this.store(&provider.name, fetched);
                     drop(done);
                 });
             }
@@ -145,6 +150,19 @@ impl FetchedPrices {
         let all = self.lock();
         let (_, prices) = all.get(provider)?.prices.as_ref()?;
         prices.get(model).copied()
+    }
+
+    /// Why a provider that publishes prices has none for a model, for an error.
+    pub(crate) fn missing(&self, provider: &str) -> String {
+        let all = self.lock();
+        let fetched = all.get(provider);
+        if let Some((_, error)) = fetched.and_then(|f| f.error.as_ref()) {
+            format!("the price list of {provider} could not be fetched: {error}")
+        } else if fetched.is_some_and(|f| f.prices.is_some()) {
+            format!("the price list of {provider} has no price for it; give it one under [prices]")
+        } else {
+            format!("the price list of {provider} has not come yet")
+        }
     }
 
     /// What each provider that publishes prices published last, for the dashboard.
@@ -297,6 +315,12 @@ mod tests {
         fetched.ready(&provider).await;
         assert_eq!(input(), Some(1.0), "2 USD per million at a ratio of 0.5");
         assert_eq!(error(), None);
+        let configured = Prices {
+            configured: BTreeMap::from([("lux/*".to_owned(), price(0.3))]),
+            ..prices.clone()
+        };
+        let counted = configured.of("lux", Dialect::OpenLux, "m");
+        assert_eq!(counted.map(|p| p.input), Some(0.3), "a configured price counts first");
 
         down.store(true, Ordering::Relaxed);
         later(fetched, CURRENT - Duration::from_secs(1)).await;

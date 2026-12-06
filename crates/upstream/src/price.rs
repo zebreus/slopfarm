@@ -88,7 +88,6 @@ struct Listed {
 /// `/v1/dashboard/billing/subscription`: the key's groups, separated by commas.
 #[derive(Deserialize)]
 struct Subscription {
-    #[serde(default)]
     group: String,
 }
 
@@ -155,5 +154,7 @@ mod tests {
             let terra = prices(groups)["gpt-6.1-terra"];
             assert!((terra.input - 0.7353).abs() < 1e-12, "{groups:?}: {terra:?}");
         }
+        let unknown = openlux(list().to_string().as_bytes(), b"{}");
+        assert!(unknown.is_err(), "an answer without groups is not auto mode");
     }
 }

@@ -459,10 +459,9 @@ fn quota_used_up(provider: &str, window: &Window) -> Error {
 }
 
 /// The error for a target whose cost a budget would count, but slopfarm cannot tell.
-fn unpriced(model: &str, target: &str) -> Error {
+fn unpriced(model: &str, target: &str, why: &str) -> Error {
     internal(format!(
-        "a budget limits {model} through {target}, but slopfarm cannot tell what that costs; \
-         give it a price under [prices]"
+        "a budget limits {model} through {target}, but slopfarm cannot tell what that costs; {why}"
     ))
 }
 
@@ -569,6 +568,8 @@ impl<E: Emulate> Generate<E> for Gateway {
         let mut targets = targets.into_iter().peekable();
         while let Some(next) = targets.next() {
             let target = next.name();
+            self.prices.fetched().ready(&next.provider).await;
+            let uncounted = self.uncounted(&model, &next);
             let Target {
                 provider,
                 model: upstream_model,
@@ -576,19 +577,15 @@ impl<E: Emulate> Generate<E> for Gateway {
                 routed,
             } = next;
             let provider = &provider;
-            self.prices.fetched().ready(provider).await;
-            let pricing = self.pricing(provider, &upstream_model);
-            // A budget counts a target at its price, or at the cost its provider reports;
-            // one of the routing model at the list price of the routing model's pick.
-            let costless = pricing.price.is_none() && !provider.dialect.reports_costs();
-            let uncharged = routed.as_ref().map_or(costless, |routed| routed.price.is_none());
-            let uncounted = (self.budgets.limit(Layer::Downstream, &model) && uncharged)
-                || (self.budgets.limit(Layer::Upstream, &target) && costless);
             // A target past its budget, past a limit that its provider reports, or whose
-            // cost a budget would count but slopfarm cannot tell, is skipped.
+            // cost a budget would count but its provider's price list does not tell, is
+            // skipped.
             let past = match self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
                 Err(exceeded) => Some(over_budget(&exceeded)),
-                Ok(()) if uncounted => Some(unpriced(&model, &target)),
+                Ok(()) if uncounted => {
+                    let why = self.prices.fetched().missing(&provider.name);
+                    Some(unpriced(&model, &target, &why))
+                }
                 Ok(()) => (self.quotas)
                     .used_up(provider, &upstream_model)
                     .map(|window| quota_used_up(&provider.name, &window)),
@@ -613,6 +610,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 );
                 continue;
             }
+            let pricing = self.pricing(provider, &upstream_model);
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
             let tape = ticket.attempt(&provider.name, &upstream_model, pricing, routed);
             *request.model_mut() = upstream_model;
@@ -735,14 +733,31 @@ impl Gateway {
         }
     }
 
-    /// Lets a request go ahead if the budgets of its model have money left; the budgets
-    /// of each target count when it is tried. Past a budget that throttles, the request
-    /// waits for its turn and gets the pace to answer at.
+    /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
+    /// budget counts a target at its price, or at the cost its provider reports; one of
+    /// the routing model at the list price of the routing model's pick.
+    fn uncounted(&self, model: &str, target: &Target) -> bool {
+        let costless =
+            self.pricing(&target.provider, &target.model).price.is_none() && !target.provider.dialect.reports_costs();
+        let uncharged = (target.routed.as_ref()).map_or(costless, |routed| routed.price.is_none());
+        (self.budgets.limit(Layer::Downstream, model) && uncharged)
+            || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
+    }
+
+    /// Lets a request go ahead if the budgets of its model have money left, and if
+    /// slopfarm can tell what each target that a budget limits will cost, or its provider
+    /// publishes prices that may still come; the budgets of each target count when it is
+    /// tried. Past a budget that throttles, the request waits for its turn and gets the
+    /// pace to answer at.
     async fn admit(&self, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
         let limited = self.budgets.limit(Layer::Downstream, model);
         let upstream = |t: &Target| self.budgets.limit(Layer::Upstream, &t.name());
         if !limited && !targets.iter().any(upstream) {
             return Ok(None);
+        }
+        let unknown = |t: &&Target| !t.provider.dialect.publishes_prices() && self.uncounted(model, t);
+        if let Some(t) = targets.iter().find(unknown) {
+            return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }
         self.budgets
             .load(&self.store)

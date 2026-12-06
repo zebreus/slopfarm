@@ -76,6 +76,8 @@ async fn config() -> String {
 
         [aliases]
         fallback = ["mock/up", "router/up"]
+        careful = ["unpriced/x", "mock/x"]
+        onward = ["unpriced/u", "mock/x"]
 
         [budgets.upstream]
         "mock/up" = {{ "1m" = 0.5 }}
@@ -85,6 +87,7 @@ async fn config() -> String {
         "mock/m" = {{ "1m" = 1, "10m" = 5 }}
         "router/*" = {{ "1h" = 1.0 }}
         "unpriced/m" = {{ "1m" = 1 }}
+        careful = {{ "1m" = 1 }}
         "mock/slow" = {{ "1m" = 0.5, chars_per_second = 100 }}
         "mock/sl*" = {{ "1m" = 1.2 }}
         "mock/paced" = {{ "1m" = 0.5, chars_per_second = 100 }}
@@ -147,7 +150,9 @@ async fn budgets_refuse_requests_once_used_up() {
         StatusCode::TOO_MANY_REQUESTS
     );
 
-    for model in ["unpriced/m", "unpriced/u"] {
+    // A target that a budget counts, but that has no price, is a mistake in the
+    // configuration: requests fail, rather than go to the next target of an alias.
+    for model in ["unpriced/m", "unpriced/u", "careful", "onward"] {
         let unpriced = ask(&setup, model, false).await;
         assert_eq!(unpriced.status(), StatusCode::INTERNAL_SERVER_ERROR, "{model}");
         let message = json(unpriced).await["error"]["message"].as_str().unwrap().to_owned();

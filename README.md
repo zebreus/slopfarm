@@ -120,8 +120,6 @@ api_key_file = "/run/secrets/opencode-go-2"
 [providers.openlux]
 base_url = "https://api.openlux.ai/v1"
 api_key_file = "/run/secrets/openlux"
-timeout = 300
-idle_timeout = 120
 routing_models = []                         # in no routing model
 
 [providers.ollama]
@@ -190,14 +188,16 @@ key's groups that serve it (see [docs/providers.md](docs/providers.md)). For
 [MiniMax and Ablitron](crates/core/src/prices.toml), slopfarm knows them. A provider's
 `cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
 the provider. For example, it counts a subscription key at a fraction of the API price,
-or not at all with `0`. A target that a budget counts, through a provider that neither
-reports costs nor has a price, is skipped like one past its budget: an alias tries its
-next target, and a request for that target alone is refused.
+or not at all with `0`. A request that a budget counts, through a provider that neither
+reports costs nor has a price, is refused. A target whose provider publishes prices for
+its key, but none for the model or none yet, is skipped like one past its budget: an
+alias tries its next target, and a request for that target alone is refused.
 
 A provider paid by use can bill more than slopfarm counts: OpenLux bills requests that
 slopfarm gave up on at `timeout`, and starts to answer only after the model thought, up
-to minutes later on its cheapest groups. Give such a provider long timeouts, an upstream
-budget and, in its own console, a daily limit for the key.
+to minutes later on its cheapest groups. Keep the long default timeouts for such a
+provider, and give it an upstream budget and, in its own console, a daily limit for the
+key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
 when enough spending is older than the window. A budget with `chars_per_second` throttles

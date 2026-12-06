@@ -513,8 +513,8 @@ and an empty `tools` list.
   key's groups that serve the model. A key in auto mode counts every group. A model
   priced per call, or one that no group of the key serves, has no price, so a budget
   skips it. A suffix such as `:floor` costs the model's price. The first request waits
-  up to 10 s for the list; then slopfarm fetches it again every 10 minutes while
-  OpenLux is used. A failed fetch keeps the list from before and is tried again after a
+  up to 10 s for the list, and a fetch fails after 30 s; then slopfarm fetches it again
+  every 10 minutes while OpenLux is used. A failed fetch keeps the list from before and is tried again after a
   minute. The dashboard shows the prices and when they were fetched.
 - Seen live on 2026-12-06 with a key of the groups Azure-Gpt-1, Codex-Gpt-1 and
   Codex-Gpt-2: list price times the group's ratio matched the key's spending, rounded
@@ -544,9 +544,9 @@ and an empty `tools` list.
   do not stream the reasoning, so the first chunk comes after it; then chunks follow
   with gaps under 0.3 s. 429 `upstream_saturated` with `Retry-After` 10 or 60 was
   frequent, and cools the target down for that long. No independent reports on its
-  reliability were found on 2026-12-06. Use `timeout = 300` and `idle_timeout = 120`:
-  a shorter timeout saves no money, and an alias that tries the next target then pays
-  twice.
+  reliability were found on 2026-12-06. Keep the default timeouts, 600 s for an answer
+  or the first chunk and 300 s of silence: a shorter timeout saves no money, and an
+  alias that tries the next target then pays twice.
 - What it lacks: its list of chat parameters has no `logprobs`, `prediction`, `store`,
   `metadata`, `service_tier`, `audio` or `modalities`, `verbosity`,
   `prompt_cache_key`, `safety_identifier` or `functions`; it has `user`, so slopfarm
@@ -568,8 +568,6 @@ and an empty `tools` list.
   [providers.openlux]
   base_url = "https://api.openlux.ai/v1"
   api_key_file = "/run/secrets/openlux"
-  timeout = 300
-  idle_timeout = 120
   routing_models = []
 
   [budgets.upstream]
