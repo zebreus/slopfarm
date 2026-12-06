@@ -1,7 +1,8 @@
 //! The routing model `slopfarm/recommended-option`. Of the models that the providers
-//! offer and Artificial Analysis scores over 40 at a setting the provider takes, it picks
-//! a free one before one on a plan before one paid by use, and within that the most
-//! cost-effective: what one task of the Intelligence Index would count against budgets.
+//! offer and Artificial Analysis scores over 40 at the highest effort the provider takes,
+//! it picks a free one before one on a plan before one paid by use. Free ones go by
+//! score, since free tiers limit requests, not tokens; the others by what one task of the
+//! Intelligence Index would count against budgets.
 //! A conversation keeps its model while the provider's prompt cache lasts; after that it
 //! gets a new random pick among the best. The model gets the effort that Artificial
 //! Analysis measured, in place of what the consumer asked for, since the score holds only
@@ -82,8 +83,17 @@ impl Candidate {
 enum Setting {
     /// The model's default.
     Default,
-    /// An effort; `none` for non-reasoning.
     Effort(ReasoningEffort),
+}
+
+/// How high a setting is: an effort by its level, the model's default below every effort.
+fn level(setting: &Setting) -> usize {
+    use ReasoningEffort::*;
+    let efforts = [Minimal, Low, Medium, High, Xhigh, Max];
+    match setting {
+        Setting::Default => 0,
+        Setting::Effort(effort) => efforts.iter().position(|e| e == effort).map_or(0, |at| at + 1),
+    }
 }
 
 /// The model key of a benchmark and its setting, from the last parenthesis of its name,
@@ -91,7 +101,8 @@ enum Setting {
 /// loses the setting only where it ends with it and the model's name does not: the top
 /// setting's slug has none, and "Qwen4 Max" names no setting. `None` for a setting that
 /// no request can ask for: two at once, or reasoning on without an effort, since hybrid
-/// models differ in how to turn it on.
+/// models differ in how to turn it on; and for reasoning off, which no model worth
+/// routing to needs.
 fn measured(name: &str, slug: &str) -> Option<(String, Setting)> {
     let (model, label) = match name.rsplit_once('(') {
         Some((model, rest)) => (model, rest.split_once(')').map(|(label, _)| label)),
@@ -121,8 +132,7 @@ fn measured(name: &str, slug: &str) -> Option<(String, Setting)> {
     let (setting, word) = match settings.as_slice() {
         [] => (Setting::Default, None),
         [word] => match word.as_str() {
-            "reasoning" => return None,
-            "non-reasoning" => (Setting::Effort(ReasoningEffort::None), Some(*word)),
+            "reasoning" | "non-reasoning" => return None,
             effort => (Setting::Effort(ReasoningEffort::from(effort)), Some(*word)),
         },
         _ => return None,
@@ -159,17 +169,16 @@ struct Seller {
     offers: Vec<Offer>,
 }
 
-/// The candidates: each provider model with a benchmark over 40 at a setting it takes,
-/// at its cheapest such setting.
+/// The candidates: each provider model at the highest setting that Artificial Analysis
+/// measured and the model takes, if that scores over 40.
 fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Candidate> {
     let mut scored: HashMap<String, Vec<(&Benchmark, Setting)>> = HashMap::new();
     for b in benchmarks {
-        if b.intelligence.is_some_and(|i| i > MIN_INTELLIGENCE)
-            && let Some((key, setting)) = measured(&b.name, &b.slug)
-        {
+        if let Some((key, setting)) = measured(&b.name, &b.slug) {
             scored.entry(key).or_default().push((b, setting));
         }
     }
+    let score = |b: &Benchmark| b.intelligence.unwrap_or(f64::NEG_INFINITY);
     let mut candidates = Vec::new();
     for seller in sellers {
         for offer in &seller.offers {
@@ -179,11 +188,11 @@ fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Candidate> {
             let Some(variants) = scored.get(&key(&offer.model)) else {
                 continue;
             };
-            let best = (variants.iter())
+            let top = (variants.iter())
                 .filter(|(_, setting)| takes(offer, setting))
-                .map(|(benchmark, setting)| candidate(seller, offer, benchmark, setting))
-                .min_by(|a, b| by_cost(a.cost, b.cost).then(b.intelligence.total_cmp(&a.intelligence)));
-            candidates.extend(best);
+                .max_by(|(a, x), (b, y)| level(x).cmp(&level(y)).then(score(a).total_cmp(&score(b))))
+                .filter(|(benchmark, _)| score(benchmark) > MIN_INTELLIGENCE);
+            candidates.extend(top.map(|(benchmark, setting)| candidate(seller, offer, benchmark, setting)));
         }
     }
     candidates
@@ -249,6 +258,7 @@ fn order(candidates: &[Candidate], usability: impl Fn(&Candidate) -> Usability) 
     let better = |a: &Candidate, b: &Candidate| {
         (a.tier.cmp(&b.tier))
             .then(by_cost(a.cost, b.cost))
+            .then(b.intelligence.total_cmp(&a.intelligence))
             .then_with(|| a.target().cmp(&b.target()))
     };
     let mut ordered: Vec<_> = candidates.iter().map(|c| (c, usability(c))).collect();
@@ -264,7 +274,7 @@ fn order(candidates: &[Candidate], usability: impl Fn(&Candidate) -> Usability) 
 }
 
 /// How many of the ordered candidates are the best: those that can answer, of the best
-/// tier, that cost at most 1.5 times the cheapest.
+/// tier, that cost at most 1.5 times the cheapest; of free ones, those with the top score.
 fn best(ordered: &[(&Candidate, Usability)]) -> usize {
     let Some((first, Usability::Usable)) = ordered.first() else {
         return 0;
@@ -273,9 +283,10 @@ fn best(ordered: &[(&Candidate, Usability)]) -> usize {
     let within = |(c, usability): &&(&Candidate, Usability)| {
         *usability == Usability::Usable
             && c.tier == first.tier
-            && match (c.cost, limit) {
-                (Some(cost), Some(limit)) => cost <= limit,
-                (cost, limit) => cost.is_none() && limit.is_none(),
+            && match (first.tier, c.cost, limit) {
+                (Tier::Free, ..) => c.intelligence == first.intelligence,
+                (_, Some(cost), Some(limit)) => cost <= limit,
+                (_, cost, limit) => cost.is_none() && limit.is_none(),
             }
     };
     ordered.iter().take_while(within).count()
@@ -667,12 +678,7 @@ mod tests {
                 "claude-fable-5-2",
                 Some(Setting::Effort(ReasoningEffort::Max)),
             ),
-            (
-                "GPT-6.1 Terra (Non-reasoning)",
-                "gpt-6-1-terra-non-reasoning",
-                "gpt-6-1-terra",
-                Some(Setting::Effort(ReasoningEffort::None)),
-            ),
+            ("GPT-6.1 Terra (Non-reasoning)", "gpt-6-1-terra-non-reasoning", "", None),
             ("Qwen4 Max", "qwen4-max", "qwen4-max", Some(Setting::Default)),
             ("MiniMax-M4", "minimax-m4", "minimax-m4", Some(Setting::Default)),
             (
@@ -717,10 +723,13 @@ mod tests {
                 8.63,
                 (4.0, 20.0),
             ),
+            // Cheaper than at high effort, and over 40, but not the highest effort.
+            benchmark("Gemini 4 Argon (Low)", "gemini-4-argon-low", 42.0, 3.0, (4.0, 20.0)),
             benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
             benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1)),
             benchmark("Step 5", "step-5", 40.0, 1.0, (1.0, 2.7)),
             benchmark("Free One (Low)", "free-one-low", 45.0, 2.0, (1.0, 1.0)),
+            benchmark("Free Two", "free-two", 50.0, 9.0, (1.0, 1.0)),
         ];
         let go = Seller {
             provider: "go".into(),
@@ -761,6 +770,7 @@ mod tests {
                     None,
                 ),
                 offer("lab/free-one:free", Some((0.0, 0.0)), Some(&["low"]), None),
+                offer("lab/free-two:free", Some((0.0, 0.0)), None, None),
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
@@ -768,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_each_model_at_its_cheapest_setting_over_40() {
+    fn the_catalog_has_each_model_at_its_highest_effort_over_40() {
         let candidates = today();
         let seen: Vec<_> = (candidates.iter())
             .map(|c| {
@@ -800,6 +810,7 @@ mod tests {
                     Some(ReasoningEffort::Low),
                     Some(0.0)
                 ),
+                ("router/lab/free-two:free".into(), Tier::Free, None, Some(0.0)),
             ],
             "Step 5 scores 40, not over it"
         );
@@ -838,6 +849,7 @@ mod tests {
         assert_eq!(
             targets(rank(&candidates, all_usable, None, 0)),
             [
+                "router/lab/free-two:free",
                 "router/lab/free-one:free",
                 "minimax/MiniMax-M4",
                 "go/kimi-k3.1-pro",
@@ -847,7 +859,13 @@ mod tests {
             ]
         );
 
-        // Without the free model, the best are the plans within 1.5 times the cheapest.
+        // Free tiers limit requests, not tokens: the free model that scores best is the best.
+        let picks: Vec<_> = (0..4)
+            .map(|random| rank(&candidates, all_usable, None, random)[0].target())
+            .collect();
+        assert!(picks.iter().all(|t| t == "router/lab/free-two:free"), "{picks:?}");
+
+        // Without the free models, the best are the plans within 1.5 times the cheapest.
         let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.tier != Tier::Free).collect();
         let ordered = order(&paid, all_usable);
         let best: Vec<String> = ordered[..best(&ordered)].iter().map(|(c, _)| c.target()).collect();

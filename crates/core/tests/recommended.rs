@@ -180,8 +180,8 @@ fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
 async fn the_cheapest_plan_model_answers_at_its_measured_effort() {
     let setup = setup(benchmarks(), &[], false).await;
 
-    // Kimi at high effort is the cheapest per task on Go: 3.00 / 6 against MiniMax-M4's
-    // 1.74 / 1.5. OpenRouter's Kimi costs more and its budget is used up.
+    // Kimi at its highest effort, max, is the cheapest per task on Go: 3.68 / 6 against
+    // MiniMax-M4's 1.74 / 1.5. OpenRouter's Kimi costs more and its budget is used up.
     let response = setup.post(None, &ask("one", Some("low"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     let ignored = response.headers()["slopfarm-ignored"].to_str().unwrap().to_owned();
@@ -190,7 +190,7 @@ async fn the_cheapest_plan_model_answers_at_its_measured_effort() {
     assert_eq!(first.len(), 1);
     let (account, model, effort) = &first[0];
     assert!(["go-1", "go-2"].contains(account));
-    assert_eq!((model.as_str(), effort), ("kimi-k3.1-pro", &json!("high")));
+    assert_eq!((model.as_str(), effort), ("kimi-k3.1-pro", &json!("max")));
 
     // The conversation keeps its account, for the prompt cache.
     for _ in 0..5 {

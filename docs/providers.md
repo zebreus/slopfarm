@@ -388,7 +388,11 @@ Fireworks document and the gateway emulates exactly.
   meter by 3 % and the weekly one by 1 %. slopfarm counts a request with
   `billing_source: "go"` as `allowance / 6` USD, its share of the 10 USD, so upstream
   budgets for `go/*` of 2 USD per 5 hours, 5 USD per week and 10 USD per month keep to
-  Go's limits. Go Plus and Go Teams were not measured.
+  Go's limits. Seen again on 2026-12-06: Kimi K3.1 Pro (monthly limit 60) used 1 unit
+  per USD of `list_cost`, MiniMax-M4 (limit 15) 4 units. So models differ in how much of
+  the plan a USD at API price uses, not in discounts. `slopfarm/recommended-option`
+  prices a Go model at its API price times 10 over its monthly limit. Go Plus and Go
+  Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
   `percent` and `resetsAt`, which slopfarm shows and skips Go at. With the monthly

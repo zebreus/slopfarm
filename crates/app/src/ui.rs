@@ -341,7 +341,7 @@ fn Recommended(view: RecommendedView) -> Element {
                 code { "{view.name}" }
                 " routes to the models that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores over 40 and that take 350,000 tokens of input: free ones first, then those on a plan, then those paid by use, the cheapest per task first. "
+                " scores over 40 and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model gets the effort in its benchmark's name, else its default. Candidates worked out {built}."
             }

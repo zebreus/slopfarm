@@ -225,16 +225,19 @@ api_key_file = "/run/secrets/artificial-analysis"
 
 With the benchmarks, slopfarm also offers the model `slopfarm/recommended-option`. It
 picks among the providers' models that Artificial Analysis scores over 40 in its
-Intelligence Index and that take 350,000 tokens of input. Free models come first, then
-models on a plan, then models paid by use. A model is free when its price is 0, and on a
-plan when its provider has `plan = true` or is OpenCode Go. Within each group the
-cheapest per task comes first: what one task of the index would count against budgets on
-that target. That is Artificial Analysis's cost per task, scaled by the provider's price
-against the price Artificial Analysis assumes, by OpenCode Go's share of the plan, and by
-the provider's `cost_multiplier`.
+Intelligence Index at the highest effort the provider lists, and that take 350,000 tokens
+of input. Free models come first, the best score first, since free tiers limit requests
+rather than tokens. Then come models on a plan, then models paid by use, each group the
+cheapest per task first: what one task of the index would count against budgets on that
+target. That is the tokens the model used for a task, at the price the target counts:
+Artificial Analysis's cost per task, scaled by the provider's price against the price
+Artificial Analysis assumes, by the provider's `cost_multiplier`, and for OpenCode Go by
+how much of the plan the model's API price uses (10 USD over the model's monthly limit
+at API prices). A model is free when its price is 0, and on a plan when its provider has
+`plan = true` or is OpenCode Go.
 
 A new conversation gets a random one of the best: the models of the first group that
-cost at most 1.5 times its cheapest. A conversation keeps its model while the provider's
+cost at most 1.5 times its cheapest, or of free models those with the top score. A conversation keeps its model while the provider's
 prompt cache lasts, 5 minutes after its last request, unless a model of a cheaper group
 can answer again; after that it gets a new pick, so the load moves between models and
 accounts. slopfarm tells conversations apart by
@@ -243,12 +246,12 @@ limit their provider reports, past an upstream budget or cooling down come last,
 skipped like the targets of an alias.
 
 Artificial Analysis measures some models at several efforts, such as `Gemini 4 Argon
-(High)`. slopfarm takes the cheapest effort that scores over 40 and that the model's
-provider lists, and sends it in place of the consumer's `reasoning_effort`, `reasoning`,
-`thinking`, `enable_thinking` and `thinking_budget`, since the score holds only at that
-effort. A model measured without an effort gets the provider's default. A score with
-reasoning on but no effort counts for nothing, since providers differ in how to ask for
-it. The `slopfarm-ignored` header names `reasoning_effort` when the consumer asked for
+(High)`. slopfarm takes the highest effort that the model's provider lists, and sends it
+in place of the consumer's `reasoning_effort`, `reasoning`, `thinking`, `enable_thinking`
+and `thinking_budget`, since the score holds only at that effort. A model measured
+without an effort gets the provider's default. A score with reasoning on but no effort
+counts for nothing, since providers differ in how to ask for it, and so does one with
+reasoning off. The `slopfarm-ignored` header names `reasoning_effort` when the consumer asked for
 another. A model whose cost a budget would count but slopfarm cannot tell, without a
 price and from a provider that reports none, is left out.
 Larger inputs, at four characters a token, get `400` with `code:
