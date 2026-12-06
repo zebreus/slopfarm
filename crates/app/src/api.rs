@@ -241,8 +241,8 @@ pub struct ModelRow {
     pub cached_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub completion_tokens: u64,
-    /// The median time to the first token, and the output tokens per second after it, of
-    /// the streams that succeeded at their first provider and were not throttled.
+    /// The medians of the time to the first token and of the output tokens per second after
+    /// it, of the streams that succeeded at their first provider and were not throttled.
     pub median_ttft_ms: Option<u64>,
     pub output_per_second: Option<f64>,
     /// In USD.

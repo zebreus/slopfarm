@@ -155,8 +155,8 @@ pub struct ModelTotals {
     pub cached_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub completion_tokens: u64,
-    /// The median time to the first token, and the output tokens per second after it, of
-    /// the streams that succeeded at their first provider and were not throttled.
+    /// The medians of the time to the first token and of the output tokens per second after
+    /// it, of the streams that succeeded at their first provider and were not throttled.
     pub median_ttft: Option<Duration>,
     pub output_per_second: Option<f64>,
     /// In USD, of the requests whose cost is known.
@@ -588,12 +588,15 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
 /// first.
 fn grouped(key: &str, filter: &str) -> String {
     // Neither the wait for a throttled turn nor failed attempts are the provider's speed.
+    // Medians, so that a few odd streams do not move them: an answer sent whole as one
+    // chunk has no time after its first token, and a stream without usage has no tokens.
     let fast = "status < 400 AND ttft_ms IS NOT NULL AND attempts = 1 AND NOT throttled";
     format!(
         "SELECT {key} AS grouped, count(*) AS n, sum({FAILED}), sum(prompt_tokens), sum(cached_tokens), \
          sum(cache_write_tokens), sum(completion_tokens), \
          percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE {fast}), \
-         sum(completion_tokens) FILTER (WHERE {fast}) * 1000.0 / sum(duration_ms - ttft_ms) FILTER (WHERE {fast}), \
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY completion_tokens * 1000.0 / (duration_ms - ttft_ms)) \
+         FILTER (WHERE {fast}), \
          sum(cost), sum(charged) FROM requests WHERE at >= ?1{filter} GROUP BY grouped ORDER BY n DESC"
     )
 }
@@ -788,14 +791,22 @@ mod tests {
             ..answered.clone()
         };
         let records = [
-            // Two streams that count for speed: 300 tokens in 3 s after the first.
+            // Streams that count for speed, at 50 and 100 tokens per second after the first.
             Record {
                 prompt_tokens: Some(1000),
                 cached_tokens: Some(600),
                 cache_write_tokens: Some(200),
                 ..stream(100, 1100, 50)
             },
-            stream(300, 2300, 250),
+            stream(300, 2300, 200),
+            // Answers sent whole as one chunk, and a stream without usage: their first token
+            // counts, their speed does not move the median.
+            stream(1000, 1000, 800),
+            stream(1000, 1001, 800),
+            Record {
+                completion_tokens: None,
+                ..stream(100, 10_100, 0)
+            },
             // Slow for reasons that are not the provider's: a throttled turn, and a first
             // provider that failed.
             Record {
@@ -854,10 +865,10 @@ mod tests {
             [
                 (
                     "m".into(),
-                    8,
+                    11,
                     2,
-                    (1600, Some(600), Some(200), 332),
-                    (Some(200), Some(100.0))
+                    (1900, Some(600), Some(200), 1882),
+                    (Some(300), Some(100.0))
                 ),
                 ("n".into(), 1, 0, (100, None, None, 10), (None, None)),
             ]
@@ -867,10 +878,10 @@ mod tests {
             [
                 (
                     "p/x".into(),
-                    6,
+                    9,
                     1,
-                    (1500, Some(600), Some(200), 322),
-                    (Some(200), Some(100.0))
+                    (1800, Some(600), Some(200), 1872),
+                    (Some(300), Some(100.0))
                 ),
                 ("q/y".into(), 1, 0, (100, None, None, 10), (None, None)),
             ]

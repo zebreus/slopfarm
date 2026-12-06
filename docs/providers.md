@@ -354,10 +354,10 @@ Fireworks document and the gateway emulates exactly.
   key limited to 0 USD: `0.00 of 0.00 USD` and `0 of 1000 requests`.
 - Errors as `{"error": {"code", "message", "metadata"}}` with `code` the HTTP status;
   `Retry-After` on 429 and 503.
-- [Usage](https://openrouter.ai/docs/use-cases/usage-accounting) has
-  `prompt_tokens_details.cache_write_tokens` next to `cached_tokens`, for models with
-  explicit caching and a price for cache writes (seen live on 2026-12-06, both 0 on a
-  free model). Its example counts the writes in `prompt_tokens`.
+- [Usage](https://openrouter.ai/docs/use-cases/usage-accounting) documents
+  `prompt_tokens_details.cache_write_tokens` next to `cached_tokens` for models with
+  explicit caching and a price for cache writes. Its example counts the writes in
+  `prompt_tokens`. A free model sent the field too, at 0 (seen live on 2026-12-06).
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort` and `supported_parameters`,
   which `slopfarm/recommended-option` reads. Seen on 2026-12-06: defaults differ by

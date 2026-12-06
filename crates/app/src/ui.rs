@@ -644,7 +644,7 @@ fn Models(models: Vec<ModelRow>) -> Element {
                     "Tokens counts prompts and completions. Input, Cached, Written and Output are their shares: new input, input read from the provider's prompt cache, input written to it, and output with its reasoning. "
                     "A dash means that no provider reported the part, which then counts as new input. "
                     "Failed leaves out requests whose consumer went away. "
-                    "First token is the median, and Out/s the output tokens per second after it, of the streams that succeeded at their first provider and were not throttled."
+                    "First token and Out/s are the medians of the time to the first token and of the output tokens per second after it, of the streams that succeeded at their first provider and were not throttled."
                 }
                 ModelTable { rows: models, label: "Model" }
             }
