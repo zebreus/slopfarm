@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::future::join_all;
 use serde::Serialize;
 use slopfarm_downstream::{Error, StatusCode};
-use slopfarm_types::{ReasoningEffort, Value};
+use slopfarm_types::{Model, ReasoningEffort, Value};
 use slopfarm_upstream::{Feature, Offer, Wire};
 
 use crate::benchmarks::{Benchmark, Benchmarks};
@@ -28,7 +28,7 @@ use crate::budget::{Budgets, Layer};
 use crate::config::Price;
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, internal, list_models};
-use crate::journal::Store;
+use crate::journal::{Store, millis, time};
 use crate::pricing::Prices;
 use crate::quota::Quotas;
 
@@ -625,8 +625,6 @@ struct Catalog {
     listings: Arc<Vec<Listing>>,
     curve: Curve,
     built: Option<SystemTime>,
-    /// Each provider's models as its list had them last.
-    offers: HashMap<Arc<str>, Vec<Offer>>,
     /// Why providers' lists or the benchmarks could not be read.
     errors: Vec<String>,
 }
@@ -791,17 +789,16 @@ impl Recommender {
     }
 
     /// The candidates for a request that asks for an effort, or for none. The catalog is
-    /// built again in the background once it is 10 minutes old; the first build is waited
-    /// for. Loads the budgets' spending, which usability needs.
+    /// built again in the background once it is 10 minutes old. At first it comes from the
+    /// model lists stored last, else the first build is waited for. Loads the budgets'
+    /// spending, which usability needs.
     async fn candidates(&self, asked: Option<&ReasoningEffort>) -> Result<Vec<Candidate>, turso::Error> {
         self.0.budgets.load(&self.0.store).await?;
         let built = self.0.lock().built;
         match built {
+            None if self.restore().await => self.refresh(),
             None => self.build().await,
-            Some(at) if !current(at) => {
-                let this = self.clone();
-                tokio::spawn(async move { this.build().await });
-            }
+            Some(at) if !current(at) => self.refresh(),
             Some(_) => {}
         }
         let (listings, curve) = {
@@ -816,14 +813,19 @@ impl Recommender {
             .collect())
     }
 
-    /// Reads the benchmarks and every provider's model list, and works out the candidates,
-    /// unless another build just did.
+    /// Builds the catalog again in the background.
+    fn refresh(&self) {
+        let this = self.clone();
+        tokio::spawn(async move { this.build().await });
+    }
+
+    /// Fetches every provider's model list, stores it, and works out the candidates, unless
+    /// another build just did. A list that cannot be fetched is the one stored last.
     async fn build(&self) {
         let _building = self.0.building.lock().await;
         if self.0.lock().built.is_some_and(current) {
             return;
         }
-        let benchmarks = self.0.benchmarks.status().await;
         let lists = join_all(
             self.0
                 .providers
@@ -831,46 +833,119 @@ impl Recommender {
                 .map(|p| async move { (p, list_models(p).await) }),
         )
         .await;
-        let mut catalog = self.0.lock();
-        catalog.errors = benchmarks.error.iter().map(|e| format!("benchmarks: {e}")).collect();
+        let now = SystemTime::now();
+        let mut errors = Vec::new();
+        let mut stored = (stored_lists(&self.0.store).await)
+            .inspect_err(|e| errors.push(format!("cannot read the stored model lists: {e}")))
+            .unwrap_or_default();
+        let mut models = Vec::new();
         for (provider, list) in lists {
+            let name = &*provider.name;
             match list {
-                Ok(models) => {
-                    let offers = models.iter().filter_map(|model| {
-                        let mut offer = provider.dialect.offer(model);
-                        let price = self.0.prices.of(&provider.name, provider.dialect, &offer.model);
-                        // The gateway refuses a request when a budget counts a target whose
-                        // cost it cannot tell, so such a model is no candidate.
-                        let target = format!("{}/{}", provider.name, offer.model);
-                        let counted = self.0.budgets.limit(Layer::Upstream, &target);
-                        if counted && price.is_none() && !provider.dialect.reports_costs() {
-                            return None;
-                        }
-                        offer.price = price.map(|p| (p.input, p.output)).or(offer.price);
-                        Some(offer)
-                    });
-                    catalog.offers.insert(provider.name.clone(), offers.collect());
+                Ok(list) => {
+                    if let Err(e) = store_list(&self.0.store, name, now, &list).await {
+                        errors.push(format!("cannot store the model list of {name}: {e}"));
+                    }
+                    models.push(list);
                 }
-                Err(error) => catalog
-                    .errors
-                    .push(format!("{}: {}", provider.name, error.body.message)),
+                Err(error) => {
+                    errors.push(format!("{name}: {}", error.body.message));
+                    models.push(stored.remove(name).map(|(_, list)| list).unwrap_or_default());
+                }
             }
         }
-        let sellers: Vec<Seller> = (self.0.providers.iter())
-            .map(|p| Seller {
-                provider: p.name.clone(),
-                plan: p.plan,
-                multiplier: match p.dialect.reports_costs() {
-                    true => p.multiplier.reported,
-                    false => p.multiplier.estimated,
-                },
-                offers: catalog.offers.get(&p.name).cloned().unwrap_or_default(),
+        self.assemble(models, errors, now).await;
+    }
+
+    /// Works out the candidates from the model lists stored last, if any are, so that the
+    /// routing model answers at start before the lists are fetched again. They count as
+    /// built when the oldest was fetched.
+    async fn restore(&self) -> bool {
+        let _building = self.0.building.lock().await;
+        if self.0.lock().built.is_some() {
+            return true;
+        }
+        let Some(mut stored) = (stored_lists(&self.0.store).await.ok()).filter(|lists| !lists.is_empty()) else {
+            return false;
+        };
+        let oldest = stored
+            .values()
+            .map(|(fetched, _)| *fetched)
+            .min()
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let models = (self.0.providers.iter())
+            .map(|p| stored.remove(&*p.name).map(|(_, list)| list).unwrap_or_default())
+            .collect();
+        self.assemble(models, Vec::new(), oldest).await;
+        true
+    }
+
+    /// Works out the candidates from the benchmarks and each provider's model list, in the
+    /// order of the providers.
+    async fn assemble(&self, models: Vec<Vec<Model>>, errors: Vec<String>, built: SystemTime) {
+        let benchmarks = self.0.benchmarks.status().await;
+        let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
+            .map(|(provider, models)| {
+                let offers = models.iter().filter_map(|model| {
+                    let mut offer = provider.dialect.offer(model);
+                    let price = self.0.prices.of(&provider.name, provider.dialect, &offer.model);
+                    // The gateway refuses a request when a budget counts a target whose
+                    // cost it cannot tell, so such a model is no candidate.
+                    let target = format!("{}/{}", provider.name, offer.model);
+                    let counted = self.0.budgets.limit(Layer::Upstream, &target);
+                    if counted && price.is_none() && !provider.dialect.reports_costs() {
+                        return None;
+                    }
+                    offer.price = price.map(|p| (p.input, p.output)).or(offer.price);
+                    Some(offer)
+                });
+                Seller {
+                    provider: provider.name.clone(),
+                    plan: provider.plan,
+                    multiplier: match provider.dialect.reports_costs() {
+                        true => provider.multiplier.reported,
+                        false => provider.multiplier.estimated,
+                    },
+                    offers: offers.collect(),
+                }
             })
             .collect();
-        catalog.listings = Arc::new(self::catalog(&benchmarks.models, &sellers));
+        let listings = Arc::new(catalog(&benchmarks.models, &sellers));
+        let mut catalog = self.0.lock();
+        catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
+            .chain(errors)
+            .collect();
+        catalog.listings = listings;
         catalog.curve = Curve::learn(&benchmarks.models);
-        catalog.built = Some(SystemTime::now());
+        catalog.built = Some(built);
     }
+}
+
+/// Each provider's model list as stored last, with when it was fetched.
+async fn stored_lists(store: &Store) -> Result<HashMap<String, (SystemTime, Vec<Model>)>, turso::Error> {
+    let conn = store.connect()?;
+    let mut rows = conn
+        .query("SELECT provider, fetched, models FROM model_lists", ())
+        .await?;
+    let mut lists = HashMap::new();
+    while let Some(row) = rows.next().await? {
+        let models = serde_json::from_str(&row.get::<String>(2)?)
+            .map_err(|e| turso::Error::Error(format!("a stored model list is not valid: {e}")))?;
+        lists.insert(row.get::<String>(0)?, (time(row.get(1)?), models));
+    }
+    Ok(lists)
+}
+
+/// Stores a provider's model list in place of the one before.
+async fn store_list(store: &Store, provider: &str, fetched: SystemTime, models: &[Model]) -> Result<(), turso::Error> {
+    let models = serde_json::to_string(models).map_err(|e| turso::Error::Error(e.to_string()))?;
+    (store.connect()?)
+        .execute(
+            "INSERT OR REPLACE INTO model_lists (provider, fetched, models) VALUES (?1, ?2, ?3)",
+            (provider, millis(fetched), models),
+        )
+        .await?;
+    Ok(())
 }
 
 /// Whether candidates built at `at` are current.

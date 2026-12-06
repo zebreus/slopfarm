@@ -1,5 +1,6 @@
 //! The database, in turso: one record per request, the secrets hidden from providers,
-//! settings, and the benchmarks of models.
+//! settings, the benchmarks of models and the providers' model lists. Its schema grows by
+//! the migrations in `migrations/`, which run when it opens.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
@@ -17,58 +18,14 @@ use turso::{Connection, Database, Row};
 
 use crate::secret::random_hex;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS requests (
-    id INTEGER PRIMARY KEY,
-    at INTEGER NOT NULL,
-    client TEXT,
-    endpoint TEXT NOT NULL,
-    model TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    upstream_model TEXT NOT NULL,
-    stream INTEGER NOT NULL,
-    status INTEGER NOT NULL,
-    error TEXT,
-    prompt_tokens INTEGER,
-    completion_tokens INTEGER,
-    cached_tokens INTEGER,
-    reasoning_tokens INTEGER,
-    ttft_ms INTEGER,
-    duration_ms INTEGER NOT NULL,
-    attempts INTEGER NOT NULL,
-    response_id TEXT,
-    cost REAL,
-    charged REAL,
-    throttled INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
-CREATE INDEX IF NOT EXISTS requests_response_id ON requests (response_id);
-CREATE TABLE IF NOT EXISTS secrets (
-    placeholder TEXT PRIMARY KEY,
-    secret TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS settings (
-    name TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS benchmark_models (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    slug TEXT NOT NULL,
-    creator TEXT NOT NULL,
-    first_seen INTEGER NOT NULL,
-    last_seen INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS benchmark_values (
-    model TEXT NOT NULL,
-    metric TEXT NOT NULL,
-    since INTEGER NOT NULL,
-    value REAL NOT NULL,
-    PRIMARY KEY (model, metric, since)
-);
-";
+/// The schema as migrations, in order. A database runs those it has not run yet when it
+/// opens, each in a transaction. A released migration never changes; a change to the
+/// schema is a new one.
+const MIGRATIONS: [&str; 3] = [
+    include_str!("migrations/1_tables.sql"),
+    include_str!("migrations/2_charged.sql"),
+    include_str!("migrations/3_model_lists.sql"),
+];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
     prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled";
@@ -181,8 +138,7 @@ impl Store {
         let store = Self {
             db: turso::Builder::new_local(name).build().await?,
         };
-        let conn = store.connect()?;
-        conn.execute_batch(SCHEMA).await?;
+        migrate(&store.connect()?).await?;
         for file in [name.to_owned(), format!("{name}-wal")] {
             if Path::new(&file).exists() {
                 fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(failed)?;
@@ -549,10 +505,112 @@ fn duration(ms: i64) -> Duration {
 }
 
 /// A stored number of milliseconds since 1970 as a time.
+/// Runs the migrations that the database has not run yet, and records each. A database
+/// that ran more than this slopfarm knows comes from a newer one and is refused.
+async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS migrations (version INTEGER PRIMARY KEY, at INTEGER NOT NULL)",
+        (),
+    )
+    .await?;
+    let done = {
+        let mut rows = conn
+            .query("SELECT coalesce(max(version), 0) FROM migrations", ())
+            .await?;
+        rows.next()
+            .await?
+            .map(|row| row.get::<i64>(0))
+            .transpose()?
+            .unwrap_or_default()
+    };
+    if done > MIGRATIONS.len() as i64 {
+        return Err(turso::Error::Error(format!(
+            "the database ran migration {done}, but this slopfarm knows only {}",
+            MIGRATIONS.len()
+        )));
+    }
+    for (version, sql) in (1i64..).zip(MIGRATIONS).skip(done as usize) {
+        let tx = conn.unchecked_transaction().await?;
+        tx.execute_batch(sql).await?;
+        tx.execute(
+            "INSERT INTO migrations (version, at) VALUES (?1, ?2)",
+            (version, millis(SystemTime::now())),
+        )
+        .await?;
+        tx.commit().await?;
+        tracing::info!(version, "migrated the database");
+    }
+    Ok(())
+}
+
 pub(crate) fn time(ms: i64) -> SystemTime {
     UNIX_EPOCH + duration(ms)
 }
 
 pub(crate) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn migrations(store: &Store) -> Vec<i64> {
+        let conn = store.connect().unwrap();
+        let mut rows = conn
+            .query("SELECT version FROM migrations ORDER BY version", ())
+            .await
+            .unwrap();
+        let mut versions = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            versions.push(row.get::<i64>(0).unwrap());
+        }
+        versions
+    }
+
+    #[tokio::test]
+    async fn a_database_from_before_migrations_is_migrated_once() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-migrations-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        let _ = fs::remove_file(&path);
+        // The tables as the last slopfarm without migrations made them, with a request.
+        {
+            let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();
+            let conn = db.connect().unwrap();
+            conn.execute_batch(MIGRATIONS[0]).await.unwrap();
+            conn.execute(
+                "INSERT INTO requests (at, endpoint, model, provider, upstream_model, stream, status, \
+                 duration_ms, attempts, cost, throttled) VALUES (1, '/chat/completions', 'm', 'p', 'm', 0, 200, 5, 1, 0.5, 0)",
+                (),
+            )
+            .await
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let store = Store::open(&path).await.unwrap();
+            assert_eq!(migrations(&store).await, [1, 2, 3]);
+            let conn = store.connect().unwrap();
+            let mut rows = conn.query("SELECT cost, charged FROM requests", ()).await.unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(
+                (row.get::<f64>(0).unwrap(), row.get::<Option<f64>>(1).unwrap()),
+                (0.5, None)
+            );
+        }
+
+        // A newer slopfarm ran a migration that this one does not know.
+        let store = Store::open(&path).await.unwrap();
+        (store.connect().unwrap())
+            .execute("INSERT INTO migrations (version, at) VALUES (4, 0)", ())
+            .await
+            .unwrap();
+        drop(store);
+        let error = Store::open(&path).await.unwrap_err();
+        assert!(error.to_string().contains("ran migration 4"), "{error}");
+
+        let fresh = Store::open(&dir.join("fresh.db")).await.unwrap();
+        assert_eq!(migrations(&fresh).await, [1, 2, 3]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -281,7 +281,9 @@ none; so is one without a list price while the routing model has a budget.
 Larger inputs, at four characters a token, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
-again every 10 minutes. The dashboard shows how much the model is used, by the targets
+again every 10 minutes. The database keeps each list as it was fetched last: at start,
+the routing model answers from those at once while it fetches them again, and a list
+that cannot be fetched counts as the one stored. The dashboard shows how much the model is used, by the targets
 that answered, with what the requests cost and what they counted at list prices, and
 every candidate for requests without an effort: the effort it runs at, its benchmark or
 estimate, its cost per task, whether it can answer now, and how many conversations keep
@@ -328,6 +330,12 @@ the cost as it counts against budgets, multiplier included, and whether the answ
 throttled. Requests refused by a budget are recorded too. Prompts and answers are not
 stored. The dashboard reads this database. With `keep_days`, slopfarm deletes older
 records at start and every hour.
+
+The database's schema grows by migrations, SQL files in
+[`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.
+At start, slopfarm runs those the database has not run yet, each in a transaction, and
+records them in the table `migrations`. It refuses a database that a newer slopfarm
+migrated further, so that going back to an older version cannot damage it.
 
 ## Architecture
 

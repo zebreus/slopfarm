@@ -389,6 +389,68 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
 }
 
 #[tokio::test]
+async fn at_start_the_model_lists_stored_last_count() {
+    let seen = Seen::default();
+    let aa = serve(artificial_analysis(benchmarks())).await;
+    let go = serve(go("go-1", false, seen.clone())).await;
+    let config = |go: &str| {
+        format!(
+            r#"
+            [artificial_analysis]
+            api_key_file = "$DIR/aa.key"
+            base_url = "{}/api/v2"
+            [providers.go-1]
+            base_url = "{}/inference/go/openai/v1"
+            dialect = "opencode"
+            "#,
+            aa.trim_end_matches("/v1"),
+            go.trim_end_matches("/v1"),
+        )
+    };
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    let candidates = |setup: &Setup<Seen>| {
+        let recommended = setup.recommended.clone().unwrap();
+        async move {
+            let status = recommended.status().await.unwrap();
+            let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+            (targets, status.errors)
+        }
+    };
+    let first = Setup::new(seen.clone(), dir.clone(), &config(&go)).await;
+    let (fetched, errors) = candidates(&first).await;
+    assert_eq!(fetched, ["go-1/kimi-k3.1-pro", "go-1/minimax-m4"]);
+    assert!(errors.is_empty(), "{errors:?}");
+    // An hour later, the stored list is due to be fetched again.
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let millis = hour_ago.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    first.records().await;
+    let db = turso::Builder::new_local(dir.join("journal.db").to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    (db.connect().unwrap())
+        .execute("UPDATE model_lists SET fetched = ?1", (millis,))
+        .await
+        .unwrap();
+    drop(db);
+
+    // Started again while Go cannot be reached: the candidates are those of the list stored
+    // last at once, and stay so once fetching the list again failed.
+    let again = Setup::new(seen, dir, &config("http://127.0.0.1:9/v1")).await;
+    assert_eq!(candidates(&again).await, (fetched.clone(), Vec::new()));
+    let failed = loop {
+        let (targets, errors) = candidates(&again).await;
+        if !errors.is_empty() {
+            break (targets, errors);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    assert_eq!(failed.0, fetched);
+    assert!(failed.1[0].starts_with("go-1: "), "{:?}", failed.1);
+}
+
+#[tokio::test]
 async fn paid_models_past_their_budget_are_never_tried() {
     // Both Go accounts are used up, and the budget of OpenRouter's Kimi.
     let setup = setup(benchmarks(), &["go-1", "go-2"], false, 100.0).await;
