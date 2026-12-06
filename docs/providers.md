@@ -387,8 +387,12 @@ Fireworks document and the gateway emulates exactly.
   Go's limits. Go Plus and Go Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
-  `percent` and `resetsAt`, which slopfarm shows and skips Go at; they also count
-  what was used outside slopfarm. Free models, which do not draw on the allowance, are
+  `percent` and `resetsAt`, which slopfarm shows and skips Go at. With the monthly
+  limits of the model list, `go.monthly_usage.go` on the Go plan, slopfarm shows what is
+  left of each model: the 5 hours hold a fifth of the month and the week half of it, so
+  with 40 % of the 5 hours used, 12 % of the month is left, 1.80 USD of Kimi K3 at API
+  prices and 24 USD of GLM-5.3. The meters also count what was used outside
+  slopfarm. Free models, which do not draw on the allowance, are
   skipped too while a meter is used up. Zen reports no such limits.
 - Seen live on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: `n: 2` gets 400
   ("each request returns one choice"); `/completions` 404; `logprobs`, `stop`, both

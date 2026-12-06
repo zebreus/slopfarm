@@ -264,28 +264,28 @@ impl State {
                 .status()
                 .await
                 .into_iter()
-                .map(|p| LimitsRow {
-                    provider: p.provider,
-                    age: now.duration_since(p.at).unwrap_or_default().as_secs(),
-                    error: p.quota.as_ref().err().cloned(),
-                    windows: p.quota.map_or_else(
-                        |_| Vec::new(),
-                        |quota| {
-                            let windows = quota.windows.into_iter();
-                            windows
-                                .map(|w| WindowRow {
-                                    resets_in: w
-                                        .resets_at
-                                        .and_then(|at| at.duration_since(now).ok())
-                                        .map(|d| d.as_secs()),
-                                    name: w.name,
-                                    used: w.used,
-                                    detail: w.detail,
-                                    exhausted: w.exhausted,
-                                })
-                                .collect()
-                        },
-                    ),
+                .map(|p| {
+                    let quota = p.quota.as_ref().ok();
+                    LimitsRow {
+                        age: now.duration_since(p.at).unwrap_or_default().as_secs(),
+                        error: p.quota.as_ref().err().cloned(),
+                        windows: (quota.into_iter().flat_map(|q| &q.windows))
+                            .map(|w| WindowRow {
+                                name: w.name.clone(),
+                                used: w.used,
+                                detail: w.detail.clone(),
+                                resets_in: w
+                                    .resets_at
+                                    .and_then(|at| at.duration_since(now).ok())
+                                    .map(|d| d.as_secs()),
+                                exhausted: w.exhausted,
+                            })
+                            .collect(),
+                        models: (quota.into_iter().flat_map(|q| &q.models))
+                            .map(|m| (m.model.clone(), m.usd, m.window.clone()))
+                            .collect(),
+                        provider: p.provider,
+                    }
                 })
                 .collect(),
             cooling: self

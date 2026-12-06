@@ -191,13 +191,8 @@ impl Client {
 
     /// Lists the models of the API.
     pub async fn models(&self) -> Result<ModelList, Error> {
-        self.timed(async {
-            let response = self
-                .execute(Method::GET, &self.url("/models"), Full::default(), None)
-                .await?;
-            parse(&response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
-        })
-        .await
+        self.timed(async { parse(&self.get(&self.url("/models")).await?) })
+            .await
     }
 
     /// The usage limits of the key, if the provider reports them.
@@ -206,11 +201,19 @@ impl Client {
             return Ok(None);
         };
         self.timed(async {
-            let response = self.execute(Method::GET, &url, Full::default(), None).await?;
-            let body = response.into_body().collect().await.map_err(Error::Body)?.to_bytes();
-            api.read(&body, SystemTime::now()).map(Some)
+            let mut quota = api.read(&self.get(&url).await?, SystemTime::now())?;
+            if let Some(models) = api.models_url(&url) {
+                quota.models = api.read_models(&quota.windows, &self.get(&models).await?)?;
+            }
+            Ok(Some(quota))
         })
         .await
+    }
+
+    /// The body of a GET request.
+    async fn get(&self, url: &str) -> Result<Bytes, Error> {
+        let response = self.execute(Method::GET, url, Full::default(), None).await?;
+        Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
     }
 
     /// Passes a request about stored chat completions on, such as `GET /{id}/messages`

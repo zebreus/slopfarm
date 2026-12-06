@@ -13,7 +13,24 @@ use crate::{Dialect, Error};
 #[derive(Debug, Clone, Default)]
 pub struct Quota {
     pub windows: Vec<Window>,
+    /// What the limits leave of each model, where one allowance prices models
+    /// differently, as OpenCode Go's does; by model.
+    pub models: Vec<ModelLeft>,
 }
+
+/// What the limits of a key leave of a model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelLeft {
+    pub model: String,
+    /// What can still be used of the model, at its API price in USD.
+    pub usd: f64,
+    /// The window that leaves the least.
+    pub window: String,
+}
+
+/// OpenCode Go's windows, in the order of its meters, with their shares of the monthly
+/// allowance.
+const GO_WINDOWS: [(&str, f64); 3] = [("5 hours", 0.2), ("week", 0.5), ("month", 1.0)];
 
 /// One usage limit of a key.
 #[derive(Debug, Clone)]
@@ -72,19 +89,17 @@ impl Api {
         let windows = match self {
             Self::OpenCodeGo => {
                 let GoUsage { usage } = parse(body)?;
-                let window = |name: &str, meter: GoMeter| Window {
-                    name: name.into(),
-                    used: meter.percent / 100.0,
-                    detail: None,
-                    resets_at: rfc3339(&meter.resets_at),
-                    exhausted: meter.status == "rate-limited",
-                    limits: |_| true,
-                };
-                vec![
-                    window("5 hours", usage.rolling),
-                    window("week", usage.weekly),
-                    window("month", usage.monthly),
-                ]
+                let meters = [usage.rolling, usage.weekly, usage.monthly];
+                (GO_WINDOWS.iter().zip(meters))
+                    .map(|((name, _), meter)| Window {
+                        name: (*name).into(),
+                        used: meter.percent / 100.0,
+                        detail: None,
+                        resets_at: rfc3339(&meter.resets_at),
+                        exhausted: meter.status == "rate-limited",
+                        limits: |_| true,
+                    })
+                    .collect()
             }
             Self::MiniMaxPlan => {
                 let remains: Remains = parse(body)?;
@@ -120,7 +135,44 @@ impl Api {
                 budget.into_iter().chain(free).collect()
             }
         };
-        Ok(Quota { windows })
+        Ok(Quota {
+            windows,
+            models: Vec::new(),
+        })
+    }
+
+    /// The URL of what else the limits need: OpenCode Go's model list, with each model's
+    /// monthly limit.
+    pub(crate) fn models_url(self, url: &str) -> Option<String> {
+        matches!(self, Self::OpenCodeGo).then(|| url.replace("/v1/usage", "/v1/models"))
+    }
+
+    /// What the windows leave of each chat model in the model list: the share of the
+    /// month that the tightest window leaves, times the model's monthly limit, the API
+    /// price of using only that model for the whole month on the Go plan. Free models
+    /// have no limit and are left out.
+    pub(crate) fn read_models(self, windows: &[Window], body: &[u8]) -> Result<Vec<ModelLeft>, Error> {
+        let GoModels { data } = parse(body)?;
+        let left = |((name, share), window): (&(&'static str, f64), &Window)| match window.exhausted {
+            true => (0.0, *name),
+            false => (share * (1.0 - window.used).max(0.0), *name),
+        };
+        let (share, window) = (GO_WINDOWS.iter().zip(windows))
+            .map(left)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((1.0, "month"));
+        let mut models: Vec<_> = (data.into_iter())
+            .filter(|m| m.kind == "chat")
+            .filter_map(|m| {
+                Some(ModelLeft {
+                    usd: share * m.go?.monthly_usage?.go?,
+                    model: m.id,
+                    window: window.into(),
+                })
+            })
+            .collect();
+        models.sort_by(|a, b| a.model.cmp(&b.model));
+        Ok(models)
     }
 }
 
@@ -142,6 +194,30 @@ struct GoMeter {
     status: String,
     percent: f64,
     resets_at: String,
+}
+
+#[derive(Deserialize)]
+struct GoModels {
+    data: Vec<GoModel>,
+}
+
+#[derive(Deserialize)]
+struct GoModel {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    go: Option<GoPlans>,
+}
+
+/// A model's monthly limit on each Go plan, if it has one.
+#[derive(Deserialize)]
+struct GoPlans {
+    monthly_usage: Option<GoLimits>,
+}
+
+#[derive(Deserialize)]
+struct GoLimits {
+    go: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +384,39 @@ mod tests {
             Some(UNIX_EPOCH + Duration::from_secs(1_796_601_600))
         );
         assert!(windows[0].limits("kimi-k3"));
+    }
+
+    #[test]
+    fn opencode_go_leaves_each_model_its_share() {
+        let meter = |status, percent| serde_json::json!({"status": status, "percent": percent, "resetsAt": "2026-12-07T00:00:00.000Z"});
+        let usage = serde_json::json!({"usage": {"rolling": meter("ok", 40), "weekly": meter("ok", 10), "monthly": meter("ok", 5)}});
+        let windows = read(Api::OpenCodeGo, usage);
+        let model = |id: &str, kind: &str, go: serde_json::Value| serde_json::json!({"id": id, "type": kind, "go": {"monthly_usage": go, "zdr": true}});
+        let list = serde_json::json!({"object": "list", "data": [
+            model("kimi-k3", "chat", serde_json::json!({"go": 15, "go-plus": 60, "go-teams": 20})),
+            model("glm-5.3", "chat", serde_json::json!({"go": 200, "go-plus": 400, "go-teams": 205})),
+            model("beam-contributor", "chat", serde_json::Value::Null),
+            model("text-embedding-3-small", "embedding", serde_json::json!({"go": 10})),
+        ]});
+        let models = Api::OpenCodeGo
+            .read_models(&windows, list.to_string().as_bytes())
+            .unwrap();
+        let seen: Vec<_> = models.iter().map(|m| (m.model.as_str(), m.window.as_str())).collect();
+        assert_eq!(
+            seen,
+            [("glm-5.3", "5 hours"), ("kimi-k3", "5 hours")],
+            "chat models with a limit"
+        );
+        // 60% of the 5 hours are left, which are a fifth of the month.
+        assert!((models[1].usd - 15.0 * 0.2 * 0.6).abs() < 1e-9, "{}", models[1].usd);
+        assert!((models[0].usd - 200.0 * 0.12).abs() < 1e-9, "{}", models[0].usd);
+
+        let mut used_up = windows;
+        used_up[1].exhausted = true;
+        let models = Api::OpenCodeGo
+            .read_models(&used_up, list.to_string().as_bytes())
+            .unwrap();
+        assert_eq!((models[0].usd, models[0].window.as_str()), (0.0, "week"));
     }
 
     #[test]

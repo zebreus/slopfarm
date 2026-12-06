@@ -292,6 +292,23 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                             }
                                         }
                                     }
+                                    if !l.models.is_empty() {
+                                        details {
+                                            summary { class: "muted", "left per model, at API prices" }
+                                            table {
+                                                thead { tr { th { "Model" } th { class: "num", "Left" } th { "Tightest window" } } }
+                                                tbody {
+                                                    for (model, left, window) in l.models {
+                                                        tr { key: "{model}",
+                                                            td { code { "{model}" } }
+                                                            td { class: "num", {usd(left)} }
+                                                            td { class: "muted", "{window}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

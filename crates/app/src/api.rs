@@ -59,6 +59,9 @@ pub struct LimitsRow {
     /// Why they could not be read.
     pub error: Option<String>,
     pub windows: Vec<WindowRow>,
+    /// What the limits leave of each model, at its API price in USD, with the window that
+    /// leaves the least; for OpenCode Go.
+    pub models: Vec<(String, f64, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

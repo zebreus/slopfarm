@@ -194,7 +194,9 @@ free-model requests per day. slopfarm reads them at most once a minute, and agai
 a provider refused a request, so they also count what was used outside slopfarm. A
 target whose provider reports its limit for the model used up is skipped like one past
 its budget; a request for that model alone gets `429` with `code: "quota_exceeded"` and
-a `Retry-After` for when the limit resets. The dashboard shows each provider's limits.
+a `Retry-After` for when the limit resets. The dashboard shows each provider's limits,
+and for OpenCode Go what they leave of each model: the share of the month that the
+tightest window leaves, times the model's monthly limit, in USD at API prices.
 
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
