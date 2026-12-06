@@ -383,6 +383,22 @@ and an empty `tools` list.
   for 10 minutes, as after a 502; a request for it alone is still tried.
 - Ablitron passes requests on to an inference provider it does not name, and makes no
   claim of zero retention.
+- Configure it into `slopfarm/dangerously-skip-refusals` alone, on its plan. Artificial
+  Analysis does not list its models, so rate Pro like GLM-5.3; Core, without a rating,
+  is no candidate. Pro then runs at GLM-5.3's best setting, `max` on 2026-12-07, unless
+  the request asks for an effort:
+
+  ```toml
+  [providers.ablitron]
+  base_url = "https://ablitron.com/v1"
+  api_key_file = "/run/secrets/ablitron"
+  plan = true
+  cost_multiplier = { estimated = 0.87 }
+  routing_models = ["slopfarm/dangerously-skip-refusals"]
+
+  [artificial_analysis.ratings]
+  "ablitron-pro" = { like = "glm-5.3", points = -2 }
+  ```
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
 
