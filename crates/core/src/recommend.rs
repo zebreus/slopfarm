@@ -1,15 +1,18 @@
-//! The routing model `slopfarm/recommended-option`. Of the models that the providers
-//! offer and Artificial Analysis scores over 40 at their best setting, it picks a free
-//! one before one on a plan before one paid by use. Free ones go by score, since free
-//! tiers limit requests, not tokens; the others by what one task of the Intelligence
-//! Index would cost.
+//! The routing models `slopfarm/recommended-option` and
+//! `slopfarm/dangerously-skip-refusals`. Each picks among the models of the providers
+//! that name it, of those that Artificial Analysis scores at their best setting: over 40
+//! for the recommended option, whatever the score for the other. It picks a free one
+//! before one on a plan before one paid by use. Free ones go by score, since free tiers
+//! limit requests, not tokens; the others by what one task of the Intelligence Index
+//! would cost.
 //! A model's best setting is the one that Artificial Analysis measured and its provider
 //! takes with the highest score, the cheaper of two. A model runs there, unless the
 //! consumer asks for an effort: then at that one, or the nearest its provider takes.
 //! A conversation keeps its model while the provider's prompt cache lasts; after
 //! that it gets a new random pick among the best. Requests take at most 350,000 tokens of
 //! input. Answers name the model and count against the routing model's budgets the same
-//! whichever provider answers: by its name at every provider, at its list price.
+//! whichever provider answers: by its name at every provider, at its list price. Each
+//! routing model has its own catalog and pins.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -17,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort, Value};
 use slopfarm_upstream::{Feature, Offer, Price, Wire};
@@ -30,11 +33,39 @@ use crate::journal::{Store, millis, time};
 use crate::pricing::Prices;
 use crate::quota::Quotas;
 
-pub const RECOMMENDED: &str = "slopfarm/recommended-option";
-/// The Intelligence Index that a model must score more than.
-const MIN_INTELLIGENCE: f64 = 40.0;
+/// A routing model: a name below `slopfarm/` that picks a provider's model for each
+/// conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RoutingModel {
+    /// The best models for the money.
+    #[serde(rename = "slopfarm/recommended-option")]
+    Recommended,
+    /// The models of providers that answer what other models refuse, whatever they score.
+    #[serde(rename = "slopfarm/dangerously-skip-refusals")]
+    SkipRefusals,
+}
+
+impl RoutingModel {
+    pub const ALL: [Self; 2] = [Self::Recommended, Self::SkipRefusals];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recommended => "slopfarm/recommended-option",
+            Self::SkipRefusals => "slopfarm/dangerously-skip-refusals",
+        }
+    }
+
+    /// The Intelligence Index that its models must score more than; `None` for any score.
+    pub fn floor(self) -> Option<f64> {
+        match self {
+            Self::Recommended => Some(40.0),
+            Self::SkipRefusals => None,
+        }
+    }
+}
+
 /// The most tokens of input a request may take; models must take at least as many.
-pub(crate) const MAX_INPUT_TOKENS: u64 = 350_000;
+const MAX_INPUT_TOKENS: u64 = 350_000;
 /// How long a conversation keeps its model after its last request: the shortest common
 /// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
 const PINNED: Duration = Duration::from_secs(5 * 60);
@@ -69,7 +100,7 @@ pub enum Tier {
     Usage,
 }
 
-/// A provider's model that Artificial Analysis scores over 40 at its best setting.
+/// A provider's model that a routing model may pick.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     pub provider: Arc<str>,
@@ -210,10 +241,10 @@ struct Seller {
 }
 
 /// The providers' models that take 350,000 tokens and that Artificial Analysis scores
-/// over 40 at their best setting: of the settings it measured and the provider takes, the
-/// one with the highest score, the cheaper of two. A provider takes the model's default,
-/// and the efforts its list names, or every effort if the list names none.
-fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Candidate> {
+/// over `floor` at their best setting: of the settings it measured and the provider takes,
+/// the one with the highest score, the cheaper of two. A provider takes the model's
+/// default, and the efforts its list names, or every effort if the list names none.
+fn catalog(benchmarks: &[Benchmark], floor: Option<f64>, sellers: &[Seller]) -> Vec<Candidate> {
     let scored = by_model(benchmarks);
     let mut candidates = Vec::new();
     for seller in sellers {
@@ -231,7 +262,8 @@ fn catalog(benchmarks: &[Benchmark], sellers: &[Seller]) -> Vec<Candidate> {
                     .total_cmp(&score(b))
                     .then(by_cost(b.cost_per_task, a.cost_per_task))
             });
-            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| score(benchmark) > MIN_INTELLIGENCE) {
+            let floor = floor.unwrap_or(f64::NEG_INFINITY);
+            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| score(benchmark) > floor) {
                 candidates.push(seller.priced(offer, name, benchmark, effort.clone()));
             }
         }
@@ -411,20 +443,28 @@ impl Pins {
     }
 }
 
-/// The routing model, for the gateway and the dashboard.
+/// A routing model, for the gateway and the dashboard.
 #[derive(Debug, Clone)]
 pub struct Recommender(Arc<Inner>);
 
+/// What every routing model reads, shared with the gateway.
+#[derive(Debug, Clone)]
+pub(crate) struct Shared {
+    pub(crate) prices: Prices,
+    pub(crate) benchmarks: Benchmarks,
+    pub(crate) quotas: Arc<Quotas>,
+    pub(crate) budgets: Arc<Budgets>,
+    pub(crate) cooldowns: Arc<Cooldowns>,
+    /// Where the budgets' spending from before the start is, and the model lists.
+    pub(crate) store: Store,
+}
+
 #[derive(Debug)]
 struct Inner {
+    model: RoutingModel,
+    /// The providers that name it.
     providers: Vec<Arc<Provider>>,
-    prices: Prices,
-    benchmarks: Benchmarks,
-    quotas: Arc<Quotas>,
-    budgets: Arc<Budgets>,
-    cooldowns: Arc<Cooldowns>,
-    /// Where the budgets' spending from before the start is.
-    store: Store,
+    shared: Shared,
     catalog: Mutex<Catalog>,
     /// Held while the catalog is built, so that only one build runs.
     building: tokio::sync::Mutex<()>,
@@ -439,7 +479,7 @@ struct Catalog {
     errors: Vec<String>,
 }
 
-/// The routing model as it stands.
+/// A routing model as it stands.
 #[derive(Debug, Clone)]
 pub struct RecommendedStatus {
     /// When the candidates were worked out.
@@ -461,27 +501,27 @@ pub struct CandidateStatus {
 }
 
 impl Recommender {
-    pub(crate) fn new(
-        providers: Vec<Arc<Provider>>,
-        prices: Prices,
-        benchmarks: Benchmarks,
-        quotas: Arc<Quotas>,
-        budgets: Arc<Budgets>,
-        cooldowns: Arc<Cooldowns>,
-        store: Store,
-    ) -> Self {
+    /// The routing model `model` over the providers that name it.
+    pub(crate) fn new(model: RoutingModel, providers: Vec<Arc<Provider>>, shared: Shared) -> Self {
         Self(Arc::new(Inner {
+            model,
             providers,
-            prices,
-            benchmarks,
-            quotas,
-            budgets,
-            cooldowns,
-            store,
+            shared,
             catalog: Mutex::default(),
             building: tokio::sync::Mutex::new(()),
             pins: Pins::default(),
         }))
+    }
+
+    pub fn model(&self) -> RoutingModel {
+        self.0.model
+    }
+
+    /// Its entry in the model list, with the input it takes.
+    pub(crate) fn listed(&self) -> Model {
+        let mut model = Model::new(self.0.model.name(), "slopfarm");
+        model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
+        model
     }
 
     /// The targets to try for a request that asks for an effort, or for none, in order.
@@ -490,10 +530,11 @@ impl Recommender {
         request: &impl Wire,
         asked: Option<ReasoningEffort>,
     ) -> Result<Vec<Target>, Error> {
+        let name = self.0.model.name();
         let tokens = input_tokens(request);
         if tokens > MAX_INPUT_TOKENS {
             let mut error = Error::bad_request(format!(
-                "the input takes about {tokens} tokens; {RECOMMENDED} takes at most {MAX_INPUT_TOKENS}"
+                "the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}"
             ))
             .with_code("context_length_exceeded");
             error.body.param = Some("messages".into());
@@ -512,9 +553,9 @@ impl Recommender {
         );
         let Some(first) = ranked.first() else {
             let errors = self.0.lock().errors.join("; ");
-            let message = format!(
-                "no model for {RECOMMENDED} scores over {MIN_INTELLIGENCE} and takes {MAX_INPUT_TOKENS} tokens. {errors}"
-            );
+            let over = (self.0.model.floor()).map_or(String::new(), |floor| format!(" over {floor}"));
+            let message =
+                format!("no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens. {errors}");
             return Err(
                 Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
             );
@@ -569,19 +610,19 @@ impl Recommender {
     fn usability(&self, candidate: &Candidate, now: SystemTime) -> Usability {
         let target = candidate.target();
         let provider = self.0.providers.iter().find(|p| p.name == candidate.provider);
-        if let Some(window) = provider.and_then(|p| self.0.quotas.used_up(p, &candidate.model)) {
+        if let Some(window) = provider.and_then(|p| self.0.shared.quotas.used_up(p, &candidate.model)) {
             return Usability::Unusable {
                 until: window.resets_at,
                 reason: format!("limit used up: {}", window.name),
             };
         }
-        if let Err(exceeded) = self.0.budgets.admit(Layer::Upstream, &target, now) {
+        if let Err(exceeded) = self.0.shared.budgets.admit(Layer::Upstream, &target, now) {
             return Usability::Unusable {
                 until: Some(now + exceeded.retry),
                 reason: format!("budget used up: {}", exceeded.pattern),
             };
         }
-        match self.0.cooldowns.of(&target, now) {
+        match self.0.shared.cooldowns.of(&target, now) {
             Some(cooldown) => Usability::Unusable {
                 until: Some(cooldown.until),
                 reason: format!("failed recently: {}", cooldown.reason),
@@ -594,7 +635,8 @@ impl Recommender {
     /// old. At first it comes from the model lists stored last, else the first build is
     /// waited for. Loads the budgets' spending, which usability needs.
     async fn candidates(&self) -> Result<Vec<Candidate>, turso::Error> {
-        self.0.budgets.load(&self.0.store).await?;
+        let Shared { budgets, store, .. } = &self.0.shared;
+        budgets.load(store).await?;
         let built = self.0.lock().built;
         match built {
             None if self.restore().await => self.refresh(),
@@ -604,7 +646,7 @@ impl Recommender {
         }
         let candidates = self.0.lock().candidates.clone();
         // A budget of the routing model charges list prices; a model without is no candidate.
-        let budgeted = self.0.budgets.limit(Layer::Downstream, RECOMMENDED);
+        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
         Ok((candidates.iter())
             .filter(|candidate| candidate.price.is_some() || !budgeted)
             .cloned()
@@ -625,13 +667,13 @@ impl Recommender {
             return;
         }
         let lists = join_all(self.0.providers.iter().map(|p| async move {
-            self.0.prices.fetched().ready(p).await;
+            self.0.shared.prices.fetched().ready(p).await;
             (p, list_models(p).await)
         }))
         .await;
         let now = SystemTime::now();
         let mut errors = Vec::new();
-        let mut stored = (stored_lists(&self.0.store).await)
+        let mut stored = (stored_lists(&self.0.shared.store).await)
             .inspect_err(|e| errors.push(format!("cannot read the stored model lists: {e}")))
             .unwrap_or_default();
         let mut models = Vec::new();
@@ -639,7 +681,7 @@ impl Recommender {
             let name = &*provider.name;
             match list {
                 Ok(list) => {
-                    if let Err(e) = store_list(&self.0.store, name, now, &list).await {
+                    if let Err(e) = store_list(&self.0.shared.store, name, now, &list).await {
                         errors.push(format!("cannot store the model list of {name}: {e}"));
                     }
                     models.push(list);
@@ -653,24 +695,21 @@ impl Recommender {
         self.assemble(models, errors, now).await;
     }
 
-    /// Works out the candidates from the model lists stored last, if any are, so that the
-    /// routing model answers at start before the lists are fetched again. They count as
-    /// built when the oldest was fetched.
+    /// Works out the candidates from the model lists of its providers stored last, if any
+    /// are, so that the routing model answers at start before the lists are fetched again.
+    /// They count as built when the oldest was fetched.
     async fn restore(&self) -> bool {
         let _building = self.0.building.lock().await;
         if self.0.lock().built.is_some() {
             return true;
         }
-        let Some(mut stored) = (stored_lists(&self.0.store).await.ok()).filter(|lists| !lists.is_empty()) else {
+        let mut stored = stored_lists(&self.0.shared.store).await.unwrap_or_default();
+        let lists: Vec<_> = (self.0.providers.iter()).map(|p| stored.remove(&*p.name)).collect();
+        let Some(oldest) = lists.iter().flatten().map(|(fetched, _)| *fetched).min() else {
             return false;
         };
-        let oldest = stored
-            .values()
-            .map(|(fetched, _)| *fetched)
-            .min()
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        let models = (self.0.providers.iter())
-            .map(|p| stored.remove(&*p.name).map(|(_, list)| list).unwrap_or_default())
+        let models = (lists.into_iter())
+            .map(|list| list.map(|(_, models)| models).unwrap_or_default())
             .collect();
         self.assemble(models, Vec::new(), oldest).await;
         true
@@ -679,7 +718,13 @@ impl Recommender {
     /// Works out the candidates from the benchmarks and each provider's model list, in the
     /// order of the providers.
     async fn assemble(&self, models: Vec<Vec<Model>>, errors: Vec<String>, built: SystemTime) {
-        let benchmarks = self.0.benchmarks.status().await;
+        let Shared {
+            prices,
+            benchmarks,
+            budgets,
+            ..
+        } = &self.0.shared;
+        let benchmarks = benchmarks.status().await;
         let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
             .map(|(provider, models)| {
                 let efforts = (provider.client.get().capabilities()).supports(Feature::ReasoningEffort);
@@ -689,11 +734,11 @@ impl Recommender {
                     if !efforts {
                         offer.efforts = Some(Vec::new());
                     }
-                    let price = self.0.prices.of(&provider.name, provider.dialect, &offer.model);
+                    let price = prices.of(&provider.name, provider.dialect, &offer.model);
                     // The gateway refuses a request when a budget counts a target whose
                     // cost it cannot tell, so such a model is no candidate.
                     let target = format!("{}/{}", provider.name, offer.model);
-                    let counted = self.0.budgets.limit(Layer::Upstream, &target);
+                    let counted = budgets.limit(Layer::Upstream, &target);
                     if counted && price.is_none() && !provider.dialect.reports_costs() {
                         return None;
                     }
@@ -711,7 +756,7 @@ impl Recommender {
                 }
             })
             .collect();
-        let candidates = Arc::new(catalog(&benchmarks.models, &sellers));
+        let candidates = Arc::new(catalog(&benchmarks.models, self.0.model.floor(), &sellers));
         let mut catalog = self.0.lock();
         catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
             .chain(errors)
@@ -900,7 +945,7 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
-        catalog(&benchmarks, &[go, minimax, router])
+        catalog(&benchmarks, RoutingModel::Recommended.floor(), &[go, minimax, router])
     }
 
     #[test]
@@ -961,7 +1006,7 @@ mod tests {
             7.06,
             (4.0, 20.0),
         )];
-        assert!(catalog(&benchmarks, &[go]).is_empty());
+        assert!(catalog(&benchmarks, None, &[go]).is_empty());
     }
 
     #[test]
@@ -1025,7 +1070,7 @@ mod tests {
                 ],
             ),
         ];
-        let best: Vec<_> = (catalog(&benchmarks, &sellers).into_iter())
+        let best: Vec<_> = (catalog(&benchmarks, RoutingModel::Recommended.floor(), &sellers).into_iter())
             .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
             .collect();
         let setting = |target: &str, effort: Option<&str>, benchmark: &str| {
@@ -1045,6 +1090,36 @@ mod tests {
                 setting("q/kimi-k3.1-pro", None, "Kimi K3.1 Pro"),
             ],
             "GPT-6.1 Terra scores 40 at best"
+        );
+    }
+
+    #[test]
+    fn each_routing_model_takes_the_scores_over_its_floor() {
+        let benchmarks = [
+            benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4)),
+            Benchmark {
+                intelligence: None,
+                ..benchmark("Unscored", "unscored", 0.0, 1.0, (1.0, 1.0))
+            },
+        ];
+        let seller = Seller {
+            provider: "p".into(),
+            plan: true,
+            multiplier: 1.0,
+            offers: vec![
+                offer("glm-5.3", Some((1.4, 4.4)), None, None),
+                offer("unscored", Some((1.0, 1.0)), None, None),
+            ],
+        };
+        let targets = |model: RoutingModel| {
+            let candidates = catalog(&benchmarks, model.floor(), std::slice::from_ref(&seller));
+            candidates.iter().map(Candidate::target).collect::<Vec<_>>()
+        };
+        assert!(targets(RoutingModel::Recommended).is_empty(), "32 is not over 40");
+        assert_eq!(
+            targets(RoutingModel::SkipRefusals),
+            ["p/glm-5.3"],
+            "whatever the score, but not without one"
         );
     }
 

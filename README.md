@@ -33,8 +33,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   provider that the client may use.
 - `GET /`: the dashboard.
 
-A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or
-`slopfarm/recommended-option`, which picks a model for each conversation (see below).
+A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
+routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,
+which picks a model for each conversation (see below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
 `<provider>/<model>`. Every request that reaches a provider takes the same path:
@@ -102,6 +103,7 @@ idle_timeout = 300                          # seconds a stream may be silent
 # dialect = "openrouter"                    # detected from base_url; see docs/providers.md
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
+# routing_models = []                       # default: ["slopfarm/recommended-option"]
 
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
@@ -248,9 +250,17 @@ longer listed keeps its last value times the ratios of every change since.
 api_key_file = "/run/secrets/artificial-analysis"
 ```
 
-With the benchmarks, slopfarm also offers the model `slopfarm/recommended-option`. It
-picks among the providers' models that Artificial Analysis scores over 40 in its
-Intelligence Index at their best setting, and that take 350,000 tokens of input.
+With the benchmarks, slopfarm also offers routing models. Each picks among the models of
+the providers that name it in `routing_models`, of those that Artificial Analysis scores
+in its Intelligence Index at their best setting and that take 350,000 tokens of input:
+- `slopfarm/recommended-option` takes models that score over 40. It is the one a
+  provider names if `routing_models` is not set.
+- `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of
+  models that answer what others refuse, such as Ablitron's.
+
+`routing_models = []` keeps a provider out of both, such as one paid by use that only
+aliases should reach. A routing model that no provider names does not exist. Each has
+its own candidates, conversations and budgets; everything else below applies to both.
 Free models come first, the best score first, since free tiers limit requests rather
 than tokens. Then come models on a plan, then models paid by use, each group the
 cheapest per task first: what one task of the index would cost on that target. That is
@@ -293,8 +303,8 @@ out.
 
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
-as `cost` what the request counted against the budgets of `slopfarm/recommended-option`,
-with no fields of the provider's own. Those budgets count every model at its list price,
+as `cost` what the request counted against the budgets of the routing model, with no
+fields of the provider's own. Those budgets count every model at its list price,
 free ones too, so that consumers cannot use up free models at once: Artificial
 Analysis's price, else the provider's, with cached input at a tenth of input. Upstream
 budgets count what requests cost. A model is left out whose cost an upstream budget
@@ -306,17 +316,24 @@ part, get `400` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes. The database keeps each list as it was fetched last: at start,
 the routing model answers from those at once while it fetches them again, and a list
-that cannot be fetched counts as the one stored. The dashboard shows how much the model
-is used, by the targets that answered, with their token shares, their speed, what the
-requests cost and what they counted at list prices, and every candidate: the effort and
-benchmark of its best setting, its cost per task there, whether it can answer now, and
-how many conversations keep it.
+that cannot be fetched counts as the one stored. The dashboard shows each routing model:
+how much it is used, by the targets that answered, with their token shares, their speed,
+what the requests cost and what they counted at list prices, and every candidate: the
+effort and benchmark of its best setting, its cost per task there, whether it can answer
+now, and how many conversations keep it. The Providers card shows which routing models
+name each provider.
 
 ```toml
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
 api_key_file = "/run/secrets/minimax-plan"
 plan = true                                 # a subscription: before models paid by use
+
+[providers.ablitron]
+base_url = "https://ablitron.com/v1"
+api_key_file = "/run/secrets/ablitron"
+plan = true
+routing_models = ["slopfarm/dangerously-skip-refusals"]  # not the recommended option
 ```
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;

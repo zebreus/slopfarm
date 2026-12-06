@@ -24,7 +24,7 @@ use crate::journal::{Journal, Record, Store};
 use crate::meter::{Metered, Ticket};
 use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
-use crate::recommend::{MAX_INPUT_TOKENS, RECOMMENDED, Recommender};
+use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::secret::{Watched, create_key};
 
 /// How long listing the models of one provider may take.
@@ -47,8 +47,9 @@ pub struct Gateway {
     cooldowns: Arc<Cooldowns>,
     prices: Prices,
     benchmarks: Option<Benchmarks>,
-    /// The routing model, if the benchmarks of Artificial Analysis are configured.
-    recommender: Option<Recommender>,
+    /// The routing models that some provider names, if the benchmarks of Artificial
+    /// Analysis are configured.
+    routers: Vec<Recommender>,
 }
 
 /// The clients by API key.
@@ -177,17 +178,24 @@ impl Gateway {
         let prices = Prices::new(config.prices.clone());
         let benchmarks = (config.artificial_analysis.as_ref())
             .map(|aa| Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()));
-        let recommender = benchmarks.clone().map(|benchmarks| {
-            Recommender::new(
-                providers.values().cloned().collect(),
-                prices.clone(),
-                benchmarks,
-                quotas.clone(),
-                budgets.clone(),
-                cooldowns.clone(),
-                store.clone(),
-            )
+        let shared = benchmarks.clone().map(|benchmarks| Shared {
+            prices: prices.clone(),
+            benchmarks,
+            quotas: quotas.clone(),
+            budgets: budgets.clone(),
+            cooldowns: cooldowns.clone(),
+            store: store.clone(),
         });
+        let routers = (RoutingModel::ALL.into_iter())
+            .filter_map(|model| {
+                let shared = shared.clone()?;
+                let named: Vec<_> = (config.providers.iter())
+                    .filter(|(_, provider)| provider.routing_models.contains(&model))
+                    .map(|(name, _)| providers[name].clone())
+                    .collect();
+                (!named.is_empty()).then(|| Recommender::new(model, named, shared))
+            })
+            .collect();
         Ok(Self {
             providers,
             aliases: aliases(config)?,
@@ -200,7 +208,7 @@ impl Gateway {
             quotas,
             cooldowns,
             benchmarks,
-            recommender,
+            routers,
             prices,
         })
     }
@@ -226,6 +234,11 @@ impl Gateway {
                 .collect());
         }
         self.direct(model).ok_or_else(|| model_not_found(model))
+    }
+
+    /// The routing model of this name, if some provider names it.
+    fn router(&self, model: &str) -> Option<&Recommender> {
+        self.routers.iter().find(|router| router.model().name() == model)
     }
 
     /// The provider of a `<provider>/<model>`, with its model name.
@@ -544,14 +557,14 @@ impl<E: Emulate> Generate<E> for Gateway {
         );
         let prepared = async {
             permit(caller.as_ref(), &model)?;
-            // The routing model sends its targets an effort of its own: the consumer's, in
+            // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
-            let (targets, asked) = match &self.recommender {
-                Some(recommender) if model == RECOMMENDED => {
+            let (targets, asked) = match self.router(&model) {
+                Some(router) => {
                     let asked = request.take_reasoning();
-                    (recommender.route(&request, asked.clone().flatten()).await?, asked)
+                    (router.route(&request, asked.clone().flatten()).await?, asked)
                 }
-                _ => (self.route(&model)?, None),
+                None => (self.route(&model)?, None),
             };
             let (pace, hidden) = self.prepare(&model, &targets, &mut request).await?;
             Ok((targets, asked, pace, hidden))
@@ -787,9 +800,9 @@ impl Gateway {
         self.benchmarks.clone()
     }
 
-    /// The routing model `slopfarm/recommended-option`, if the benchmarks are configured.
-    pub fn recommended(&self) -> Option<Recommender> {
-        self.recommender.clone()
+    /// The routing models that some provider names, if the benchmarks are configured.
+    pub fn routers(&self) -> Vec<Recommender> {
+        self.routers.clone()
     }
 
     /// The prices that providers publish for their keys, for the dashboard.
@@ -980,7 +993,7 @@ impl Service for Gateway {
             .keys()
             .filter(|alias| !alias.contains('*'))
             .map(|alias| Model::new(alias, "slopfarm"))
-            .chain(self.recommender.as_ref().map(|_| recommended()));
+            .chain(self.routers.iter().map(Recommender::listed));
         // Internal clients also see each provider's models under `internal/`.
         let internal = caller.as_ref().is_some_and(|c| c.internal);
         let direct: Vec<_> = (listed.iter())
@@ -1002,8 +1015,8 @@ impl Service for Gateway {
 
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
         permit(caller.as_ref(), &id)?;
-        if self.recommender.is_some() && id == RECOMMENDED {
-            return Ok(recommended());
+        if let Some(router) = self.router(&id) {
+            return Ok(router.listed());
         }
         if self.aliases.contains_key(&id) {
             return Ok(Model::new(id, "slopfarm"));
@@ -1061,13 +1074,6 @@ impl Service for Gateway {
             None => answer,
         })
     }
-}
-
-/// The routing model in the model list, with the input it takes.
-fn recommended() -> Model {
-    let mut model = Model::new(RECOMMENDED, "slopfarm");
-    model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
-    model
 }
 
 pub(crate) async fn list_models(provider: &Provider) -> Result<Vec<Model>, Error> {

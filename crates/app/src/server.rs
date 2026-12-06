@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use axum::Extension;
 use dioxus::cli_config;
 use slopfarm_core::{
-    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Place, RECOMMENDED,
-    Recommender, Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Place, Recommender,
+    Source, Spending, Store, Tier, Usability,
 };
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -138,7 +138,7 @@ pub struct State {
     limits: Limits,
     fetched: FetchedPrices,
     benchmarks: Option<Benchmarks>,
-    recommended: Option<Recommender>,
+    routers: Vec<Recommender>,
     setup: Setup,
 }
 
@@ -179,6 +179,8 @@ impl State {
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
+                    plan: p.plan,
+                    routing_models: p.routing_models.iter().map(|m| m.name().into()).collect(),
                 })
                 .collect(),
             aliases: config
@@ -196,7 +198,7 @@ impl State {
             limits: gateway.limits(),
             fetched: gateway.fetched_prices(),
             benchmarks: gateway.benchmarks(),
-            recommended: gateway.recommended(),
+            routers: gateway.routers(),
             setup,
         }
     }
@@ -312,9 +314,12 @@ impl State {
                 Some(benchmarks) => Some(benchmarks_view(benchmarks, now).await),
                 None => None,
             },
-            recommended: match &self.recommended {
-                Some(recommender) => Some(self.recommended_view(recommender, now, day).await?),
-                None => None,
+            routing_models: {
+                let mut views = Vec::new();
+                for router in &self.routers {
+                    views.push(self.recommended_view(router, now, day).await?);
+                }
+                views
             },
             hidden: self.store.hidden_secrets().await?,
             bodies: {
@@ -372,17 +377,19 @@ impl State {
 }
 
 impl State {
-    /// The routing model for the dashboard: its usage and its candidates.
+    /// A routing model for the dashboard: its usage and its candidates.
     async fn recommended_view(
         &self,
         recommender: &Recommender,
         now: SystemTime,
         day: SystemTime,
     ) -> Result<RecommendedView, DatabaseError> {
+        let model = recommender.model();
         let status = recommender.status().await?;
-        let usage = self.store.targets(RECOMMENDED, day).await?;
+        let usage = self.store.targets(model.name(), day).await?;
         Ok(RecommendedView {
-            name: RECOMMENDED.into(),
+            name: model.name().into(),
+            floor: model.floor(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),

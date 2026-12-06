@@ -1,8 +1,10 @@
-//! The routing model `slopfarm/recommended-option`, against a mock Artificial Analysis,
-//! two mock OpenCode Go accounts and a mock OpenRouter.
+//! The routing models `slopfarm/recommended-option` and
+//! `slopfarm/dangerously-skip-refusals`, against a mock Artificial Analysis, two mock
+//! OpenCode Go accounts, a mock OpenRouter and mock providers of the plain dialect.
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -15,6 +17,9 @@ use common::{Setup, events, json, serve, sse, temp_dir, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
+
+const RECOMMENDED: &str = "slopfarm/recommended-option";
+const SKIP_REFUSALS: &str = "slopfarm/dangerously-skip-refusals";
 
 /// Artificial Analysis for a free key: the Pro list refuses it.
 fn artificial_analysis(models: Value) -> Router {
@@ -133,6 +138,64 @@ fn openrouter(free: bool, seen: Seen) -> Router {
         .route("/v1/chat/completions", post(chat))
 }
 
+/// A provider of the plain dialect with these models; it counts the fetches of its model
+/// list.
+fn plain_provider(name: &'static str, models: &[&str], seen: Seen, lists: Arc<AtomicUsize>) -> Router {
+    let data: Vec<Value> = models.iter().map(|id| json!({"id": id, "object": "model"})).collect();
+    let list = move || async move {
+        lists.fetch_add(1, Ordering::Relaxed);
+        axum::Json(json!({"object": "list", "data": data}))
+    };
+    let chat = move |axum::Json(body): axum::Json<Value>| async move {
+        let answer = answer(&body, json!({}));
+        seen.lock().unwrap().push((name, body));
+        answer
+    };
+    Router::new()
+        .route("/v1/models", get(list))
+        .route("/v1/chat/completions", post(chat))
+}
+
+/// A gateway with both routing models and with `more` settings: Go's account for the
+/// recommended option, a provider on a plan for the other, and one paid by use in
+/// neither, whose model list fetches are counted.
+async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
+    let seen = Seen::default();
+    let lists = Arc::new(AtomicUsize::new(0));
+    let mut benchmarks = benchmarks();
+    let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
+    benchmarks.as_array_mut().unwrap().push(glm);
+    let aa = serve(artificial_analysis(benchmarks)).await;
+    let go = serve(go("go-1", false, seen.clone())).await;
+    let uncensored = serve(plain_provider("uncensored", &["glm-5.3"], seen.clone(), Arc::default())).await;
+    let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
+    let config = format!(
+        r#"
+        [artificial_analysis]
+        api_key_file = "$DIR/aa.key"
+        base_url = "{}/api/v2"
+        [providers.go-1]
+        base_url = "{}/inference/go/openai/v1"
+        dialect = "opencode"
+        [providers.uncensored]
+        base_url = "{uncensored}"
+        plan = true
+        routing_models = ["{SKIP_REFUSALS}"]
+        [providers.paid]
+        base_url = "{paid}"
+        routing_models = []
+        [prices]
+        "uncensored/*" = {{ input = 3.9, output = 6.5 }}
+        {more}
+        "#,
+        aa.trim_end_matches("/v1"),
+        go.trim_end_matches("/v1"),
+    );
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    (Setup::new(seen, dir, &config).await, lists)
+}
+
 /// A gateway in front of the mocks, with the Go accounts in `used_up` used up,
 /// OpenRouter's paid models on a budget of nothing, and the routing model on a budget of
 /// `budget` USD a day. A plain provider on a plan lists Go's models without prices; a
@@ -179,7 +242,7 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Se
 }
 
 fn ask(conversation: &str, effort: Option<&str>) -> Value {
-    let mut body = json!({"model": "slopfarm/recommended-option",
+    let mut body = json!({"model": RECOMMENDED,
         "messages": [{"role": "system", "content": conversation}, {"role": "user", "content": "hi"}]});
     if let Some(effort) = effort {
         body["reasoning_effort"] = effort.into();
@@ -282,7 +345,7 @@ async fn a_used_up_account_leaves_the_other() {
     let accounts: Vec<_> = got(&setup.mock).into_iter().map(|(account, ..)| account).collect();
     assert_eq!(accounts, ["go-2"; 6]);
 
-    let status = setup.recommended.as_ref().unwrap().status().await.unwrap();
+    let status = setup.router(RECOMMENDED).status().await.unwrap();
     let states: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
@@ -387,7 +450,7 @@ async fn a_plan_without_prices_counts_at_list_prices() {
 async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
     let setup = plain(r#"lacks = ["reasoning_effort"]"#).await;
     // Kimi, measured at max only, cannot run there.
-    let status = setup.recommended.as_ref().unwrap().status().await.unwrap();
+    let status = setup.router(RECOMMENDED).status().await.unwrap();
     let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
     assert_eq!(targets, ["plain/minimax-m4"]);
     for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
@@ -421,7 +484,7 @@ async fn at_start_the_model_lists_stored_last_count() {
     let dir = temp_dir();
     std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     let candidates = |setup: &Setup<Seen>| {
-        let recommended = setup.recommended.clone().unwrap();
+        let recommended = setup.router(RECOMMENDED).clone();
         async move {
             let status = recommended.status().await.unwrap();
             let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
@@ -510,8 +573,58 @@ async fn the_model_list_has_it() {
     let setup = setup(benchmarks(), &[], false, 100.0).await;
     let get = |path: &str| axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap();
     let list = json(setup.send(get("/v1/models")).await).await;
-    let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == "slopfarm/recommended-option");
+    let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
     assert_eq!(listed.unwrap()["context_length"], 350_000);
     let model = json(setup.send(get("/v1/models/slopfarm/recommended-option")).await).await;
     assert_eq!(model["owned_by"], "slopfarm");
+
+    // No provider names the other routing model: it does not exist.
+    assert!(!setup.model_ids(None).await.contains(&SKIP_REFUSALS.to_owned()));
+    let response = setup.send(get("/v1/models/slopfarm/dangerously-skip-refusals")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let mut skip = ask("one", None);
+    skip["model"] = SKIP_REFUSALS.into();
+    assert_eq!(setup.post(None, &skip).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn each_routing_model_picks_among_the_providers_that_name_it() {
+    let (setup, lists) = routing_models("").await;
+    let mut skip = ask("one", None);
+    skip["model"] = SKIP_REFUSALS.into();
+    // The second to answer finds only the first's model lists stored: it fetches its own.
+    for (request, model) in [(ask("one", None), "kimi-k3-1-pro"), (skip, "glm-5-3")] {
+        let response = setup.post(None, &request).await;
+        let answer = json(response).await;
+        assert_eq!(answer["model"], model, "{answer}");
+    }
+    // GLM-5.3 scores 32: not over 40, but the other routing model takes any score.
+    assert_eq!(
+        got(&setup.mock),
+        [
+            ("go-1", "kimi-k3.1-pro".into(), json!("max")),
+            ("uncensored", "glm-5.3".into(), json!("max"))
+        ]
+    );
+
+    // Each keeps the conversation's pick for itself.
+    for (name, target) in [
+        (RECOMMENDED, "go-1/kimi-k3.1-pro"),
+        (SKIP_REFUSALS, "uncensored/glm-5.3"),
+    ] {
+        let status = setup.router(name).status().await.unwrap();
+        let kept: Vec<_> = (status.candidates.iter())
+            .filter(|c| c.conversations > 0)
+            .map(|c| (c.candidate.target(), c.conversations))
+            .collect();
+        assert_eq!(kept, [(target.to_owned(), 1)], "{name}");
+    }
+    assert_eq!(
+        lists.load(Ordering::Relaxed),
+        0,
+        "the list of a provider in no routing model is not fetched"
+    );
+    let ids = setup.model_ids(None).await;
+    assert!(ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&SKIP_REFUSALS.to_owned()));
+    assert!(ids.contains(&"paid/kimi-k3.1-pro".to_owned()), "still there by name");
 }

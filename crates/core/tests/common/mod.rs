@@ -78,8 +78,8 @@ pub struct Setup<M> {
     pub limits: Limits,
     /// The prices that providers publish for their keys, as the dashboard sees them.
     pub prices: FetchedPrices,
-    /// The routing model, if the benchmarks are configured.
-    pub recommended: Option<Recommender>,
+    /// The routing models that some provider names, if the benchmarks are configured.
+    pub routers: Vec<Recommender>,
     writer: tokio::task::JoinHandle<()>,
 }
 
@@ -93,13 +93,19 @@ impl<M> Setup<M> {
         Self {
             limits: gateway.limits(),
             prices: gateway.fetched_prices(),
-            recommended: gateway.recommended(),
+            routers: gateway.routers(),
             api: slopfarm_downstream::router(gateway),
             store,
             dir,
             mock,
             writer: tokio::spawn(writer),
         }
+    }
+
+    /// The routing model of this name.
+    pub fn router(&self, name: &str) -> &Recommender {
+        let router = self.routers.iter().find(|router| router.model().name() == name);
+        router.unwrap_or_else(|| panic!("no provider names {name}"))
     }
 
     pub async fn send(&self, request: Request<Body>) -> Response {

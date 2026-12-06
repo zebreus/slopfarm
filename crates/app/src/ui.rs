@@ -78,7 +78,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         fetched,
         cooling,
         benchmarks,
-        recommended,
+        routing_models,
         hidden,
     } = dashboard;
     rsx! {
@@ -95,8 +95,8 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             Connect { setup: setup.clone() }
             Tiles { day }
             Models { models }
-            if let Some(view) = recommended {
-                Recommended { view }
+            for view in routing_models {
+                RoutingModel { key: "{view.name}", view }
             }
             if !budgets.is_empty() {
                 Budgets { budgets }
@@ -327,9 +327,9 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     }
 }
 
-/// The routing model: how much it is used, and the models it routes to.
+/// A routing model: how much it is used, and the models it routes to.
 #[component]
-fn Recommended(view: RecommendedView) -> Element {
+fn RoutingModel(view: RecommendedView) -> Element {
     let built = view
         .age
         .map_or("not yet".into(), |seconds| format!("{} ago", age(seconds)));
@@ -339,14 +339,14 @@ fn Recommended(view: RecommendedView) -> Element {
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
+    let over = view.floor.map_or(String::new(), |floor| format!(" over {floor}"));
     rsx! {
         section { class: "card",
-            h2 { "Recommended option" }
+            h2 { "{view.name}" }
             p { class: "muted",
-                code { "{view.name}" }
-                " routes to the models that "
+                "A routing model. It routes to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores over 40 and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
+                " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at its best setting that Artificial Analysis measured and its provider takes: the highest score, the cheaper of two. It runs there, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "Answers name the model the same at every provider and count against its budgets at the model's list price, so that consumers cannot tell how a request was paid. "
@@ -579,17 +579,25 @@ fn Providers(setup: Setup) -> Element {
             h2 { "Providers" }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } } }
+                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } } }
                     tbody {
-                        for ProviderRow { name, base_url, has_key, dialect, lacks, .. } in setup.providers {
+                        for ProviderRow { name, base_url, has_key, dialect, lacks, plan, routing_models, .. } in setup.providers {
                             tr { key: "{name}",
-                                td { code { "{name}" } }
+                                td {
+                                    code { "{name}" }
+                                    if plan {
+                                        span { class: "chip", title: "paid by a subscription: before models paid by use", "plan" }
+                                    }
+                                }
                                 td { class: "muted", "{base_url}" }
                                 td { "{dialect}" }
                                 td { class: "muted", title: lacks.join(", "),
                                     if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
                                 }
                                 td { if has_key { "file" } else { "none" } }
+                                td { class: "muted",
+                                    if routing_models.is_empty() { "none" } else { {routing_models.join(", ")} }
+                                }
                             }
                         }
                     }

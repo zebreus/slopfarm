@@ -10,6 +10,7 @@ use serde::Deserialize;
 use slopfarm_upstream::Price;
 
 use crate::journal::Retention;
+use crate::recommend::RoutingModel;
 
 /// The configuration that applies when there is no configuration file.
 pub const BUILTIN: &str = include_str!("builtin.toml");
@@ -165,10 +166,13 @@ pub struct Provider {
     #[serde(default)]
     pub cost_multiplier: CostMultiplier,
     /// Whether a subscription pays for the requests, such as a coding plan. The routing
-    /// model `slopfarm/recommended-option` prefers such providers to those paid by use.
-    /// OpenCode Go's models count as on a plan without it.
+    /// models prefer such providers to those paid by use. OpenCode Go's models count as
+    /// on a plan without it.
     #[serde(default)]
     pub plan: bool,
+    /// The routing models that may pick the provider's models; `[]` keeps it out of all.
+    #[serde(default = "recommended")]
+    pub routing_models: Vec<RoutingModel>,
 }
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
@@ -392,6 +396,10 @@ fn info() -> String {
     "info".into()
 }
 
+fn recommended() -> Vec<RoutingModel> {
+    vec![RoutingModel::Recommended]
+}
+
 fn ten_minutes() -> u64 {
     600
 }
@@ -451,6 +459,24 @@ mod tests {
         assert!(error.is_err());
         let error = Config::parse("[clients.x]\nkey = \"sk\"", Source::Builtin);
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn providers_name_their_routing_models() {
+        let parse = |extra: &str| {
+            let config = Config::parse(
+                &format!("[providers.p]\nbase_url = \"http://p\"\n{extra}"),
+                Source::Builtin,
+            );
+            config.map(|config| config.providers["p"].routing_models.clone())
+        };
+        assert_eq!(parse("").unwrap(), [RoutingModel::Recommended]);
+        assert!(parse("routing_models = []").unwrap().is_empty());
+        let names = RoutingModel::ALL.map(|model| format!("{:?}", model.name()));
+        let all = parse(&format!("routing_models = [{}]", names.join(", ")));
+        assert_eq!(all.unwrap(), RoutingModel::ALL);
+        let error = parse("routing_models = [\"slopfarm/typo\"]").unwrap_err().to_string();
+        assert!(error.contains("unknown variant `slopfarm/typo`"), "{error}");
     }
 
     #[test]

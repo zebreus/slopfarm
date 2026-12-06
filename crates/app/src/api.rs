@@ -22,8 +22,8 @@ pub struct Dashboard {
     pub cooling: Vec<CoolingRow>,
     /// The benchmarks of Artificial Analysis, if it is configured.
     pub benchmarks: Option<BenchmarksView>,
-    /// The routing model `slopfarm/recommended-option`, if the benchmarks are configured.
-    pub recommended: Option<RecommendedView>,
+    /// The routing models that some provider names, if the benchmarks are configured.
+    pub routing_models: Vec<RecommendedView>,
     /// How many secrets of each kind were hidden from providers.
     pub hidden: Vec<(String, u64)>,
 }
@@ -132,6 +132,8 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
+    /// The Intelligence Index that its models score more than; `None` for any score.
+    pub floor: Option<f64>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
     /// Why providers' model lists or the benchmarks could not be read.
@@ -215,6 +217,10 @@ pub struct ProviderRow {
     pub lacks: Vec<String>,
     /// How much its requests count against budgets: estimated costs and reported ones.
     pub cost_multiplier: (f64, f64),
+    /// Whether it is configured as paid by a subscription.
+    pub plan: bool,
+    /// The routing models that may pick its models.
+    pub routing_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
