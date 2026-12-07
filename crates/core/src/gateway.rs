@@ -176,7 +176,7 @@ impl Gateway {
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
         let (quotas, cooldowns): (Arc<Quotas>, Arc<Cooldowns>) = Default::default();
-        let prices = Prices::new(config.prices.clone());
+        let prices = Prices::new(config.prices.clone(), store.clone());
         let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {
             prices: prices.clone(),
             benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()),

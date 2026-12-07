@@ -7,10 +7,11 @@ use std::time::{Duration, SystemTime};
 
 use slopfarm_types::Usage;
 use slopfarm_upstream::{Dialect, Price};
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 
 use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
+use crate::journal::{Store, millis, time};
 use crate::lock;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
@@ -39,7 +40,7 @@ fn lookup<'a>(prices: &'a BTreeMap<String, Price>, name: &str) -> Option<&'a Pri
 }
 
 /// The prices of the providers' models.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Prices {
     /// By patterns of `<provider>/<model>`, as configured.
     configured: BTreeMap<String, Price>,
@@ -47,10 +48,15 @@ pub(crate) struct Prices {
 }
 
 impl Prices {
-    pub(crate) fn new(configured: BTreeMap<String, Price>) -> Self {
+    /// The configured prices, and those that providers publish, kept in `store`.
+    pub(crate) fn new(configured: BTreeMap<String, Price>, store: Store) -> Self {
         Self {
             configured,
-            fetched: FetchedPrices::default(),
+            fetched: FetchedPrices(Arc::new(Lists {
+                store,
+                stored: OnceCell::new(),
+                all: Mutex::default(),
+            })),
         }
     }
 
@@ -80,11 +86,24 @@ impl Prices {
 }
 
 /// The prices that providers publish for their keys, such as OpenLux. They are fetched
-/// at the first request to the provider, which waits for them, and again in the
-/// background once they are 10 minutes old while the provider is used. A failed fetch
-/// keeps the prices fetched before, and is tried again after a minute.
-#[derive(Debug, Clone, Default)]
-pub struct FetchedPrices(Arc<Mutex<HashMap<Arc<str>, Fetched>>>);
+/// at the first request to the provider, which waits for them unless they are stored
+/// from before, and again in the background once they are 10 minutes old while the
+/// provider is used. A failed fetch keeps the prices fetched before, and is tried again
+/// after a minute.
+#[derive(Debug, Clone)]
+pub struct FetchedPrices(Arc<Lists>);
+
+/// Price lists by provider, with when they were fetched.
+type PriceLists = HashMap<String, (SystemTime, Arc<BTreeMap<String, Price>>)>;
+
+#[derive(Debug)]
+struct Lists {
+    /// Where each provider's list is stored as fetched last.
+    store: Store,
+    /// The lists that were stored at start, read once.
+    stored: OnceCell<PriceLists>,
+    all: Mutex<HashMap<Arc<str>, Fetched>>,
+}
 
 #[derive(Debug, Default)]
 struct Fetched {
@@ -113,9 +132,13 @@ impl FetchedPrices {
         if !provider.dialect.publishes_prices() {
             return;
         }
+        let stored = self.0.stored.get_or_init(|| stored(&self.0.store)).await;
         let fetching = {
-            let mut all = lock(&self.0);
-            let entry = all.entry(provider.name.clone()).or_default();
+            let mut all = lock(&self.0.all);
+            let entry = all.entry(provider.name.clone()).or_insert_with(|| Fetched {
+                prices: stored.get(&*provider.name).cloned(),
+                ..Fetched::default()
+            });
             let now = SystemTime::now();
             let older = |at: &SystemTime, age| now.duration_since(*at).unwrap_or_default() >= age;
             let stale = entry.prices.as_ref().is_none_or(|(at, _)| older(at, CURRENT))
@@ -129,6 +152,11 @@ impl FetchedPrices {
                         Ok(fetched) => fetched.map_err(|e| e.to_string()),
                         Err(_) => Err("the provider did not answer in time".into()),
                     };
+                    if let Ok(prices) = &fetched
+                        && let Err(error) = save(&this.0.store, &provider.name, prices).await
+                    {
+                        tracing::warn!(%error, provider = %provider.name, "cannot store the price list");
+                    }
                     this.store(&provider.name, fetched);
                     drop(done);
                 });
@@ -141,7 +169,7 @@ impl FetchedPrices {
     }
 
     fn store(&self, provider: &Arc<str>, fetched: Result<BTreeMap<String, Price>, String>) {
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.0.all);
         let entry = all.entry(provider.clone()).or_default();
         let now = SystemTime::now();
         match fetched {
@@ -153,14 +181,14 @@ impl FetchedPrices {
 
     /// The price of a model as its provider published it last.
     fn get(&self, provider: &str, model: &str) -> Option<Price> {
-        let all = lock(&self.0);
+        let all = lock(&self.0.all);
         let (_, prices) = all.get(provider)?.prices.as_ref()?;
         prices.get(model).copied()
     }
 
     /// Why a provider that publishes prices has none for a model, for an error.
     pub(crate) fn missing(&self, provider: &str) -> String {
-        let all = lock(&self.0);
+        let all = lock(&self.0.all);
         let fetched = all.get(provider);
         let error = fetched.and_then(|f| f.error.as_ref()).map(|(_, error)| error);
         if fetched.is_some_and(|f| f.prices.is_some()) {
@@ -175,7 +203,7 @@ impl FetchedPrices {
 
     /// What each provider that publishes prices published last, for the dashboard.
     pub fn status(&self) -> Vec<ProviderPrices> {
-        let mut status: Vec<_> = (lock(&self.0).iter())
+        let mut status: Vec<_> = (lock(&self.0.all).iter())
             .map(|(provider, fetched)| ProviderPrices {
                 provider: provider.to_string(),
                 prices: fetched.prices.clone(),
@@ -185,6 +213,39 @@ impl FetchedPrices {
         status.sort_by(|a, b| a.provider.cmp(&b.provider));
         status
     }
+}
+
+/// Each provider's price list as stored last; none if they cannot be read.
+async fn stored(store: &Store) -> PriceLists {
+    let read = async {
+        let conn = store.connect()?;
+        let mut rows = conn
+            .query("SELECT provider, fetched, prices FROM price_lists", ())
+            .await?;
+        let mut lists = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            let prices = serde_json::from_str(&row.get::<String>(2)?)
+                .map_err(|e| turso::Error::Error(format!("a stored price list is not valid: {e}")))?;
+            lists.insert(row.get(0)?, (time(row.get(1)?), Arc::new(prices)));
+        }
+        Ok::<_, turso::Error>(lists)
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the stored price lists");
+        HashMap::new()
+    })
+}
+
+/// Stores a provider's price list, fetched now, in place of the one before.
+async fn save(store: &Store, provider: &str, prices: &BTreeMap<String, Price>) -> Result<(), turso::Error> {
+    let prices = serde_json::to_string(prices).map_err(|e| turso::Error::Error(e.to_string()))?;
+    (store.connect()?)
+        .execute(
+            "INSERT OR REPLACE INTO price_lists (provider, fetched, prices) VALUES (?1, ?2, ?3)",
+            (provider, millis(SystemTime::now()), prices),
+        )
+        .await?;
+    Ok(())
 }
 
 /// How the requests to a provider's model count against budgets.
@@ -255,6 +316,7 @@ mod tests {
 
     use super::*;
     use crate::config::Source;
+    use crate::journal::Store;
     use crate::secret::Watched;
 
     fn price(input: f64) -> Price {
@@ -299,7 +361,7 @@ mod tests {
     /// Makes what was fetched older, and waits for a fetch under way.
     async fn later(fetched: &FetchedPrices, by: Duration) {
         let pending = {
-            let mut all = lock(&fetched.0);
+            let mut all = lock(&fetched.0.all);
             let entry = all.get_mut("lux").unwrap();
             for at in (entry.prices.iter_mut().map(|(at, _)| at)).chain(entry.error.iter_mut().map(|(at, _)| at)) {
                 *at -= by;
@@ -315,7 +377,9 @@ mod tests {
     async fn fetched_prices_outlast_failures_and_are_fetched_again() {
         let (down, fetches) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicU32::new(0)));
         let provider = openlux(down.clone(), fetches.clone()).await;
-        let prices = Prices::default();
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("db")).await.unwrap();
+        let prices = Prices::new(BTreeMap::new(), store.clone());
         let (fetched, input) = (prices.fetched(), || {
             prices.of("lux", Dialect::OpenLux, "m").map(|p| p.input)
         });
@@ -355,6 +419,13 @@ mod tests {
             missing.contains("has no price for it") && missing.contains("503"),
             "{missing}"
         );
+
+        // After a restart, the prices stored last count at once.
+        let restarted = Prices::new(BTreeMap::new(), store);
+        restarted.fetched().ready(&provider).await;
+        let input = restarted.of("lux", Dialect::OpenLux, "m").map(|p| p.input);
+        assert_eq!(input, Some(1.0), "the prices stored last");
+        assert_eq!(fetches.load(Ordering::Relaxed), 3, "current still");
     }
 
     #[test]
@@ -368,15 +439,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_most_specific_configured_price_counts_before_the_published_one() {
-        let prices = Prices::new(BTreeMap::from([
-            ("openrouter/*".to_owned(), price(1.0)),
-            ("openrouter/anthropic/*".to_owned(), price(2.0)),
-            ("openrouter/anthropic/claude".to_owned(), price(3.0)),
-            ("plan/MiniMax-M4".to_owned(), price(0.1)),
-            ("lux/gpt-6.1-terra".to_owned(), price(0.06)),
-        ]));
+    #[tokio::test]
+    async fn the_most_specific_configured_price_counts_before_the_published_one() {
+        let store = Store::open(&crate::temp_dir().join("db")).await.unwrap();
+        let prices = Prices::new(
+            BTreeMap::from([
+                ("openrouter/*".to_owned(), price(1.0)),
+                ("openrouter/anthropic/*".to_owned(), price(2.0)),
+                ("openrouter/anthropic/claude".to_owned(), price(3.0)),
+                ("plan/MiniMax-M4".to_owned(), price(0.1)),
+                ("lux/gpt-6.1-terra".to_owned(), price(0.06)),
+            ]),
+            store,
+        );
         let of = |provider, dialect, model| prices.of(provider, dialect, model).map(|p| p.input);
         assert_eq!(of("openrouter", Dialect::OpenRouter, "anthropic/claude"), Some(3.0));
         assert_eq!(of("openrouter", Dialect::OpenRouter, "anthropic/other"), Some(2.0));

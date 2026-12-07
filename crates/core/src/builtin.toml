@@ -95,7 +95,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # OpenRouter, Requesty and OpenCode report counts instead; a request that OpenCode Go's
 # subscription covers costs its share of the 10 USD a month. Without a price here, the
 # price the provider publishes counts: OpenLux's for the key, fetched every 10 minutes
-# while it is used, and MiniMax's and Ablitron's, which slopfarm knows. A request that a
+# while it is used and kept in the database, and MiniMax's and Ablitron's, which
+# slopfarm knows. A request that a
 # budget counts but slopfarm cannot price is refused; a target whose published price has
 # not come is skipped like one past its budget.
 # [prices]
@@ -131,18 +132,20 @@ base_url = "http://127.0.0.1:11434/v1"
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
 # score at their best setting: over 40 for `slopfarm/recommended-option`, anything for
 # `slopfarm/dangerously-skip-refusals`. Free ones come first, the best score first; then
-# those on a plan, then those paid by use, the cheapest per task first. A model's best
-# setting is the one that Artificial Analysis measured and its provider takes with the
-# highest score. A model runs there, unless the request asks for an effort: then at that
-# one, or the nearest its provider takes. Downstream budgets of a routing model count
+# those on a plan, then those paid by use, the cheapest first for the request: its input
+# at the price of cached input, and an answer as long as the model's answers of the last
+# 7 days on average, at the price of output. A model's best setting is the one that
+# Artificial Analysis measured and its provider takes with the highest score. A model
+# runs there, unless the request asks for an effort: then at that one, or the nearest its
+# provider takes. Downstream budgets of a routing model count
 # what answers cost, and those of a free model at its list price; answers report that as
 # their cost.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"
 # A model that Artificial Analysis does not list counts for the routing models if it is
-# rated like one it lists: at that model's settings, with its tokens per task at the
-# model's own price, and with `points` added to its score. With `effort`, it runs at that
+# rated like one it lists: at that model's settings, at its own price, and with `points`
+# added to its score. With `effort`, it runs at that
 # effort unless the request asks for one, such as below Ablitron's limit of 16,384 output
 # tokens, which GLM-5.3's best setting, `max`, nearly fills.
 # [artificial_analysis.ratings]

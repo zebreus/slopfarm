@@ -2,7 +2,7 @@
 
 use slopfarm_types::{Model, ReasoningEffort, Value};
 
-use crate::{Dialect, Feature};
+use crate::{Dialect, Feature, Price};
 
 /// What one month of OpenCode Go costs, and how much allowance it gives (seen live on
 /// 2026-12-05).
@@ -16,8 +16,8 @@ pub struct Offer {
     /// The most tokens of input it takes, if the list says: the input limit where the list
     /// has one, else the context.
     pub context: Option<u64>,
-    /// USD per million input and output tokens, as the list prices it.
-    pub price: Option<(f64, f64)>,
+    /// What it costs, as the list prices it.
+    pub price: Option<Price>,
     /// The effort levels it takes, if the list says.
     pub efforts: Option<Vec<ReasoningEffort>>,
     /// What a request counts against a subscription, in USD per USD of its API price,
@@ -51,7 +51,14 @@ impl Dialect {
                 offer.context = extra
                     .get("limit")
                     .and_then(|l| l["input"].as_u64().or(l["context"].as_u64()));
-                offer.price = number(&text["input"]["price"]).zip(number(&text["output"]["price"]));
+                offer.price =
+                    (number(&text["input"]["price"]).zip(number(&text["output"]["price"]))).map(|(input, output)| {
+                        Price {
+                            input,
+                            output,
+                            cached_input: number(&text["input"]["cache"]["read"]),
+                        }
+                    });
                 offer.efforts = (extra.get("capabilities")).and_then(|c| efforts(&c["reasoning"]["effort"]));
                 offer.plan_share = (extra.get("go"))
                     .and_then(|go| number(&go["monthly_usage"]["go"]))
@@ -75,7 +82,11 @@ impl Dialect {
                 let pricing = extra.get("pricing");
                 let per_million = |name: &str| pricing.and_then(|p| number(&p[name])).map(|usd| usd * 1e6);
                 offer.context = extra.get("context_length").and_then(Value::as_u64);
-                offer.price = per_million("prompt").zip(per_million("completion"));
+                offer.price = (per_million("prompt").zip(per_million("completion"))).map(|(input, output)| Price {
+                    input,
+                    output,
+                    cached_input: per_million("input_cache_read"),
+                });
                 offer.efforts = extra.get("reasoning").and_then(|r| efforts(&r["supported_efforts"]));
                 let supported = extra.get("supported_parameters").and_then(Value::as_array);
                 if supported.is_some_and(|list| !list.iter().any(|p| p == "tool_choice")) {
@@ -109,7 +120,12 @@ mod tests {
             "go": {"monthly_usage": {"go": 60, "go-plus": 120, "go-teams": 65}}}));
         let offer = Dialect::OpenCode.offer(&kimi);
         assert_eq!(offer.context, Some(1_048_576));
-        assert_eq!(offer.price, Some((2.0, 10.0)));
+        let price = Price {
+            input: 2.0,
+            output: 10.0,
+            cached_input: Some(0.2),
+        };
+        assert_eq!(offer.price, Some(price));
         assert_eq!(
             offer.efforts,
             Some(vec![ReasoningEffort::Low, ReasoningEffort::High, ReasoningEffort::Max])
@@ -136,19 +152,25 @@ mod tests {
         let free = model(json!({"id": "beam-contributor", "object": "model",
             "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "go": {"monthly_usage": null}}));
         let offer = Dialect::OpenCode.offer(&free);
-        assert_eq!((offer.price, offer.plan_share), (Some((0.0, 0.0)), None));
+        let free = Price {
+            input: 0.0,
+            output: 0.0,
+            cached_input: None,
+        };
+        assert_eq!((offer.price, offer.plan_share), (Some(free), None));
     }
 
     #[test]
     fn openrouter_lists_context_prices_and_efforts() {
         let kimi = model(json!({"id": "moonshotai/kimi-k3.1-pro", "context_length": 1_048_576,
-            "pricing": {"prompt": "0.000000253", "completion": "0.0000081"},
+            "pricing": {"prompt": "0.000000253", "completion": "0.0000081", "input_cache_read": "0.000000063"},
             "reasoning": {"supported_efforts": ["max", "high", "low", "none"], "default_effort": "max"},
             "supported_parameters": ["reasoning_effort", "tool_choice", "tools"]}));
         let offer = Dialect::OpenRouter.offer(&kimi);
         assert_eq!(offer.context, Some(1_048_576));
-        let (input, output) = offer.price.unwrap();
-        assert!((input - 0.253).abs() < 1e-9 && (output - 8.1).abs() < 1e-9);
+        let price = offer.price.unwrap();
+        assert!((price.input - 0.253).abs() < 1e-9 && (price.output - 8.1).abs() < 1e-9);
+        assert!((price.cached_input.unwrap() - 0.063).abs() < 1e-9, "{price:?}");
         assert_eq!(offer.efforts.unwrap().len(), 4);
         assert!(offer.lacks.is_empty());
 
@@ -157,7 +179,8 @@ mod tests {
             "pricing": {"prompt": "0", "completion": "0"}, "supported_parameters": ["tools"]}),
         );
         let offer = Dialect::OpenRouter.offer(&free);
-        assert_eq!((offer.price, offer.efforts), (Some((0.0, 0.0)), None));
+        let price = offer.price.map(|p| (p.input, p.output, p.cached_input));
+        assert_eq!((price, offer.efforts), (Some((0.0, 0.0, None)), None));
         assert_eq!(offer.lacks, [Feature::ToolChoice]);
     }
 

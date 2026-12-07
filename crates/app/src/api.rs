@@ -140,7 +140,9 @@ pub struct RecommendedView {
     pub errors: Vec<String>,
     /// Its requests of the last 24 hours, by the `<provider>/<model>` that answered.
     pub usage: Vec<ModelRow>,
-    /// In the order a new conversation tries them.
+    /// The input tokens of its latest request, which the order of the candidates is for.
+    pub tokens: u64,
+    /// In the order a new conversation with that input tries them.
     pub candidates: Vec<CandidateRow>,
 }
 
@@ -155,8 +157,13 @@ pub struct CandidateRow {
     pub intelligence: f64,
     /// `free`, `plan` or `by use`.
     pub tier: String,
-    /// What one task of the Intelligence Index counts against budgets here, in USD.
-    pub cost: Option<f64>,
+    /// What a million tokens of cached input and of output count against budgets here, in
+    /// USD.
+    pub rates: Option<(f64, f64)>,
+    /// How many tokens the model's answers took on average over the last 7 days.
+    pub answer: f64,
+    /// What a request with the latest request's input is expected to count here, in USD.
+    pub expected: Option<f64>,
     /// Why it cannot answer now, and for how many seconds if known; `None` if it can.
     pub unusable: Option<(String, Option<u64>)>,
     /// Whether a new conversation may get it.

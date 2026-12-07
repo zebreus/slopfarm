@@ -238,7 +238,9 @@ A price under `[prices]` counts first, by the longest pattern that matches, else
 price that the provider publishes. OpenLux publishes the prices for a key: slopfarm
 fetches them at the first request, which waits for them up to 10 seconds, and again
 every 10 minutes while OpenLux is used, and counts each model at the dearest of the
-key's groups that serve it (see [docs/providers.md](docs/providers.md)). For
+key's groups that serve it (see [docs/providers.md](docs/providers.md)). The database
+keeps the list as it was fetched last, so that after a restart the prices count at
+once. For
 [MiniMax and Ablitron](crates/core/src/prices.toml), slopfarm knows them. A provider's
 `cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
 the provider. For example, it counts a subscription key at a fraction of the API price,
@@ -322,9 +324,9 @@ lists, such as Ablitron Pro, an abliterated GLM-5.3:
 "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
 ```
 
-It then has the settings of that model, each with `points` added to its score and with
-the tokens of a task at its own price. Names match as the benchmarks'
-do, and a model's own scores count before a rating. The dashboard names such a setting
+It then has the settings of that model, each with `points` added to its score, and its
+own price. Names match as the benchmarks' do, and a model's own scores count before a
+rating. The dashboard names such a setting
 `GLM-5.3 (Max) -2`, and lists a rating whose model Artificial Analysis does not list.
 With `effort`, the model runs at that effort unless the request asks for one, and still
 counts at its best setting. Ablitron answers with at most 16,384 tokens, and GLM-5.3's
@@ -332,13 +334,18 @@ best setting, `max`, can reason through nearly all of them.
 
 Free models come first, the best score first, since free tiers limit requests rather
 than tokens. Then come models on a plan, then models paid by use, each group the
-cheapest per task first: what one task of the index would cost on that target. That is
-the tokens the model used for a task, at the price the target counts: Artificial
-Analysis's cost per task, scaled by the provider's price against the price Artificial
-Analysis assumes, by the provider's `cost_multiplier`, and for OpenCode Go by how much
-of the plan the model's API price uses (10 USD over the model's monthly limit at API
-prices). A model is free when its price is 0, and on a plan when its provider has
-`plan = true` or is OpenCode Go.
+cheapest first for the request: what it is expected to cost on that target. That is its
+input at the price of cached input, since a conversation keeps its model and its later
+requests read the input from the provider's cache, and an answer as long as the
+model's answers of the last 7 days in the journal on average, at any provider, at the
+price of output. A model without answers counts at every model's average, and while the
+journal has none, the input alone counts. The prices are the target's: the configured
+or published price, else the one in the provider's model list (OpenRouter's and
+OpenCode's, with cached input), else Artificial Analysis's; times the provider's
+`cost_multiplier`, and for OpenCode Go times how much of the plan the model's API price
+uses (10 USD over the model's monthly limit at API prices). A model is free when its
+price is 0, and on a plan when its provider has `plan = true` or is OpenCode Go. Since
+a conversation keeps its model, this decides only at a pick.
 
 A new conversation gets a random one of the best: the models of the first group that
 cost at most 1.5 times its cheapest, or of free models those with the top score. A
@@ -376,7 +383,7 @@ the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage 
 as `cost` what the request counted against the budgets of the routing model, with no
 fields of the provider's own. Those budgets count what requests cost, as upstream
 budgets do, and a free model at its list price, so that consumers cannot use up free
-models at once: Artificial Analysis's price, with cached input at a tenth of input. A
+models at once: Artificial Analysis's price, with its price of cached input. A
 model is left out whose cost a budget would count but slopfarm cannot tell, without a
 price and from a provider that reports none, and so is a free one without a list price
 while the routing model has a budget.
@@ -388,9 +395,11 @@ again every 10 minutes. The database keeps each list as it was fetched last: at 
 the routing model answers from those at once while it fetches them again, and a list
 that cannot be fetched counts as the one stored. The dashboard shows each routing model:
 how much it is used, by the targets that answered, with their token shares, their speed,
-what the requests cost and what they counted against its budgets, and every candidate: the
-effort and benchmark of its best setting, its cost per task there, whether it can answer
-now, and how many conversations keep it. The Providers card shows the routing models of
+what the requests cost and what they counted against its budgets, and every candidate in
+the order for a request with the input of the latest: the effort and benchmark of its
+best setting, its prices of cached input and output, how long its answers are, what
+the request is expected to cost, whether it can answer now, and how many conversations
+keep it. The Providers card shows the routing models of
 each provider and marks those with `plan = true`; OpenCode Go's candidates count as on a
 plan without the mark.
 

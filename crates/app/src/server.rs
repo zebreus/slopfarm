@@ -396,6 +396,7 @@ impl State {
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
+            tokens: status.tokens,
             candidates: (status.candidates.into_iter())
                 .map(|c| CandidateRow {
                     target: c.candidate.target(),
@@ -408,7 +409,9 @@ impl State {
                         Tier::Usage => "by use",
                     }
                     .into(),
-                    cost: c.candidate.cost,
+                    rates: (c.candidate.rates).map(|r| (r.cached_input.unwrap_or(r.input), r.output)),
+                    answer: c.candidate.answer,
+                    expected: c.expected,
                     unusable: match c.usability {
                         Usability::Usable => None,
                         Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),

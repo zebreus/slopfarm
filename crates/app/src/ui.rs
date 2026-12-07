@@ -351,7 +351,8 @@ fn RoutingModel(view: RecommendedView) -> Element {
             p { class: "muted",
                 "A routing model. It routes to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest per task first. "
+                " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest first for the request. "
+                "A request is expected to cost its input at the price of cached input, since a conversation keeps its model, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at its best setting that Artificial Analysis measured and its provider takes: the highest score, the cheaper of two. It runs there, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. "
@@ -361,13 +362,13 @@ fn RoutingModel(view: RecommendedView) -> Element {
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now." }
+            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for a request of {count(view.tokens)} input tokens, as the latest." }
             if !view.usage.is_empty() {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", "Cost per task" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { "Now" } th { class: "num", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -381,7 +382,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
                                 td { "{c.tier}" }
-                                td { class: "num", {c.cost.map_or("–".into(), usd)} }
+                                td { class: "num", {c.rates.map_or("–".into(), |(cached, output)| format!("{} / {}", usd(cached), usd(output)))} }
+                                td { class: "num", {count(c.answer.round() as u64)} }
+                                td { class: "num", {c.expected.map_or("–".into(), usd)} }
                                 td { class: "wraps",
                                     match c.unusable {
                                         None => rsx! { span { class: "status ok", "usable" } },

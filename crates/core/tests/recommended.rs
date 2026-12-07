@@ -260,9 +260,9 @@ async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
 async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     let setup = setup(benchmarks(), &[], false, 100.0).await;
 
-    // At its best setting, max, Kimi is the cheapest per task on Go: 3.68 / 6, against
-    // MiniMax-M4's 1.74 / 1.5. OpenRouter's Kimi costs more and its budget is used up. It
-    // runs at the effort asked for.
+    // While the journal has no answers, the input alone counts: on Go, Kimi's at 2 / 6 USD
+    // per million tokens, MiniMax-M4's at 0.8 / 1.5. OpenRouter's Kimi costs more and its
+    // budget is used up. It runs at the effort asked for.
     let response = setup.post(None, &ask("one", Some("high"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("slopfarm-ignored"));
@@ -459,16 +459,17 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
 
 #[tokio::test]
 async fn the_next_target_runs_at_its_own_best_setting() {
-    // On a plan, Kimi at max costs the least per task, then MiniMax-M4 at its default.
+    // On a plan, at Artificial Analysis's prices, MiniMax-M4 at its default costs the
+    // least, then Kimi at max.
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
     let mock = seen.clone();
-    // Kimi fails.
+    // MiniMax-M4 fails.
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         mock.lock().unwrap().push(("plain", body.clone()));
-        match body["model"] == "kimi-k3.1-pro" {
+        match body["model"] == "minimax-m4" {
             true => StatusCode::BAD_GATEWAY.into_response(),
             false => answer(&body, json!({})),
         }
@@ -491,11 +492,11 @@ async fn the_next_target_runs_at_its_own_best_setting() {
     assert_eq!(
         got(&setup.mock),
         [
-            ("plain", "kimi-k3.1-pro".into(), json!("max")),
-            ("plain", "minimax-m4".into(), Value::Null)
+            ("plain", "minimax-m4".into(), Value::Null),
+            ("plain", "kimi-k3.1-pro".into(), json!("max"))
         ]
     );
-    assert_eq!(journaled(setup).await, [[Some("max".into()), None]]);
+    assert_eq!(journaled(setup).await, [[None, Some("max".into())]]);
 }
 
 #[tokio::test]

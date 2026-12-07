@@ -20,6 +20,7 @@ use http_body_util::{BodyExt, Empty, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
 use serde::Deserialize;
+use slopfarm_upstream::Price;
 use tokio::sync::{OnceCell, watch};
 
 use crate::images::{Web, web};
@@ -42,6 +43,7 @@ const COST_PER_TASK: &str = "cost_per_task";
 const TIME_PER_TASK: &str = "time_per_task";
 const INPUT_PRICE: &str = "input_price";
 const OUTPUT_PRICE: &str = "output_price";
+const CACHED_PRICE: &str = "cached_input_price";
 
 /// A model that Artificial Analysis lists or listed, with its values in the scale of the
 /// latest list.
@@ -62,9 +64,8 @@ pub struct Benchmark {
     pub cost_per_task: Option<f64>,
     /// How long one task of the index takes, in seconds.
     pub time_per_task: Option<f64>,
-    /// The price that Artificial Analysis assumes, in USD per million input and output
-    /// tokens, as it lists it last.
-    pub price: Option<(f64, f64)>,
+    /// The price that Artificial Analysis assumes, as it lists it last.
+    pub price: Option<Price>,
 }
 
 /// The benchmarks as they stand.
@@ -355,6 +356,7 @@ struct Listed {
 struct Pricing {
     price_1m_input_tokens: Option<f64>,
     price_1m_output_tokens: Option<f64>,
+    price_1m_cache_hit_tokens: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,7 +385,7 @@ struct PerformanceV3 {
 }
 
 impl Listed {
-    fn values(&self) -> [(&'static str, Option<f64>); 5] {
+    fn values(&self) -> [(&'static str, Option<f64>); 6] {
         let cost = self.artificial_analysis_intelligence_index_cost.as_ref();
         let pricing = self.pricing.as_ref();
         [
@@ -395,6 +397,7 @@ impl Listed {
             ),
             (INPUT_PRICE, pricing.and_then(|p| p.price_1m_input_tokens)),
             (OUTPUT_PRICE, pricing.and_then(|p| p.price_1m_output_tokens)),
+            (CACHED_PRICE, pricing.and_then(|p| p.price_1m_cache_hit_tokens)),
         ]
     }
 }
@@ -550,7 +553,11 @@ fn benchmarks(history: &History, prices: &HashMap<(String, String), f64>) -> Vec
             intelligence: intelligence.get(m.id.as_str()).copied(),
             cost_per_task: cost.get(m.id.as_str()).copied(),
             time_per_task: time_per_task.get(m.id.as_str()).copied(),
-            price: price(&m.id, INPUT_PRICE).zip(price(&m.id, OUTPUT_PRICE)),
+            price: (price(&m.id, INPUT_PRICE).zip(price(&m.id, OUTPUT_PRICE))).map(|(input, output)| Price {
+                input,
+                output,
+                cached_input: price(&m.id, CACHED_PRICE),
+            }),
         })
         .collect();
     let rank = |b: &Benchmark| b.intelligence.unwrap_or(f64::NEG_INFINITY);
@@ -723,7 +730,8 @@ mod tests {
                         "id": id, "name": id.to_uppercase(), "slug": id, "model_creator": {"id": "x", "name": "Lab"},
                         "evaluations": {"artificial_analysis_intelligence_index": (60 - 10 * i) as f64 * scale},
                         "artificial_analysis_intelligence_index_cost": {"total_cost": 100.0, "cost_per_task": {"total_cost": 2.0 * scale}},
-                        "pricing": {"price_1m_input_tokens": 1.0, "price_1m_output_tokens": 4.0 * scale}
+                        "pricing": {"price_1m_input_tokens": 1.0, "price_1m_output_tokens": 4.0 * scale,
+                            "price_1m_cache_hit_tokens": 0.1}
                     })
                 })
                 .collect();
@@ -760,7 +768,12 @@ mod tests {
         assert_eq!(status.models[0].intelligence, Some(60.0));
         assert_eq!(status.models[0].cost_per_task, Some(2.0));
         assert_eq!(status.models[0].time_per_task, None, "free keys get no time per task");
-        assert_eq!(status.models[0].price, Some((1.0, 4.0)));
+        let price = Price {
+            input: 1.0,
+            output: 4.0,
+            cached_input: Some(0.1),
+        };
+        assert_eq!(status.models[0].price, Some(price));
         assert!(lock(&source.state).free, "the Pro list refused the key");
         let next = lock(&source.state)
             .next

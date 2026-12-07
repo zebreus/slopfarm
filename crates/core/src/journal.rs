@@ -26,13 +26,14 @@ use crate::secret::random_hex;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
     include_str!("migrations/4_attempts_and_bodies.sql"),
     include_str!("migrations/5_cache_writes.sql"),
     include_str!("migrations/6_attempt_costs.sql"),
+    include_str!("migrations/7_price_lists.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -428,6 +429,24 @@ impl Store {
             .await?;
         model_totals(&mut rows).await
     }
+
+    /// The completion tokens of the answers since `since`, summed by the provider's name
+    /// of the model, with how many answers there were.
+    pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, u64, u64)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
+                 WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model",
+                (millis(since),),
+            )
+            .await?;
+        let mut answers = Vec::new();
+        while let Some(row) = rows.next().await? {
+            answers.push((row.get(0)?, count(&row, 1)?, count(&row, 2)?));
+        }
+        Ok(answers)
+    }
 }
 
 /// What the journal hands to its writer.
@@ -744,18 +763,19 @@ mod tests {
         let path = dir.join("journal.db");
         for _ in 0..2 {
             let store = Store::open(&path).await.unwrap();
-            assert_eq!(migrations(&store).await, [1, 2, 3, 4, 5, 6]);
+            let all: Vec<i64> = (1..=MIGRATIONS.len() as i64).collect();
+            assert_eq!(migrations(&store).await, all);
         }
 
         // A newer slopfarm ran a migration that this one does not know.
         let store = Store::open(&path).await.unwrap();
         (store.connect().unwrap())
-            .execute("INSERT INTO migrations (version, at) VALUES (7, 0)", ())
+            .execute("INSERT INTO migrations (version, at) VALUES (99, 0)", ())
             .await
             .unwrap();
         drop(store);
         let error = Store::open(&path).await.unwrap_err();
-        assert!(error.to_string().contains("ran migration 7"), "{error}");
+        assert!(error.to_string().contains("ran migration 99"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

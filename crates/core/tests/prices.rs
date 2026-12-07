@@ -208,10 +208,13 @@ async fn a_routing_model_waits_for_the_price_list() {
     assert_eq!(recorded.provider.to_string(), "lux");
     assert!((recorded.cost.unwrap() - COST).abs() < 1e-12, "{:?}", recorded.cost);
 
-    // Started again, it works out its candidates from the model lists stored last, and
-    // waits for the price list for them too.
+    // Started again, it works out its candidates from the model lists and the price list
+    // stored last, which is current.
     let again = Setup::new((), dir, &config).await;
     let answer = again.complete("slopfarm/recommended-option", false).await;
     assert_eq!(answer.status(), StatusCode::OK);
-    assert_eq!(fetches.load(Ordering::Relaxed), 2);
+    assert_eq!(fetches.load(Ordering::Relaxed), 1);
+    // It expects answers as long as those in the journal: 8 tokens.
+    let status = again.router("slopfarm/recommended-option").status().await.unwrap();
+    assert_eq!(status.candidates[0].candidate.answer, 8.0);
 }

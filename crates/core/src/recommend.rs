@@ -3,9 +3,10 @@
 //! that name it, of those that Artificial Analysis scores at their best setting: over 40
 //! for the recommended option, whatever the score for the other. It picks a free one
 //! before one on a plan before one paid by use. Free ones go by score, since free tiers
-//! limit requests, not tokens; the others by what one task of the Intelligence Index
-//! would cost. A model that Artificial Analysis does not list counts if it is rated like
-//! one it lists.
+//! limit requests, not tokens; the others by what a request is expected to cost: its input
+//! at the provider's price for cached input, and an answer as long as the model's answers
+//! of the last 7 days on average, at its price for output. A model that Artificial
+//! Analysis does not list counts if it is rated like one it lists.
 //! A model's best setting is the one that Artificial Analysis measured and its provider
 //! takes with the highest score, the cheaper of two. A model runs there, unless the
 //! consumer asks for an effort: then at that one, or the nearest its provider takes.
@@ -17,6 +18,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -72,16 +74,15 @@ const MAX_INPUT_TOKENS: u64 = 350_000;
 /// How long a conversation keeps its model after its last request: the shortest common
 /// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
 const PINNED: Duration = Duration::from_secs(5 * 60);
-/// How many times the cheapest cost per task a model of the best tier may cost and still
+/// How many times the cheapest expected cost a model of the best tier may cost and still
 /// be among the best.
 const BEST: f64 = 1.5;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// What an image, audio or file part counts as, in tokens.
 const MEDIA_TOKENS: u64 = 1_600;
-/// What cached input costs at a list price, as a share of input: a tenth, as most
-/// providers charge it.
-const CACHED: f64 = 0.1;
+/// How far back answers count for how long a model's answers are.
+const ANSWERS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Efforts from the least to the most.
 const EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
@@ -114,9 +115,13 @@ pub struct Candidate {
     /// The efforts its provider takes, if it says.
     pub efforts: Option<Vec<ReasoningEffort>>,
     pub tier: Tier,
-    /// What one task of the Intelligence Index counts against budgets on this target, in
-    /// USD; `None` if Artificial Analysis does not say.
-    pub cost: Option<f64>,
+    /// What a million tokens count against budgets on this target, in USD: at its price,
+    /// else at Artificial Analysis's, times its share of a plan and its cost multiplier;
+    /// `None` if neither says.
+    pub rates: Option<Price>,
+    /// How many tokens the model's answers took on average over the last 7 days, at any
+    /// provider; every model's average if it has none, and 0 while there are none.
+    pub answer: f64,
     pub intelligence: f64,
     /// Artificial Analysis's name of the model and its best setting, such as
     /// `Gemini 4 Argon (High)`; for a rated model, that of the model it is rated like with
@@ -126,8 +131,8 @@ pub struct Candidate {
     /// such as `kimi-k3-1-pro`.
     pub name: String,
     /// For a free model, the list price that its answers count at against the budgets of
-    /// the routing model: Artificial Analysis's, cached input at a tenth of input. Other
-    /// models count what their answers cost.
+    /// the routing model: Artificial Analysis's. Other models count what their answers
+    /// cost.
     pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
@@ -308,31 +313,18 @@ impl Seller {
         rating: Option<&Rating>,
     ) -> Candidate {
         let tier = match offer.price {
-            Some((input, output)) if input == 0.0 && output == 0.0 => Tier::Free,
+            Some(price) if price.input == 0.0 && price.output == 0.0 => Tier::Free,
             _ if self.plan || offer.plan_share.is_some() => Tier::Plan,
             _ => Tier::Usage,
         };
-        // Artificial Analysis prices a task at its own price; the provider's may differ, and
-        // a rated model's task takes the tokens of the model it is rated like at its own.
-        let blend = |(input, output): (f64, f64)| 3.0 * input + output;
-        let ratio = (offer.price.zip(benchmark.price))
-            .map(|(price, reference)| blend(price) / blend(reference))
-            .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
-            .unwrap_or(1.0);
-        let cost = match tier {
-            Tier::Free => Some(0.0),
-            _ => benchmark
-                .cost_per_task
-                .map(|usd| usd * ratio * offer.plan_share.unwrap_or(1.0) * self.multiplier),
-        };
+        let share = offer.plan_share.unwrap_or(1.0) * self.multiplier;
+        let rates = (offer.price.or(benchmark.price)).map(|p| Price {
+            input: p.input * share,
+            output: p.output * share,
+            cached_input: p.cached_input.map(|cached| cached * share),
+        });
         // A rated model has no list price of its own at Artificial Analysis.
-        let price = (benchmark.price)
-            .filter(|(input, output)| tier == Tier::Free && rating.is_none() && input + output > 0.0)
-            .map(|(input, output)| Price {
-                input,
-                output,
-                cached_input: Some(input * CACHED),
-            });
+        let price = (benchmark.price).filter(|p| tier == Tier::Free && rating.is_none() && p.input + p.output > 0.0);
         let points = rating.map_or(0.0, |r| r.points);
         Candidate {
             provider: self.provider.clone(),
@@ -340,7 +332,8 @@ impl Seller {
             effort: rating.and_then(|r| r.effort.clone()).or(effort),
             efforts: offer.efforts.clone(),
             tier,
-            cost,
+            rates,
+            answer: 0.0,
             intelligence: benchmark.intelligence.unwrap_or_default() + points,
             benchmark: match rating {
                 Some(_) => format!("{} {points:+}", benchmark.name),
@@ -358,6 +351,32 @@ fn by_cost(a: Option<f64>, b: Option<f64>) -> Ordering {
     a.unwrap_or(f64::INFINITY).total_cmp(&b.unwrap_or(f64::INFINITY))
 }
 
+/// What a request with `tokens` of input is expected to count against budgets on a
+/// candidate, in USD: the input as read from the provider's cache, as it is for the rest
+/// of a conversation, which keeps its model; and an answer of the model's average length.
+fn expected(candidate: &Candidate, tokens: u64) -> Option<f64> {
+    let rates = candidate.rates?;
+    let cached = rates.cached_input.unwrap_or(rates.input);
+    Some((tokens as f64 * cached + candidate.answer * rates.output) / 1e6)
+}
+
+/// How many tokens a model's answers take on average, by its name at every provider, from
+/// their sums by the provider's name of the model: every model's average for one without
+/// answers, and 0 while there are none.
+fn lengths(answers: Vec<(String, u64, u64)>) -> impl Fn(&str) -> f64 {
+    let mut by_name: HashMap<String, (u64, u64)> = HashMap::new();
+    for (model, tokens, count) in answers {
+        let sum = by_name.entry(key(&model)).or_default();
+        sum.0 += tokens;
+        sum.1 += count;
+    }
+    let all = (by_name.values()).fold((0, 0), |(tokens, count), sum| (tokens + sum.0, count + sum.1));
+    move |name| {
+        let (tokens, count) = by_name.get(name).copied().unwrap_or(all);
+        tokens as f64 / count.max(1) as f64
+    }
+}
+
 /// Whether a candidate can answer now, and if not, why and until when.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Usability {
@@ -365,13 +384,17 @@ pub enum Usability {
     Unusable { until: Option<SystemTime>, reason: String },
 }
 
-/// Every candidate with whether it can answer now: those that can, best first; then the
-/// others, so that the last is the one that can answer again soonest. One that does not
-/// say when counts as the latest.
-fn order(candidates: &[Candidate], usability: impl Fn(&Candidate) -> Usability) -> Vec<(&Candidate, Usability)> {
+/// Every candidate with whether it can answer now: those that can, best first for a
+/// request with `tokens` of input; then the others, so that the last is the one that can
+/// answer again soonest. One that does not say when counts as the latest.
+fn order(
+    candidates: &[Candidate],
+    usability: impl Fn(&Candidate) -> Usability,
+    tokens: u64,
+) -> Vec<(&Candidate, Usability)> {
     let better = |a: &Candidate, b: &Candidate| {
         (a.tier.cmp(&b.tier))
-            .then(by_cost(a.cost, b.cost))
+            .then(by_cost(expected(a, tokens), expected(b, tokens)))
             .then(b.intelligence.total_cmp(&a.intelligence))
             .then_with(|| a.target().cmp(&b.target()))
     };
@@ -387,17 +410,18 @@ fn order(candidates: &[Candidate], usability: impl Fn(&Candidate) -> Usability) 
     ordered
 }
 
-/// How many of the ordered candidates are the best: those that can answer, of the best
-/// tier, that cost at most 1.5 times the cheapest; of free ones, those with the top score.
-fn best(ordered: &[(&Candidate, Usability)]) -> usize {
+/// How many of the ordered candidates are the best for a request with `tokens` of input:
+/// those that can answer, of the best tier, that cost at most 1.5 times the cheapest; of
+/// free ones, those with the top score.
+fn best(ordered: &[(&Candidate, Usability)], tokens: u64) -> usize {
     let Some((first, Usability::Usable)) = ordered.first() else {
         return 0;
     };
-    let limit = first.cost.map(|cost| cost * BEST);
+    let limit = expected(first, tokens).map(|cost| cost * BEST);
     let within = |(c, usability): &&(&Candidate, Usability)| {
         *usability == Usability::Usable
             && c.tier == first.tier
-            && match (first.tier, c.cost, limit) {
+            && match (first.tier, expected(c, tokens), limit) {
                 (Tier::Free, ..) => c.intelligence == first.intelligence,
                 (_, Some(cost), Some(limit)) => cost <= limit,
                 (_, cost, limit) => cost.is_none() && limit.is_none(),
@@ -406,16 +430,18 @@ fn best(ordered: &[(&Candidate, Usability)]) -> usize {
     ordered.iter().take_while(within).count()
 }
 
-/// The candidates to try in order: the pinned one while it can answer and no cheaper tier
-/// can, else a random one of the best; then the others as [`order`] has them.
+/// The candidates to try in order for a request with `tokens` of input: the pinned one
+/// while it can answer and no cheaper tier can, else a random one of the best; then the
+/// others as [`order`] has them.
 fn rank<'a>(
     candidates: &'a [Candidate],
     usability: impl Fn(&Candidate) -> Usability,
+    tokens: u64,
     pinned: Option<&str>,
     random: u64,
 ) -> Vec<&'a Candidate> {
-    let ordered = order(candidates, usability);
-    let best = best(&ordered);
+    let ordered = order(candidates, usability, tokens);
+    let best = best(&ordered, tokens);
     let mut ranked: Vec<&Candidate> = ordered.iter().map(|(c, _)| *c).collect();
     let kept = (ordered.iter().take_while(|(_, u)| *u == Usability::Usable))
         .position(|(c, _)| pinned == Some(c.target().as_str()) && c.tier == ranked[0].tier);
@@ -506,6 +532,8 @@ struct Inner {
     /// Held while the catalog is built, so that only one build runs.
     building: tokio::sync::Mutex<()>,
     pins: Pins,
+    /// The input tokens of the latest request, for the dashboard.
+    tokens: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -523,7 +551,9 @@ pub struct RecommendedStatus {
     pub built: Option<SystemTime>,
     /// Why providers' lists or the benchmarks could not be read.
     pub errors: Vec<String>,
-    /// Every candidate in the order a new conversation would try them.
+    /// The input tokens of the latest request, which the order is for.
+    pub tokens: u64,
+    /// Every candidate in the order a new conversation with that input would try them.
     pub candidates: Vec<CandidateStatus>,
 }
 
@@ -531,6 +561,8 @@ pub struct RecommendedStatus {
 pub struct CandidateStatus {
     pub candidate: Candidate,
     pub usability: Usability,
+    /// What a request with that input is expected to count against budgets, in USD.
+    pub expected: Option<f64>,
     /// Whether a new conversation may get it.
     pub best: bool,
     /// How many conversations keep it now.
@@ -547,6 +579,7 @@ impl Recommender {
             catalog: Mutex::default(),
             building: tokio::sync::Mutex::new(()),
             pins: Pins::default(),
+            tokens: AtomicU64::default(),
         }))
     }
 
@@ -577,6 +610,7 @@ impl Recommender {
             error.body.param = Some("messages".into());
             return Err(error);
         }
+        self.0.tokens.store(tokens, Atomic::Relaxed);
         let candidates =
             (self.candidates().await).map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
         let now = SystemTime::now();
@@ -585,6 +619,7 @@ impl Recommender {
         let ranked = rank(
             &candidates,
             |c| self.usability(c, now),
+            tokens,
             pinned.as_deref(),
             getrandom::u64().unwrap_or_default(),
         );
@@ -624,16 +659,19 @@ impl Recommender {
     pub async fn status(&self) -> Result<RecommendedStatus, turso::Error> {
         let candidates = self.candidates().await?;
         let now = SystemTime::now();
-        let ordered = order(&candidates, |c| self.usability(c, now));
-        let best = best(&ordered);
+        let tokens = self.0.tokens.load(Atomic::Relaxed);
+        let ordered = order(&candidates, |c| self.usability(c, now), tokens);
+        let best = best(&ordered, tokens);
         let pins = self.0.pins.count(now);
         let catalog = lock(&self.0.catalog);
         Ok(RecommendedStatus {
             built: catalog.built,
             errors: catalog.errors.clone(),
+            tokens,
             candidates: (ordered.into_iter().enumerate())
                 .map(|(at, (c, usability))| CandidateStatus {
                     usability,
+                    expected: expected(c, tokens),
                     best: at < best,
                     conversations: pins.get(&c.target()).copied().unwrap_or_default(),
                     candidate: c.clone(),
@@ -751,12 +789,13 @@ impl Recommender {
 
     /// Works out the candidates from the benchmarks and each provider's model list, in the
     /// order of the providers.
-    async fn assemble(&self, models: Vec<Vec<Model>>, errors: Vec<String>, built: SystemTime) {
+    async fn assemble(&self, models: Vec<Vec<Model>>, mut errors: Vec<String>, built: SystemTime) {
         let Shared {
             prices,
             benchmarks,
             ratings,
             budgets,
+            store,
             ..
         } = &self.0.shared;
         let benchmarks = benchmarks.status().await;
@@ -771,11 +810,11 @@ impl Recommender {
                         offer.efforts = Some(Vec::new());
                     }
                     let pricing = prices.pricing(provider, &offer.model);
-                    offer.price = pricing.price.map(|p| (p.input, p.output)).or(offer.price);
+                    offer.price = pricing.price.or(offer.price);
                     // The gateway refuses a request when a budget counts a target whose
                     // cost it cannot tell, so such a model is no candidate. A budget of the
                     // routing model counts a free one at its list price instead.
-                    let free = offer.price == Some((0.0, 0.0));
+                    let free = offer.price.is_some_and(|p| p.input == 0.0 && p.output == 0.0);
                     let target = format!("{}/{}", provider.name, offer.model);
                     let counted = budgets.limit(Layer::Upstream, &target) || (budgeted && !free);
                     (!counted || !pricing.costless()).then_some(offer)
@@ -795,6 +834,13 @@ impl Recommender {
         // A budget of the routing model counts a free model at its list price; one without
         // is no candidate.
         candidates.retain(|c| c.tier != Tier::Free || c.price.is_some() || !budgeted);
+        let answers = (store.answers(SystemTime::now() - ANSWERS).await)
+            .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
+            .unwrap_or_default();
+        let length = lengths(answers);
+        for candidate in &mut candidates {
+            candidate.answer = length(&candidate.name);
+        }
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
             .filter(|(_, rating)| !scored.is_empty() && !scored.contains_key(&key(&rating.like)))
@@ -850,7 +896,15 @@ fn current(at: SystemTime) -> bool {
 mod tests {
     use super::*;
 
-    fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, price: (f64, f64)) -> Benchmark {
+    fn price((input, output): (f64, f64)) -> Price {
+        Price {
+            input,
+            output,
+            cached_input: None,
+        }
+    }
+
+    fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, (input, output): (f64, f64)) -> Benchmark {
         Benchmark {
             id: slug.into(),
             name: name.into(),
@@ -861,7 +915,7 @@ mod tests {
             intelligence: Some(intelligence),
             cost_per_task: Some(cost),
             time_per_task: None,
-            price: Some(price),
+            price: Some(price((input, output))),
         }
     }
 
@@ -869,7 +923,7 @@ mod tests {
         Offer {
             model: model.into(),
             context: Some(1_000_000),
-            price,
+            price: price.map(self::price),
             efforts: efforts.map(|e| e.iter().map(|e| ReasoningEffort::from(*e)).collect()),
             plan_share,
             lacks: Vec::new(),
@@ -925,7 +979,8 @@ mod tests {
         assert_eq!(key("openai/gpt-6:batch"), "gpt-6:batch", "never matches");
     }
 
-    /// The candidates as on 2026-12-06: Go's prices are Artificial Analysis's.
+    /// The candidates as on 2026-12-06, with answers of 1,000 tokens: Go's prices are
+    /// Artificial Analysis's.
     fn today() -> Vec<Candidate> {
         let benchmarks = [
             benchmark("Gemini 4 Argon (High)", "gemini-4-argon", 51.0, 7.06, (4.0, 20.0)),
@@ -955,12 +1010,13 @@ mod tests {
                     Some(&["low", "medium", "high"]),
                     Some(10.0 / 15.0),
                 ),
-                offer(
-                    "kimi-k3.1-pro",
-                    Some((2.0, 10.0)),
-                    Some(&["low", "high", "max"]),
-                    Some(10.0 / 60.0),
-                ),
+                Offer {
+                    price: Some(Price {
+                        cached_input: Some(0.2),
+                        ..price((2.0, 10.0))
+                    }),
+                    ..offer("kimi-k3.1-pro", None, Some(&["low", "high", "max"]), Some(10.0 / 60.0))
+                },
                 offer("minimax-m4", Some((0.8, 3.1)), None, Some(10.0 / 15.0)),
                 offer("step-5", Some((1.0, 2.7)), None, Some(10.0 / 15.0)),
             ],
@@ -987,12 +1043,16 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
-        catalog(
+        let mut candidates = catalog(
             &benchmarks,
             &BTreeMap::new(),
             RoutingModel::Recommended.floor(),
             &[go, minimax, router],
-        )
+        );
+        for candidate in &mut candidates {
+            candidate.answer = 1000.0;
+        }
+        candidates
     }
 
     #[test]
@@ -1004,35 +1064,33 @@ mod tests {
                     c.target(),
                     c.tier,
                     c.effort.clone(),
-                    c.cost.map(|cost| (cost * 100.0).round() / 100.0),
+                    c.rates.map(|r| (r.output * 100.0).round() / 100.0),
                 )
             })
             .collect();
         use ReasoningEffort::{High, Low};
+        // What a million output tokens count: on Go its share of the plan, on MiniMax's
+        // plan its cost multiplier.
         assert_eq!(
             seen,
             [
-                ("go/gemini-4-argon".into(), Tier::Plan, Some(High), Some(4.71)),
+                ("go/gemini-4-argon".into(), Tier::Plan, Some(High), Some(13.33)),
                 // Measured at its default only: no effort is sent.
-                ("go/kimi-k3.1-pro".into(), Tier::Plan, None, Some(0.61)),
-                ("go/minimax-m4".into(), Tier::Plan, None, Some(1.16)),
-                ("minimax/MiniMax-M4".into(), Tier::Plan, None, Some(0.35)),
-                // Cheaper on OpenRouter than at Artificial Analysis's price.
-                ("router/moonshotai/kimi-k3.1-pro".into(), Tier::Usage, None, Some(2.04)),
+                ("go/kimi-k3.1-pro".into(), Tier::Plan, None, Some(1.67)),
+                ("go/minimax-m4".into(), Tier::Plan, None, Some(2.07)),
+                ("minimax/MiniMax-M4".into(), Tier::Plan, None, Some(0.62)),
+                ("router/moonshotai/kimi-k3.1-pro".into(), Tier::Usage, None, Some(8.1)),
                 ("router/lab/free-one:free".into(), Tier::Free, Some(Low), Some(0.0)),
                 ("router/lab/free-two:free".into(), Tier::Free, None, Some(0.0)),
             ],
             "Step 5 scores 40, not over it"
         );
+        let cached = today[1].rates.and_then(|r| r.cached_input).unwrap();
+        assert!((cached - 0.2 / 6.0).abs() < 1e-12, "{cached}");
         let free = &today[5];
-        let price = Price {
-            input: 1.0,
-            output: 1.0,
-            cached_input: Some(0.1),
-        };
         assert_eq!(
             (free.name.as_str(), free.price),
-            ("free-one", Some(price)),
+            ("free-one", Some(price((1.0, 1.0)))),
             "the list price"
         );
 
@@ -1233,9 +1291,7 @@ mod tests {
             (pro.benchmark.as_str(), pro.intelligence, &pro.effort, pro.name.as_str()),
             ("GLM-5.3 (Max) -2", 30.0, &Some(ReasoningEffort::Max), "ablitron-pro")
         );
-        // GLM-5.3's tokens for a task, at Ablitron's price rather than GLM-5.3's.
-        let cost = 5.01 * (3.0 * 3.9 + 6.5) / (3.0 * 1.4 + 4.4);
-        assert!((pro.cost.unwrap() - cost).abs() < 1e-9, "{:?}", pro.cost);
+        assert_eq!(pro.rates, Some(price((3.9, 6.5))), "Ablitron's price, not GLM-5.3's");
         assert_eq!(pro.price, None, "its answers count what they cost");
         let mut high = ratings(-2.0);
         high.get_mut("ablitron-pro").unwrap().effort = Some(ReasoningEffort::High);
@@ -1282,7 +1338,7 @@ mod tests {
         let all_usable = |_: &Candidate| Usability::Usable;
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
         assert_eq!(
-            targets(rank(&candidates, all_usable, None, 0)),
+            targets(rank(&candidates, all_usable, 0, None, 0)),
             [
                 "router/lab/free-two:free",
                 "router/lab/free-one:free",
@@ -1296,19 +1352,30 @@ mod tests {
 
         // Free tiers limit requests, not tokens: the free model that scores best is the best.
         let picks: Vec<_> = (0..4)
-            .map(|random| rank(&candidates, all_usable, None, random)[0].target())
+            .map(|random| rank(&candidates, all_usable, 0, None, random)[0].target())
             .collect();
         assert!(picks.iter().all(|t| t == "router/lab/free-two:free"), "{picks:?}");
 
         // Without the free models, the best are the plans within 1.5 times the cheapest.
         let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.tier != Tier::Free).collect();
-        let ordered = order(&paid, all_usable);
-        let best: Vec<String> = ordered[..best(&ordered)].iter().map(|(c, _)| c.target()).collect();
-        assert_eq!(best, ["minimax/MiniMax-M4"], "0.61 is more than 1.5 times 0.35");
+        let best_for = |tokens| {
+            let ordered = order(&paid, all_usable, tokens);
+            (ordered[..best(&ordered, tokens)].iter())
+                .map(|(c, _)| c.target())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            best_for(0),
+            ["minimax/MiniMax-M4"],
+            "0.00167 USD is more than 1.5 times 0.00062"
+        );
         let picks: Vec<_> = (0..4)
-            .map(|random| rank(&paid, all_usable, None, random)[0].target())
+            .map(|random| rank(&paid, all_usable, 0, None, random)[0].target())
             .collect();
         assert!(picks.iter().all(|t| t == "minimax/MiniMax-M4"));
+        // With much input, the cheapest cached input counts most: 300,000 tokens cost 0.01
+        // USD on Go's Kimi, 0.048 on MiniMax.
+        assert_eq!(best_for(300_000), ["go/kimi-k3.1-pro"]);
 
         // MiniMax's week is used up: the two Go accounts' kimi are equally the best.
         let mut two = paid.clone();
@@ -1328,23 +1395,23 @@ mod tests {
             _ => Usability::Usable,
         };
         let firsts: Vec<_> = (0..2)
-            .map(|random| rank(&two, used_up, None, random)[0].target())
+            .map(|random| rank(&two, used_up, 0, None, random)[0].target())
             .collect();
         assert_eq!(
             firsts,
             ["go-2/kimi-k3.1-pro", "go/kimi-k3.1-pro"],
             "a random one of the best"
         );
-        let ranked = targets(rank(&two, used_up, Some("go/gemini-4-argon"), 0));
+        let ranked = targets(rank(&two, used_up, 0, Some("go/gemini-4-argon"), 0));
         assert_eq!(ranked[0], "go/gemini-4-argon", "a conversation keeps its model");
         assert_eq!(
             ranked[ranked.len() - 2..],
             ["router/moonshotai/kimi-k3.1-pro", "minimax/MiniMax-M4"],
             "what cannot answer comes last, what can again soonest at the end"
         );
-        let ranked = targets(rank(&two, used_up, Some("minimax/MiniMax-M4"), 0));
+        let ranked = targets(rank(&two, used_up, 0, Some("minimax/MiniMax-M4"), 0));
         assert_eq!(ranked[0], "go-2/kimi-k3.1-pro", "unless its model cannot answer");
-        let ranked = targets(rank(&paid, all_usable, Some("router/moonshotai/kimi-k3.1-pro"), 0));
+        let ranked = targets(rank(&paid, all_usable, 0, Some("router/moonshotai/kimi-k3.1-pro"), 0));
         assert_eq!(ranked[0], "minimax/MiniMax-M4", "or a cheaper tier can");
     }
 
@@ -1358,6 +1425,19 @@ mod tests {
         assert_eq!(pins.count(t0)["go/kimi"], 1);
         pins.set(8, "go/glm".into(), t0 + PINNED);
         assert_eq!(pins.count(t0 + PINNED).len(), 1, "expired pins are dropped");
+    }
+
+    #[test]
+    fn answers_count_by_the_model_at_every_provider() {
+        let length = lengths(vec![
+            ("moonshotai/kimi-k3.1-pro".into(), 3000, 2),
+            ("kimi-k3.1-pro".into(), 1000, 2),
+            ("MiniMax-M4".into(), 400, 4),
+        ]);
+        assert_eq!(length("kimi-k3-1-pro"), 1000.0);
+        assert_eq!(length("minimax-m4"), 100.0);
+        assert_eq!(length("glm-5-3"), 550.0, "every model's average");
+        assert_eq!(lengths(Vec::new())("glm-5-3"), 0.0, "none yet");
     }
 
     #[test]

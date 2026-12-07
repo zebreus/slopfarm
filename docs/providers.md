@@ -561,6 +561,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `"openlux/gpt-6.1-terra*"`. The first request waits up to 10 s for the list, and a
   fetch fails after 30 s; then slopfarm fetches it again every 10 minutes while OpenLux
   is used. A failed fetch keeps the list from before and is tried again after a minute.
+  The database keeps the list as fetched last, so after a restart its prices count at
+  once, and the list is fetched again in the background once it is 10 minutes old.
   The dashboard shows the prices and when they were fetched.
 - Seen live on 2026-12-06 with a key of the groups Azure-Gpt-1, Codex-Gpt-1 and
   Codex-Gpt-2: list price times the group's ratio matched the key's spending, rounded
