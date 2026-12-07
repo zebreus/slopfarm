@@ -465,6 +465,26 @@ mod tests {
         assert_eq!(config.providers["ollama"].timeout, 600);
         assert!(config.clients.is_empty());
         assert_eq!(config.retention().records, None);
+
+        // So are its commented examples: the lines that hold a table or a key.
+        let toml = |line: &str| {
+            (line.starts_with('[') && !line.starts_with("[]"))
+                || line.split_once(" = ").is_some_and(|(key, _)| !key.contains(' '))
+        };
+        let examples: String = (BUILTIN.lines())
+            .map(|line| line.strip_prefix("# ").filter(|line| toml(line)).unwrap_or(line))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        let examples = Config::parse(&examples, Source::Builtin).unwrap();
+        let providers: Vec<_> = examples.providers.keys().collect();
+        assert_eq!(providers, ["ablitron", "ollama", "openlux"]);
+        assert_eq!(
+            examples.providers["ollama"].dialect(),
+            slopfarm_upstream::Dialect::Ollama
+        );
+        assert_eq!(examples.artificial_analysis.unwrap().ratings.len(), 1);
+        assert_eq!(examples.budgets.upstream.len(), 3);
+        assert_eq!(examples.clients["alice"].models.len(), 3);
     }
 
     #[test]
