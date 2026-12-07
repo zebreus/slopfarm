@@ -138,14 +138,12 @@ impl Ticket {
         }
     }
 
-    /// What an answer costs, and what the routing model charges for it.
+    /// What an answer costs, and what it counts against the budgets of the model as
+    /// requested: its cost, or for a free pick of the routing model its list price.
     fn costs(&self, usage: &Usage) -> (Option<f64>, Option<f64>) {
         let cost = self.pricing.cost(usage);
-        let charged = match &self.routed {
-            Some(routed) => routed.price.map(|price| price.estimate(usage)),
-            None => cost,
-        };
-        (cost, charged)
+        let listed = self.routed.as_ref().and_then(|routed| routed.price);
+        (cost, listed.map_or(cost, |price| Some(price.estimate(usage))))
     }
 
     fn usage(&mut self, usage: &mut Usage) {

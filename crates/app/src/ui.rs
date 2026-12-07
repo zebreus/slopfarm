@@ -355,15 +355,15 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at its best setting that Artificial Analysis measured and its provider takes: the highest score, the cheaper of two. It runs there, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. "
-                "Answers name the model the same at every provider and count against its budgets at the model's list price, so that consumers cannot tell how a request was paid. "
+                "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
                 "Candidates worked out {built}."
             }
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} at list prices. {usable} of {total} candidates can answer now." }
+            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now." }
             if !view.usage.is_empty() {
-                ModelTable { rows: view.usage, label: "Answered by", list_price: true }
+                ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }
             div { class: "scroll",
                 table {
@@ -689,9 +689,9 @@ fn Models(models: Vec<ModelRow>) -> Element {
 }
 
 /// Requests by model: how many failed, the shares of their tokens, how fast they were
-/// answered and what they cost; with `list_price`, also what they counted at list prices.
+/// answered and what they cost; with `counted`, also what they counted against budgets.
 #[component]
-fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] list_price: bool) -> Element {
+fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] counted: bool) -> Element {
     rsx! {
         div { class: "scroll",
             table {
@@ -708,12 +708,12 @@ fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] list_price: 
                         th { class: "num", "First token" }
                         th { class: "num", "Out/s" }
                         th { class: "num", "Cost" }
-                        if list_price { th { class: "num", "At list price" } }
+                        if counted { th { class: "num", "Counted" } }
                     }
                 }
                 tbody {
                     for m in rows {
-                        ModelLine { key: "{m.model}", m, list_price }
+                        ModelLine { key: "{m.model}", m, counted }
                     }
                 }
             }
@@ -722,7 +722,7 @@ fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] list_price: 
 }
 
 #[component]
-fn ModelLine(m: ModelRow, list_price: bool) -> Element {
+fn ModelLine(m: ModelRow, counted: bool) -> Element {
     let all = m.prompt_tokens + m.completion_tokens;
     let input = (m.prompt_tokens)
         .saturating_sub(m.cached_tokens.unwrap_or(0))
@@ -740,7 +740,7 @@ fn ModelLine(m: ModelRow, list_price: bool) -> Element {
             td { class: "num", {m.median_ttft_ms.map_or("–".into(), millis)} }
             td { class: "num", {m.output_per_second.map_or("–".into(), |rate| format!("{rate:.0}"))} }
             td { class: "num", "{usd(m.cost)}" }
-            if list_price { td { class: "num", "{usd(m.charged)}" } }
+            if counted { td { class: "num", "{usd(m.charged)}" } }
         }
     }
 }

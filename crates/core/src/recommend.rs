@@ -11,8 +11,8 @@
 //! consumer asks for an effort: then at that one, or the nearest its provider takes.
 //! A conversation keeps its model while the provider's prompt cache lasts; after
 //! that it gets a new random pick among the best. Requests take at most 350,000 tokens of
-//! input. Answers name the model and count against the routing model's budgets the same
-//! whichever provider answers: by its name at every provider, at its list price. Each
+//! input. Answers name the model the same whichever provider answers, and count against
+//! the routing model's budgets what they cost; a free model's at its list price. Each
 //! routing model has its own catalog and pins.
 
 use std::cmp::Ordering;
@@ -125,9 +125,9 @@ pub struct Candidate {
     /// The model's name at every provider: Artificial Analysis's slug without the setting,
     /// such as `kimi-k3-1-pro`.
     pub name: String,
-    /// The list price that its answers are charged at, for the budgets of the routing model:
-    /// Artificial Analysis's, else and for a rated model the provider's; cached input at a
-    /// tenth of input.
+    /// For a free model, the list price that its answers count at against the budgets of
+    /// the routing model: Artificial Analysis's, cached input at a tenth of input. Other
+    /// models count what their answers cost.
     pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
@@ -325,10 +325,9 @@ impl Seller {
                 .cost_per_task
                 .map(|usd| usd * ratio * offer.plan_share.unwrap_or(1.0) * self.multiplier),
         };
-        // A rated model's list price is its own, not that of the model it is rated like.
-        let listed = benchmark.price.filter(|_| rating.is_none());
-        let price = (listed.into_iter().chain(offer.price))
-            .find(|(input, output)| input + output > 0.0)
+        // A rated model has no list price of its own at Artificial Analysis.
+        let price = (benchmark.price)
+            .filter(|(input, output)| tier == Tier::Free && rating.is_none() && input + output > 0.0)
             .map(|(input, output)| Price {
                 input,
                 output,
@@ -761,6 +760,7 @@ impl Recommender {
             ..
         } = &self.0.shared;
         let benchmarks = benchmarks.status().await;
+        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
         let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
             .map(|(provider, models)| {
                 let efforts = (provider.client.get().capabilities()).supports(Feature::ReasoningEffort);
@@ -771,14 +771,14 @@ impl Recommender {
                         offer.efforts = Some(Vec::new());
                     }
                     let pricing = prices.pricing(provider, &offer.model);
-                    // The gateway refuses a request when a budget counts a target whose
-                    // cost it cannot tell, so such a model is no candidate.
-                    let target = format!("{}/{}", provider.name, offer.model);
-                    if budgets.limit(Layer::Upstream, &target) && pricing.costless() {
-                        return None;
-                    }
                     offer.price = pricing.price.map(|p| (p.input, p.output)).or(offer.price);
-                    Some(offer)
+                    // The gateway refuses a request when a budget counts a target whose
+                    // cost it cannot tell, so such a model is no candidate. A budget of the
+                    // routing model counts a free one at its list price instead.
+                    let free = offer.price == Some((0.0, 0.0));
+                    let target = format!("{}/{}", provider.name, offer.model);
+                    let counted = budgets.limit(Layer::Upstream, &target) || (budgeted && !free);
+                    (!counted || !pricing.costless()).then_some(offer)
                 });
                 Seller {
                     provider: provider.name.clone(),
@@ -792,9 +792,9 @@ impl Recommender {
             })
             .collect();
         let mut candidates = catalog(&benchmarks.models, ratings, self.0.model.floor(), &sellers);
-        // A budget of the routing model charges list prices; a model without is no candidate.
-        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
-        candidates.retain(|candidate| candidate.price.is_some() || !budgeted);
+        // A budget of the routing model counts a free model at its list price; one without
+        // is no candidate.
+        candidates.retain(|c| c.tier != Tier::Free || c.price.is_some() || !budgeted);
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
             .filter(|(_, rating)| !scored.is_empty() && !scored.contains_key(&key(&rating.like)))
@@ -1236,7 +1236,7 @@ mod tests {
         // GLM-5.3's tokens for a task, at Ablitron's price rather than GLM-5.3's.
         let cost = 5.01 * (3.0 * 3.9 + 6.5) / (3.0 * 1.4 + 4.4);
         assert!((pro.cost.unwrap() - cost).abs() < 1e-9, "{:?}", pro.cost);
-        assert_eq!(pro.price.map(|p| (p.input, p.output)), Some((3.9, 6.5)));
+        assert_eq!(pro.price, None, "its answers count what they cost");
         let mut high = ratings(-2.0);
         high.get_mut("ablitron-pro").unwrap().effort = Some(ReasoningEffort::High);
         assert_eq!(

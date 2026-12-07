@@ -92,7 +92,8 @@ pub(crate) struct Routed {
     pub(crate) effort: Option<ReasoningEffort>,
     /// The model's name as answers give it.
     pub(crate) name: String,
-    /// The list price that answers are charged at, for the budgets of the routing model.
+    /// The list price that a free model's answers count at, for the budgets of the routing
+    /// model; others count what they cost.
     pub(crate) price: Option<Price>,
 }
 
@@ -747,10 +748,10 @@ impl Gateway {
 
     /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
     /// budget counts a target at its price, or at the cost its provider reports; one of
-    /// the routing model at the list price of the routing model's pick.
+    /// the routing model counts a free pick at its list price.
     fn uncounted(&self, model: &str, target: &Target, pricing: &Pricing) -> bool {
         let costless = pricing.costless();
-        let uncharged = (target.routed.as_ref()).map_or(costless, |routed| routed.price.is_none());
+        let uncharged = costless && (target.routed.as_ref()).is_none_or(|routed| routed.price.is_none());
         (self.budgets.limit(Layer::Downstream, model) && uncharged)
             || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
     }

@@ -87,8 +87,8 @@ pub struct Record {
     /// the provider's cost multiplier. It counts against the budgets of the
     /// `<provider>/<model>` that answered.
     pub cost: Option<f64>,
-    /// What it counts against the budgets of the model as requested: its cost, except for
-    /// the routing model, which charges the list price of the model that answered.
+    /// What it counts against the budgets of the model as requested: its cost, or for a
+    /// free model that the routing model picked, its list price.
     pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,

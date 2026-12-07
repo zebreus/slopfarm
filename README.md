@@ -323,8 +323,7 @@ lists, such as Ablitron Pro, an abliterated GLM-5.3:
 ```
 
 It then has the settings of that model, each with `points` added to its score and with
-the tokens of a task at its own price. Its answers count at its own list price: the
-configured price, else the one the provider publishes. Names match as the benchmarks'
+the tokens of a task at its own price. Names match as the benchmarks'
 do, and a model's own scores count before a rating. The dashboard names such a setting
 `GLM-5.3 (Max) -2`, and lists a rating whose model Artificial Analysis does not list.
 With `effort`, the model runs at that effort unless the request asks for one, and still
@@ -375,13 +374,12 @@ out.
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
 as `cost` what the request counted against the budgets of the routing model, with no
-fields of the provider's own. Those budgets count every model at its list price,
-free ones too, so that consumers cannot use up free models at once: Artificial
-Analysis's price, else and for a rated model the provider's, with cached input at a
-tenth of input. Upstream
-budgets count what requests cost. A model is left out whose cost an upstream budget
-would count but slopfarm cannot tell, without a price and from a provider that reports
-none; so is one without a list price while the routing model has a budget.
+fields of the provider's own. Those budgets count what requests cost, as upstream
+budgets do, and a free model at its list price, so that consumers cannot use up free
+models at once: Artificial Analysis's price, with cached input at a tenth of input. A
+model is left out whose cost a budget would count but slopfarm cannot tell, without a
+price and from a provider that reports none, and so is a free one without a list price
+while the routing model has a budget.
 Larger inputs, at four characters a token and 1,600 tokens an image, audio or file
 part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
@@ -390,7 +388,7 @@ again every 10 minutes. The database keeps each list as it was fetched last: at 
 the routing model answers from those at once while it fetches them again, and a list
 that cannot be fetched counts as the one stored. The dashboard shows each routing model:
 how much it is used, by the targets that answered, with their token shares, their speed,
-what the requests cost and what they counted at list prices, and every candidate: the
+what the requests cost and what they counted against its budgets, and every candidate: the
 effort and benchmark of its best setting, its cost per task there, whether it can answer
 now, and how many conversations keep it. The Providers card shows the routing models of
 each provider and marks those with `plan = true`; OpenCode Go's candidates count as on a

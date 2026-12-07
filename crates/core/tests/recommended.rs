@@ -266,11 +266,11 @@ async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     let response = setup.post(None, &ask("one", Some("high"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("slopfarm-ignored"));
-    // The answer names the model as every provider would, and its cost at the list price:
-    // 1,000 tokens in at 2 USD a million and 100 out at 10.
+    // The answer names the model as every provider would, and what it cost of the plan:
+    // 0.003 of the 60 units that 10 USD buy.
     let answer = json(response).await;
     assert_eq!(answer["model"], "kimi-k3-1-pro");
-    assert_eq!(answer["usage"]["cost"], 0.003);
+    assert_eq!(answer["usage"]["cost"], 0.0005);
     assert_eq!(answer["usage"].get("opencode"), None, "how Go counted it");
     let first = got(&setup.mock);
     assert_eq!(first.len(), 1);
@@ -317,12 +317,12 @@ async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
         (&json!("kimi-k3.1-pro"), &json!("low"))
     );
 
-    // The routing model's budget counts the list price, the account's what Go reports.
+    // The routing model's budget counts what Go reports, as the account's does.
     let records = setup.records().await;
     assert!((records.iter()).all(|r| {
         r.model == "slopfarm/recommended-option"
             && r.status == 200
-            && r.charged == Some(0.003)
+            && r.charged == r.cost
             && r.cost.is_some_and(|cost| (cost - 0.0005).abs() < 1e-12)
     }));
 }
@@ -415,23 +415,34 @@ async fn plain(settings: &str) -> Setup<Seen> {
     Setup::new(seen, dir, &config).await
 }
 
+/// The price of MiniMax-M4 on the plain provider, and nothing for Kimi.
+const MINIMAX_PRICE: &str = "[prices]\n\"plain/minimax-m4\" = { input = 0.8, output = 3.1 }";
+
 #[tokio::test]
-async fn a_plan_without_prices_counts_at_list_prices() {
-    // A budget of the routing model counts the answers at their list price.
+async fn a_plan_counts_what_its_answers_cost() {
+    // A budget of the routing model counts what answers cost, which slopfarm cannot tell
+    // without a price.
     let setup = plain("").await;
+    let response = setup.post(None, &ask("one", None)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // A month of the plan buys usage at half the price.
+    let setup = plain(&format!("cost_multiplier = {{ estimated = 0.5 }}\n{MINIMAX_PRICE}")).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["model"], "minimax-m4");
     // Measured at its default only: no effort is sent.
     assert_eq!(got(&setup.mock), [("go-1", "minimax-m4".into(), Value::Null)]);
     let records = setup.records().await;
+    assert_eq!(records[0].charged, records[0].cost);
     let charged = records[0].charged.unwrap();
-    assert!((charged - 0.00111).abs() < 1e-12, "{charged}");
+    assert!((charged - 0.000555).abs() < 1e-12, "{charged}");
 }
 
 #[tokio::test]
 async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
-    let setup = plain(r#"lacks = ["reasoning_effort"]"#).await;
+    let prices = "[prices]\n\"plain/*\" = { input = 0.8, output = 3.1 }";
+    let setup = plain(&format!("lacks = [\"reasoning_effort\"]\n{prices}")).await;
     // Kimi, measured at max only, cannot run there.
     let status = setup.router(RECOMMENDED).status().await.unwrap();
     let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();

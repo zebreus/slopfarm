@@ -605,7 +605,7 @@ mod tests {
             .collect();
         assert_eq!(layers, [("coder|smart".to_owned(), false), ("go/*".to_owned(), true)]);
 
-        // The routing model charges a free model at its list price; it costs nothing.
+        // The routing model counts a free model at its list price; it costs nothing.
         budgets.charge(Layer::Downstream, "smart", now, 0.5);
         budgets.charge(Layer::Upstream, "go/free", now, 0.0);
         let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].1).collect();
