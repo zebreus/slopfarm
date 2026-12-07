@@ -560,13 +560,13 @@ fn rewrite_body(body: Bytes, f: impl FnOnce(&mut Value) -> bool) -> Bytes {
     serde_json::to_vec(&value).map_or(body, Bytes::from)
 }
 
-/// Calls `f` with every string of a value but URLs, binary data, names, ids and JSON
-/// schemas: images are fetched by their URL as it is, base64 data is no text, and the
-/// rest names things the provider must find as they are, such as a tool, a tool call, a
-/// file or the properties of an object.
+/// Calls `f` with every string of a value but URLs, binary data, names, ids and the
+/// names and patterns of JSON schemas: images are fetched by their URL as it is, base64
+/// data is no text, and the rest names things the provider must find as they are, such
+/// as a tool, a tool call, a file or the properties of an object.
 fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mut String)) {
     match value {
-        Value::String(text) if !text.starts_with("data:") => f(path, text),
+        Value::String(text) if !data_url(text) => f(path, text),
         Value::Array(items) => {
             for (position, item) in items.iter_mut().enumerate() {
                 let step = item
@@ -581,8 +581,8 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
         Value::Object(fields) => {
             for (key, item) in fields {
                 let skipped = match key.as_str() {
-                    "parameters" | "schema" => true,
-                    "url" | "data" | "file_data" | "name" | "id" => item.is_string(),
+                    "required" => true,
+                    "url" | "data" | "file_data" | "name" | "id" | "$ref" | "pattern" => item.is_string(),
                     key => key.ends_with("_id") && item.is_string(),
                 };
                 if skipped {
@@ -595,6 +595,13 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
         }
         _ => {}
     }
+}
+
+/// Whether a text is a data URL, such as `data:image/png;base64,…`.
+fn data_url(text: &str) -> bool {
+    text.strip_prefix("data:")
+        .and_then(|rest| rest.split_once(','))
+        .is_some_and(|(media, _)| !media.contains(char::is_whitespace))
 }
 
 /// Appends text to the string at a path, making the path if needed.
@@ -1053,7 +1060,7 @@ mod tests {
         let secrets = secrets().await;
         let p = |a: &str, b: &str| format!("{a}{b}");
         let env = format!(
-            "A=1\n{}hunter2hunter2\n{}\"{}\"\n{}\n\t{}\n",
+            "{}hunter2hunter2\n{}\"{}\"\n{}\n\t{}\n",
             p("DB_PASS", "WORD="),
             p("export API_TO", "KEN="),
             fill(B62, 24, 43),
@@ -1072,6 +1079,15 @@ mod tests {
             let sent = sent.as_str().unwrap();
             assert!(serde_json::from_str::<Value>(sent).is_ok(), "{sent}");
             assert_eq!(hidden.reveal_text(sent), Some(written));
+        }
+        for command in [
+            p("export DB_PASS", "WORD=hunter3hunter3 && ./run.sh"),
+            p("PGPASS", "WORD=Tr0ub4dorXyz psql -h db"),
+            p("Run it with API_TO", "KEN=Zx9Qw7Er5Ty3 ./run.sh"),
+        ] {
+            let arguments = json!({"command": command}).to_string();
+            assert_eq!(kinds(&secrets, &command), ["env"], "{command}");
+            assert_eq!(kinds(&secrets, &arguments), ["env"], "{arguments}");
         }
         let read = Unescaped::new(r#"a\nb\\nc\"d"#);
         assert_eq!(read.bytes, b"a\nb\\nc\"d", "an escaped backslash escapes no n");
@@ -1292,17 +1308,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn names_and_schemas_stay() {
+    async fn names_and_schemas_stay_but_their_text_is_searched() {
         let secrets = secrets().await;
         let (tool, property) = ("get_HTTPResponseHeadersForUrl", "image_base64EncodedContentV2");
-        let schema = json!({"type": "object", "properties": {property: {"type": "string"}}, "required": [property]});
+        let dsn = format!("postgres://admin:{}@db/app", "S3cr3tPassw0rd");
+        let schema = json!({"type": "object", "properties": {
+            property: {"type": "string", "pattern": "^[A-Za-z0-9+/]+$"},
+            "dsn": {"type": "string", "format": "uri", "default": dsn},
+        }, "required": [property, "dsn"]});
         let mut request = json!({
             "messages": [{"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": tool, "arguments": "{}"}}]}],
             "tools": [{"type": "function", "function": {"name": tool, "parameters": schema}}],
             "tool_choice": {"type": "function", "function": {"name": tool}},
             "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
         });
-        assert!(!secrets.hide_value(&mut request, &mut Hidden::default()), "{request}");
+        let before = request.to_string();
+        let mut hidden = Hidden::default();
+        secrets.hide_value(&mut request, &mut hidden);
+        let sent = request.to_string();
+        assert!(!sent.contains("S3cr3tPassw0rd"), "{sent}");
+        assert_eq!(hidden.reveal_text(&sent), Some(before), "only the secret changed");
     }
 
     #[tokio::test]
@@ -1366,10 +1391,25 @@ mod tests {
             .find(|(kind, ..)| *kind == "aws_access_key")
             .unwrap();
         let mut value = json!({"image_url": {"url": format!("https://bucket.s3.amazonaws.com/a.png?X-Amz-Credential={key}")},
-                               "input_audio": {"data": key}});
+                               "input_audio": {"data": key},
+                               "input": [{"type": "input_image", "image_url": format!("data:image/png;base64,{key}")}]});
         let before = value.clone();
         assert!(!secrets.hide_value(&mut value, &mut Hidden::default()));
         assert_eq!(value, before);
+    }
+
+    #[tokio::test]
+    async fn text_that_starts_like_a_data_url_is_searched() {
+        let secrets = secrets().await;
+        let (_, token, _) = samples().into_iter().find(|(kind, ..)| *kind == "github").unwrap();
+        for text in [
+            format!("data: {{\"token\": \"{token}\"}}\n\ndata: [DONE]\n"),
+            format!("data:\n  GITHUB_TOKEN: {token}\n"),
+        ] {
+            let mut value = json!({"role": "tool", "content": text});
+            secrets.hide_value(&mut value, &mut Hidden::default());
+            assert!(!value.to_string().contains(&token), "{value}");
+        }
     }
 
     #[tokio::test]
