@@ -236,6 +236,25 @@ fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
         .collect()
 }
 
+/// The effort journaled for each attempt of each request, oldest first.
+async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
+    let store = setup.store.clone();
+    setup.records().await;
+    let mut efforts = Vec::new();
+    for (id, _) in store.recent(100).await.unwrap().into_iter().rev() {
+        efforts.push(
+            store
+                .attempts(id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|a| a.effort)
+                .collect(),
+        );
+    }
+    efforts
+}
+
 #[tokio::test]
 async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
     let setup = setup(benchmarks(), &[], false, 100.0).await;
@@ -426,6 +445,7 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
         assert_eq!(header.map(|h| h.to_str().unwrap()), ignored, "{effort:?}");
     }
     assert!(got(&setup.mock).iter().all(|(.., effort)| effort.is_null()));
+    assert_eq!(journaled(setup).await, [[None], [None]], "as sent");
 }
 
 #[tokio::test]
@@ -466,6 +486,7 @@ async fn the_next_target_runs_at_its_own_best_setting() {
             ("plain", "minimax-m4".into(), Value::Null)
         ]
     );
+    assert_eq!(journaled(setup).await, [[Some("max".into()), None]]);
 }
 
 #[tokio::test]

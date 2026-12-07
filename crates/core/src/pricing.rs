@@ -339,7 +339,10 @@ mod tests {
         assert_eq!(input(), Some(1.0), "the prices fetched before stay");
         assert!(error().is_some());
         let missing = fetched.missing("lux");
-        assert!(missing.contains("has no price for it") && missing.contains("503"), "{missing}");
+        assert!(
+            missing.contains("has no price for it") && missing.contains("503"),
+            "{missing}"
+        );
     }
 
     #[test]

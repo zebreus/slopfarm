@@ -1,6 +1,5 @@
 //! Routes consumer requests to providers.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort};
-use slopfarm_upstream::{Client, Dialect, Feature, Price, Tape, Window};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -623,25 +622,34 @@ impl<E: Emulate> Generate<E> for Gateway {
                 );
                 continue;
             }
+            let mut capabilities = provider.client.get().capabilities().clone();
+            capabilities.remove(lacks);
+            // The routing model's effort reaches the provider if the endpoint and the
+            // provider take one.
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
-            let tape = ticket.attempt(&provider.name, &upstream_model, pricing, routed);
+            let sent = match &effort {
+                Some(effort)
+                    if request.set_effort(effort.clone()) && capabilities.supports(Feature::ReasoningEffort) =>
+                {
+                    effort.as_ref()
+                }
+                _ => None,
+            };
+            let tape = ticket.attempt(&provider.name, &upstream_model, sent, pricing, routed);
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
-            if let Some(effort) = &effort {
-                request.set_effort(effort.clone());
-            }
             let error = match self
-                .attempt(provider, &lacks, &mut request, stream, tape.as_ref())
+                .attempt(provider, &capabilities, &mut request, stream, tape.as_ref())
                 .await
             {
                 Ok((produced, mut ignored)) => {
                     self.cooldowns.answered(&target);
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another, or the provider left it out.
-                    if let Some(sent) = &effort {
+                    if let Some(picked) = &effort {
                         let dropped = ignored.contains(&Feature::ReasoningEffort);
                         ignored.retain(|i| *i != Feature::ReasoningEffort);
-                        if asked.as_ref().is_some_and(|asked| dropped || asked != sent) {
+                        if asked.as_ref().is_some_and(|asked| dropped || asked != picked) {
                             ignored.push(Feature::ReasoningEffort);
                         }
                     }
@@ -846,22 +854,16 @@ impl Gateway {
         join_all(fetches).await.into_iter().collect()
     }
 
-    /// Serves a request with one provider, emulating what it lacks. Returns the answer
-    /// and the hints that were left out.
+    /// Serves a request with one provider, emulating what it lacks of what the target
+    /// supports. Returns the answer and the hints that were left out.
     async fn attempt<E: Emulate>(
         &self,
         provider: &Provider,
-        lacks: &[Feature],
+        capabilities: &Capabilities,
         request: &mut E,
         stream: bool,
         tape: Option<&Tape>,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
-        let client = provider.client.get();
-        let mut capabilities = Cow::Borrowed(client.capabilities());
-        if !lacks.is_empty() {
-            capabilities.to_mut().remove(lacks.iter().copied());
-        }
-        let capabilities = &*capabilities;
         if capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages) {
             self.inline_images(request).await?;
         }

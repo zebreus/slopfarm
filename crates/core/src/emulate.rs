@@ -41,8 +41,8 @@ pub(crate) trait Emulate:
     /// reasoning off.
     fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>>;
 
-    /// Sets the effort, or none.
-    fn set_effort(&mut self, effort: Option<ReasoningEffort>);
+    /// Sets the effort, or none; whether the endpoint takes an effort.
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool;
 }
 
 /// How providers spell reasoning settings besides `reasoning_effort`: OpenRouter,
@@ -167,8 +167,9 @@ impl Emulate for ChatRequest {
         (effort.is_some() || spelled.iter().any(Option::is_some)).then_some(effort)
     }
 
-    fn set_effort(&mut self, effort: Option<ReasoningEffort>) {
+    fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
         self.reasoning_effort = effort;
+        true
     }
 
     fn remote_images(&mut self) -> Vec<&mut String> {
@@ -390,7 +391,9 @@ impl Emulate for CompletionRequest {
         None
     }
 
-    fn set_effort(&mut self, _: Option<ReasoningEffort>) {}
+    fn set_effort(&mut self, _: Option<ReasoningEffort>) -> bool {
+        false
+    }
 
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
         use Feature::*;

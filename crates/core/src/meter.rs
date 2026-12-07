@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures_core::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
-use slopfarm_types::{ErrorResponse, Reported, Usage};
+use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::Tape;
 
 use crate::budget::Budgets;
@@ -55,19 +55,21 @@ impl Ticket {
         }
     }
 
-    /// Notes that the request goes to a provider, again if an earlier one failed; the
-    /// tape to record what goes over the wire on, if bodies are kept.
+    /// Notes that the request goes to a provider, again if an earlier one failed, with the
+    /// effort that a routing model sends it; the tape to record what goes over the wire
+    /// on, if bodies are kept.
     pub(crate) fn attempt(
         &mut self,
         provider: &Arc<str>,
         model: &str,
+        effort: Option<&ReasoningEffort>,
         pricing: Pricing,
         routed: Option<Routed>,
     ) -> Option<Tape> {
         self.trail.attempts.push(Attempt {
             provider: provider.clone(),
             model: model.to_owned(),
-            effort: (routed.as_ref().and_then(|routed| routed.effort.as_ref())).map(ToString::to_string),
+            effort: effort.map(ToString::to_string),
             status: 0,
             error: None,
             duration: Duration::ZERO,
