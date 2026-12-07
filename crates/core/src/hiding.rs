@@ -869,6 +869,7 @@ impl<T: Serialize + DeserializeOwned + Unpin> Stream for Revealed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk;
     use futures_util::StreamExt;
     use slopfarm_types::ChatCompletionChunk;
 
@@ -1690,13 +1691,6 @@ mod tests {
             assert!(serde_json::from_str::<Value>(sent).is_ok(), "{sent}");
             assert_eq!(hidden.reveal_text(sent).as_deref(), Some(arguments));
         }
-    }
-
-    fn chunk(choice: Value) -> ChatCompletionChunk {
-        serde_json::from_value(
-            json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [choice]}),
-        )
-        .unwrap()
     }
 
     async fn revealed(chunks: Vec<ChatCompletionChunk>, hidden: &Hidden) -> Vec<ChatCompletionChunk> {

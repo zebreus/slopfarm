@@ -3,24 +3,19 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
-
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Setup, chunks, serve, sse, streamed_text, temp_dir};
-
-/// The requests that the provider got, as JSON.
-type Seen = Arc<Mutex<Vec<String>>>;
+use common::{Seen, Setup, chunks, serve, sse, streamed_text, temp_dir};
 
 /// A provider that answers with the text of the last message, streamed in pieces of
 /// five characters, and keeps every request it gets.
 fn echo(seen: Seen) -> Router {
-    let answer = move |axum::Json(body): axum::Json<Value>| async move {
-        seen.lock().unwrap().push(body.to_string());
+    let answer = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+        seen.push(headers, body.clone());
         let text = body["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
@@ -90,8 +85,9 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
         "streamed in pieces that split placeholders"
     );
 
-    let seen = setup.mock.lock().unwrap().clone();
-    for sent in seen.iter() {
+    let seen = setup.mock.0.lock().unwrap().clone();
+    for (_, sent) in &seen {
+        let sent = sent.to_string();
         for secret in [&aws, &github, &anthropic, &weather, &"hunter2hunter2".to_owned()] {
             assert!(!sent.contains(secret.as_str()), "{secret} reached the provider: {sent}");
         }
@@ -105,16 +101,14 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
             assert!(sent.contains(kept), "{kept} stays: {sent}");
         }
     }
-    let content = |sent: &str| serde_json::from_str::<Value>(sent).unwrap()["messages"][0]["content"].clone();
     assert_eq!(
-        content(&seen[0]),
-        content(&seen[1]),
+        seen[0].1["messages"][0]["content"], seen[1].1["messages"][0]["content"],
         "the same secret gets the same placeholder"
     );
 
     let prose = "Log in with hunter2hunter2.";
     assert_eq!(setup.ask(prose, true).await, prose);
-    let sent = setup.mock.lock().unwrap()[2].clone();
+    let sent = setup.mock.last().1.to_string();
     assert!(
         !sent.contains("hunter2hunter2"),
         "a secret found once is hidden anywhere: {sent}"
@@ -126,5 +120,5 @@ async fn hiding_can_be_turned_off() {
     let setup = gateway(false).await;
     let [aws, ..] = secrets();
     setup.ask(&format!("key {aws}"), false).await;
-    assert!(setup.mock.lock().unwrap()[0].contains(aws.as_str()));
+    assert!(setup.mock.last().1.to_string().contains(aws.as_str()));
 }

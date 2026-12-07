@@ -11,21 +11,13 @@ use axum::routing::{any, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{FinishReason, Role};
-use slopfarm_upstream::{Client, Error, Method};
+use slopfarm_upstream::{Error, Method};
 
-use common::{chunk, event_stream, request, sse};
-
-async fn serve(router: Router) -> Client {
-    Client::new(&common::serve(router).await).unwrap()
-}
-
-fn chat(router_handler: axum::routing::MethodRouter) -> Router {
-    Router::new().route("/v1/chat/completions", router_handler)
-}
+use common::{chat, chunk, connect, event_stream, request, sse};
 
 #[tokio::test]
 async fn provider_that_never_answers_times_out() {
-    let client = serve(chat(post(std::future::pending::<&'static str>))).await;
+    let client = connect(chat(post(std::future::pending::<&'static str>))).await;
     let client = client.timeout(Duration::from_millis(200));
     assert!(matches!(client.send(&mut request()).await, Err(Error::Timeout)));
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Timeout)));
@@ -33,7 +25,7 @@ async fn provider_that_never_answers_times_out() {
 
 #[tokio::test]
 async fn silent_stream_stalls() {
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         let first = futures_util::stream::iter([Ok(Bytes::from(format!("data: {}\n\n", chunk("a"))))]);
         event_stream(first.chain(futures_util::stream::pending()))
     })))
@@ -47,7 +39,7 @@ async fn silent_stream_stalls() {
 
 #[tokio::test]
 async fn comments_keep_a_stream_alive() {
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         let pings = futures_util::stream::unfold(0, |n| async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let event = match n {
@@ -73,7 +65,7 @@ async fn comments_keep_a_stream_alive() {
 
 #[tokio::test]
 async fn error_bodies_that_are_empty_or_huge() {
-    let client = serve(
+    let client = connect(
         Router::new()
             .route(
                 "/v1/chat/completions",
@@ -103,7 +95,7 @@ async fn error_bodies_that_are_empty_or_huge() {
 
 #[tokio::test]
 async fn provider_that_ignores_the_stream_flag() {
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         axum::Json(json!({
             "id": "whole", "object": "chat.completion", "created": 1, "model": "m",
             "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
@@ -134,7 +126,7 @@ async fn provider_that_ignores_the_stream_flag() {
 
 #[tokio::test]
 async fn error_object_in_a_successful_answer() {
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         axum::Json(json!({"error": {"message": "quota exceeded", "code": 402}}))
     })))
     .await;
@@ -142,7 +134,7 @@ async fn error_object_in_a_successful_answer() {
         matches!(client.send(&mut request()).await, Err(Error::Reported(body)) if body.message == "quota exceeded")
     );
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Reported(_))));
-    let client = serve(Router::new().route(
+    let client = connect(Router::new().route(
         "/v1/models",
         axum::routing::get(|| async { axum::Json(json!({"error": {"message": "no key"}})) }),
     ))
@@ -150,10 +142,10 @@ async fn error_object_in_a_successful_answer() {
     assert!(matches!(client.models().await, Err(Error::Reported(body)) if body.message == "no key"));
 
     // The error may be its message alone, in a whole answer or in a stream.
-    let client = serve(chat(post(|| async { axum::Json(json!({"error": "rate limited"})) }))).await;
+    let client = connect(chat(post(|| async { axum::Json(json!({"error": "rate limited"})) }))).await;
     let reported = |result| matches!(result, Err(Error::Reported(body)) if body.message == "rate limited");
     assert!(reported(client.send(&mut request()).await.map(drop)));
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         sse(["data: {\"error\": \"rate limited\"}\n\n"])
     })))
     .await;
@@ -164,7 +156,7 @@ async fn error_object_in_a_successful_answer() {
 #[tokio::test]
 async fn multibyte_characters_split_across_frames() {
     let text = "Grüße 🐖, 猪!";
-    let client = serve(chat(post(move || async move {
+    let client = connect(chat(post(move || async move {
         let body = format!("data: {}\n\ndata: [DONE]\n\n", chunk(text)).into_bytes();
         // One byte per frame splits every multibyte character.
         sse(body.into_iter().map(|b| vec![b]))
@@ -181,7 +173,7 @@ async fn multibyte_characters_split_across_frames() {
 async fn huge_events() {
     let big = "x".repeat(4 << 20);
     let expected = big.clone();
-    let client = serve(chat(post(move || async move {
+    let client = connect(chat(post(move || async move {
         sse([format!("data: {}\n\ndata: [DONE]\n\n", chunk(&big))])
     })))
     .await;
@@ -195,7 +187,7 @@ async fn huge_events() {
 #[tokio::test]
 async fn done_markers_with_odd_spacing() {
     for done in ["data:[DONE]\n\n", "data: [DONE] \r\n\r\n", "data:  [DONE]\n\n"] {
-        let client = serve(chat(post(move || async move {
+        let client = connect(chat(post(move || async move {
             let body = format!("data: {}\n\n{done}data: {}\n\n", chunk("a"), chunk("after"));
             sse([body])
         })))
@@ -207,7 +199,7 @@ async fn done_markers_with_odd_spacing() {
 
 #[tokio::test]
 async fn refusals_stream_as_typed_deltas() {
-    let client = serve(chat(post(|| async {
+    let client = connect(chat(post(|| async {
         let events = [
             json!({"id": "r", "choices": [{"index": 0, "delta": {"role": "assistant", "content": null, "refusal": ""}}]}),
             json!({"id": "r", "choices": [{"index": 0, "delta": {"refusal": "I can't help with that."}}]}),
@@ -233,7 +225,7 @@ async fn refusals_stream_as_typed_deltas() {
 
 #[tokio::test]
 async fn stored_completions_pass_through() {
-    let client = serve(Router::new().route(
+    let client = connect(Router::new().route(
         "/v1/chat/completions/{*rest}",
         any(
             |method: axum::http::Method, uri: axum::http::Uri, body: Bytes| async move {
@@ -265,7 +257,7 @@ async fn stored_completions_pass_through() {
 async fn what_the_provider_lacks_is_refused_before_sending() {
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counter = hits.clone();
-    let client = serve(chat(post(move || {
+    let client = connect(chat(post(move || {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         async { "{}" }
     })))

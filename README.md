@@ -21,8 +21,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `POST /v1/chat/completions`: chat completions with every feature of the OpenAI API
   (tools, structured output, images, audio, files, log probabilities, reasoning effort,
   predicted output, moderation, prompt caching, and so on), streamed or not.
-- `GET /v1/chat/completions` and `GET`, `POST`, `DELETE` below
-  `/v1/chat/completions/{id}`: stored chat completions (`"store": true`). slopfarm
+- `GET /v1/chat/completions`, `GET`, `POST` and `DELETE`
+  `/v1/chat/completions/{id}`, and `GET /v1/chat/completions/{id}/messages`: stored
+  chat completions (`"store": true`). slopfarm
   sends a request about a completion to the provider that made it; clients only reach
   their own completions. The list needs the `model` parameter, which selects the
   provider, and is refused when clients are configured, since it holds the completions

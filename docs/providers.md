@@ -789,8 +789,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 
 - `crates/core/tests/dialects.rs` puts each dialect in front of a mock of its provider
   that enforces the rules above, written from the documentation apart from the dialect
-  tables, for every dialect. It sends requests that together use the whole API, whole
-  and streamed, and checks that no request breaks a rule and that every answer is
+  tables, for every dialect. It sends requests that together use the whole chat
+  completions API, whole and streamed, and checks that no request breaks a rule and that every answer is
   complete or a clean `unsupported_feature` refusal.
 - Live, on 2026-12-02, slopfarm was run against:
   - Ollama (`qwen3.5:2b`), and a LiteLLM proxy (1.108) in front of it with

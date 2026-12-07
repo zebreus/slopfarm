@@ -1,5 +1,5 @@
-//! What the client tests share: a mock server on a free port, and a request and chunks
-//! to send through it. Each test binary uses part of it.
+//! What the client tests share: a mock server on a free port and a client of it, and a
+//! request and chunks to send through it. Each test binary uses part of it.
 #![allow(dead_code)]
 
 use std::convert::Infallible;
@@ -8,9 +8,11 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use axum::routing::MethodRouter;
 use futures_util::Stream;
 use serde_json::json;
 use slopfarm_types::{ChatRequest, Message};
+use slopfarm_upstream::Client;
 
 /// Serves `router` on a free local port; the base URL of its `/v1` API.
 pub async fn serve(router: Router) -> String {
@@ -18,6 +20,16 @@ pub async fn serve(router: Router) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     format!("http://{addr}/v1")
+}
+
+/// A client of `router`, served on a free local port.
+pub async fn connect(router: Router) -> Client {
+    Client::new(&serve(router).await).unwrap()
+}
+
+/// A server that answers chat completions with `handler`.
+pub fn chat(handler: MethodRouter) -> Router {
+    Router::new().route("/v1/chat/completions", handler)
 }
 
 /// A response that streams these frames, as a server sends them.

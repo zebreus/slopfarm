@@ -446,6 +446,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk;
     use crate::config::Budget;
 
     fn budget(limits: &[(&str, f64)], chars_per_second: Option<f64>) -> Budget {
@@ -494,10 +495,6 @@ mod tests {
         let exceeded = budgets.admit(Layer::Downstream, "smart", now).unwrap_err();
         assert_eq!(exceeded.pattern, "*");
         assert!(exceeded.throttle.is_none(), "a refusing budget wins");
-    }
-
-    fn chunk(choice: serde_json::Value) -> slopfarm_types::ChatCompletionChunk {
-        serde_json::from_value(serde_json::json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [choice]})).unwrap()
     }
 
     #[tokio::test(start_paused = true)]

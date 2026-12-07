@@ -54,3 +54,12 @@ fn temp_dir() -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// A streamed chunk with one choice.
+#[cfg(test)]
+fn chunk(choice: serde_json::Value) -> slopfarm_types::ChatCompletionChunk {
+    serde_json::from_value(
+        serde_json::json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [choice]}),
+    )
+    .unwrap()
+}

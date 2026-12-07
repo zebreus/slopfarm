@@ -15,31 +15,30 @@ use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
 use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape};
 use tokio::sync::mpsc;
 
-use common::{chunk, request, serve, sse};
+use common::{chat, chunk, connect, event_stream, request, serve, sse};
 
 #[tokio::test]
 async fn send_posts_json_with_credentials() {
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(|headers: HeaderMap, body: axum::Json<Value>| async move {
-            assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-test");
-            assert_eq!(headers["x-title"], "slopfarm");
-            assert_eq!(headers[header::CONTENT_TYPE], "application/json");
-            assert!(headers[header::USER_AGENT].to_str().unwrap().starts_with("slopfarm/"));
-            assert!(headers.get("x-opencode-session").is_none(), "only OpenCode wants it");
-            // `send` never streams, whatever the request says.
-            assert_eq!(*body, json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}));
-            axum::Json(json!({
-                "id": "x", "object": "chat.completion", "created": 1, "model": "m-2025",
-                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
-            }))
-        }),
-    ))
+    let client = connect(chat(post(|headers: HeaderMap, body: axum::Json<Value>| async move {
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-test");
+        assert_eq!(headers["x-title"], "slopfarm");
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+        assert!(headers[header::USER_AGENT].to_str().unwrap().starts_with("slopfarm/"));
+        assert!(headers.get("x-opencode-session").is_none(), "only OpenCode wants it");
+        // `send` never streams, whatever the request says.
+        assert_eq!(
+            *body,
+            json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+        );
+        axum::Json(json!({
+            "id": "x", "object": "chat.completion", "created": 1, "model": "m-2025",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        }))
+    })))
     .await;
 
-    let client = Client::new(&base)
-        .unwrap()
+    let client = client
         .api_key("sk-test")
         .unwrap()
         .header("x-title", "slopfarm")
@@ -60,16 +59,13 @@ async fn send_posts_json_with_credentials() {
 async fn opencode_gets_one_session_per_conversation() {
     let sessions = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&sessions);
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(move |headers: HeaderMap| async move {
-            let session = headers["x-opencode-session"].to_str().unwrap().to_owned();
-            seen.lock().unwrap().push(session);
-            sse([format!("data: {}\n\n", chunk("ok")), "data: [DONE]\n\n".into()])
-        }),
-    ))
+    let client = connect(chat(post(move |headers: HeaderMap| async move {
+        let session = headers["x-opencode-session"].to_str().unwrap().to_owned();
+        seen.lock().unwrap().push(session);
+        sse([format!("data: {}\n\n", chunk("ok")), "data: [DONE]\n\n".into()])
+    })))
     .await;
-    let client = Client::new(&base).unwrap().with_dialect(Dialect::OpenCode);
+    let client = client.with_dialect(Dialect::OpenCode);
     let chat = |messages: Value, key: Option<&str>| {
         let mut request: slopfarm_types::ChatRequest =
             serde_json::from_value(json!({"model": "m", "messages": messages})).unwrap();
@@ -101,18 +97,15 @@ async fn opencode_gets_one_session_per_conversation() {
 async fn stream_yields_each_chunk_as_soon_as_it_arrives() {
     let (tx, rx) = mpsc::channel::<String>(1);
     let rx = std::sync::Arc::new(std::sync::Mutex::new(Some(rx)));
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(move |body: axum::Json<Value>| {
-            assert_eq!(body["stream"], true);
-            let rx = rx.lock().unwrap().take().unwrap();
-            let events = tokio_stream(rx).map(|e| Ok::<_, Infallible>(Bytes::from(e)));
-            async move { ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(events)) }
-        }),
-    ))
+    let client = connect(chat(post(move |body: axum::Json<Value>| {
+        assert_eq!(body["stream"], true);
+        let rx = rx.lock().unwrap().take().unwrap();
+        let events = tokio_stream(rx).map(|e| Ok::<_, Infallible>(Bytes::from(e)));
+        async move { event_stream(events) }
+    })))
     .await;
 
-    let mut chunks = Client::new(&base).unwrap().stream(&mut request()).await.unwrap();
+    let mut chunks = client.stream(&mut request()).await.unwrap();
     for word in ["Hel", "lo"] {
         // The server sends the next event only after the client has read this one,
         // so any buffering in the client would hang here.
@@ -144,10 +137,10 @@ async fn stream_survives_awkward_framing() {
     let body = format!("{first}{second}data: [DONE]\n\n");
     // One character per frame.
     let pieces: Vec<String> = body.chars().map(String::from).collect();
-    let base = serve(Router::new().route("/v1/chat/completions", post(move || async move { sse(pieces) }))).await;
+    let client = connect(chat(post(move || async move { sse(pieces) }))).await;
 
     let tape = Tape::default();
-    let chunks: Vec<_> = (Client::new(&base).unwrap().with_tape(Some(tape.clone())))
+    let chunks: Vec<_> = (client.with_tape(Some(tape.clone())))
         .stream(&mut request())
         .await
         .unwrap()
@@ -168,37 +161,23 @@ async fn stream_survives_awkward_framing() {
 
 #[tokio::test]
 async fn stream_ends_without_done() {
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(|| async { sse([format!("data: {}\n\n", chunk("x"))]) }),
-    ))
-    .await;
-    let chunks: Vec<_> = Client::new(&base)
-        .unwrap()
-        .stream(&mut request())
-        .await
-        .unwrap()
-        .collect()
-        .await;
+    let client = connect(chat(post(|| async { sse([format!("data: {}\n\n", chunk("x"))]) }))).await;
+    let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
     assert_eq!(chunks.len(), 1);
     assert!(chunks[0].is_ok());
 }
 
 #[tokio::test]
 async fn error_status_keeps_status_and_message() {
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(|| async {
-            let body = json!({"error": {"message": "slow down", "type": "rate_limit_error", "code": "rate_limit"}});
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                [(header::RETRY_AFTER, "7")],
-                axum::Json(body),
-            )
-        }),
-    ))
+    let client = connect(chat(post(|| async {
+        let body = json!({"error": {"message": "slow down", "type": "rate_limit_error", "code": "rate_limit"}});
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "7")],
+            axum::Json(body),
+        )
+    })))
     .await;
-    let client = Client::new(&base).unwrap();
     for result in [
         client.send(&mut request()).await.err(),
         client.stream(&mut request()).await.err(),
@@ -220,13 +199,12 @@ async fn error_status_keeps_status_and_message() {
 
 #[tokio::test]
 async fn error_status_with_text_body() {
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(|| async { (StatusCode::BAD_GATEWAY, "<html>bad gateway</html>") }),
-    ))
+    let client = connect(chat(post(|| async {
+        (StatusCode::BAD_GATEWAY, "<html>bad gateway</html>")
+    })))
     .await;
     let tape = Tape::default();
-    let client = Client::new(&base).unwrap().with_tape(Some(tape.clone()));
+    let client = client.with_tape(Some(tape.clone()));
     let Err(Error::Api { status, body, .. }) = client.send(&mut request()).await else {
         panic!()
     };
@@ -237,7 +215,7 @@ async fn error_status_with_text_body() {
 
 #[tokio::test]
 async fn error_events_end_the_stream() {
-    let base = serve(
+    let client = connect(
         Router::new()
             .route(
                 "/v1/chat/completions",
@@ -255,7 +233,6 @@ async fn error_events_end_the_stream() {
             ),
     )
     .await;
-    let client = Client::new(&base).unwrap();
 
     let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
     assert_eq!(chunks.len(), 2);
@@ -273,14 +250,8 @@ async fn error_events_end_the_stream() {
 #[tokio::test]
 async fn ordinary_chunks_may_mention_errors() {
     let event = format!("data: {}\n\ndata: [DONE]\n\n", chunk("\"error\""));
-    let base = serve(Router::new().route("/v1/chat/completions", post(move || async move { sse([event]) }))).await;
-    let chunks: Vec<_> = Client::new(&base)
-        .unwrap()
-        .stream(&mut request())
-        .await
-        .unwrap()
-        .collect()
-        .await;
+    let client = connect(chat(post(move || async move { sse([event]) }))).await;
+    let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
     assert_eq!(
         chunks[0].as_ref().unwrap().choices[0].delta.content.as_deref(),
         Some("\"error\"")
@@ -289,32 +260,23 @@ async fn ordinary_chunks_may_mention_errors() {
 
 #[tokio::test]
 async fn truncated_stream_is_an_error() {
-    let base = serve(Router::new().route(
-        "/v1/chat/completions",
-        post(|| async {
-            let first = futures_util::stream::iter([Ok(Bytes::from(format!("data: {}\n\n", chunk("x"))))]);
-            let lost = futures_util::stream::once(async {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                Err(std::io::Error::other("connection lost"))
-            });
-            Body::from_stream(first.chain(lost))
-        }),
-    ))
+    let client = connect(chat(post(|| async {
+        let first = futures_util::stream::iter([Ok(Bytes::from(format!("data: {}\n\n", chunk("x"))))]);
+        let lost = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(std::io::Error::other("connection lost"))
+        });
+        Body::from_stream(first.chain(lost))
+    })))
     .await;
-    let chunks: Vec<_> = Client::new(&base)
-        .unwrap()
-        .stream(&mut request())
-        .await
-        .unwrap()
-        .collect()
-        .await;
+    let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
     assert!(chunks[0].is_ok());
     assert!(matches!(chunks.last(), Some(Err(Error::Body(_)))), "{chunks:?}");
 }
 
 #[tokio::test]
 async fn legacy_completion_streams() {
-    let base = serve(Router::new().route(
+    let client = connect(Router::new().route(
         "/v1/completions",
         post(|body: axum::Json<Value>| async move {
             assert_eq!(body["suffix"], "}");
@@ -332,13 +294,7 @@ async fn legacy_completion_streams() {
         suffix: Some("}".into()),
         ..Default::default()
     };
-    let chunks: Vec<_> = Client::new(&base)
-        .unwrap()
-        .stream(&mut request)
-        .await
-        .unwrap()
-        .collect()
-        .await;
+    let chunks: Vec<_> = client.stream(&mut request).await.unwrap().collect().await;
     assert_eq!(chunks[0].as_ref().unwrap().choices[0].text, " x");
     assert_eq!(chunks[1].as_ref().unwrap().usage.as_ref().unwrap().total_tokens, 3);
 }

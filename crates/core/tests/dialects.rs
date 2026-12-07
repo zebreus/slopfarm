@@ -1,8 +1,8 @@
 //! Every dialect behind the gateway, in front of a mock of its provider that enforces
 //! what the provider's own documentation says it rejects or silently ignores (sources
 //! in `docs/providers.md`). The rules are written from the documentation, apart from
-//! the dialect tables, so a passing test shows that no request made from the whole API
-//! reaches a provider in a form its documentation rules out, and that the consumer gets
+//! the dialect tables, so a passing test shows that no request made from the whole chat
+//! completions API reaches a provider in a form its documentation rules out, and that the consumer gets
 //! a complete answer or a clear `unsupported_feature` refusal.
 
 mod common;
@@ -13,10 +13,9 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, chunks, serve, serve_images, sse, temp_dir};
+use common::{Setup, chunks, serve, serve_images, sse, temp_dir, text};
 
 /// Why a provider's documentation rules out a request, if it does.
 type Rules = fn(&Value) -> Option<&'static str>;
@@ -779,6 +778,7 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
         ("safety_identifier", json!({"safety_identifier": "u1"})),
         ("metadata", json!({"metadata": {"k": "v"}})),
         ("store", json!({"store": true})),
+        ("moderation", json!({"moderation": {"model": "omni-moderation-latest"}})),
         ("service_tier", json!({"service_tier": "auto"})),
         (
             "prediction",
@@ -858,7 +858,6 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The URL of an image on a local server, for providers whose images the gateway fetches.
 /// A provider that answers what its documentation allows and records what it does not.
 fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
     let answer = move |axum::Json(body): axum::Json<Value>| async move {
@@ -894,8 +893,7 @@ fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
 /// What the consumer got, if it is neither a complete answer nor a clean refusal.
 async fn check(response: Response, stream: bool, choices: u64) -> Option<String> {
     let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = text(response).await;
     if status == StatusCode::BAD_REQUEST {
         let refused = serde_json::from_str::<Value>(&text).is_ok_and(|e| e["error"]["code"] == "unsupported_feature");
         return (!refused).then_some(text);
