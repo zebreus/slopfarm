@@ -468,7 +468,8 @@ impl Dialect {
             request.response_format = None;
         }
         if no_tools {
-            request.tools = None;
+            // A choice among no tools means nothing; OpenAI rejects it.
+            (request.tools, request.tool_choice, request.parallel_tool_calls) = (None, None, None);
         }
         spell(&mut request);
         Some(request)
@@ -812,6 +813,15 @@ mod tests {
             effort(ReasoningEffort::Max).reasoning_effort,
             Some(ReasoningEffort::Max)
         );
+    }
+
+    #[test]
+    fn an_empty_tool_list_goes_with_its_choice() {
+        let request: ChatRequest = serde_json::from_value(json!({"model": "m", "messages": [],
+            "tools": [], "tool_choice": "auto", "parallel_tool_calls": true}))
+        .unwrap();
+        let spelled = serde_json::to_value(Dialect::OpenAi.spell_chat(&request).unwrap()).unwrap();
+        assert_eq!(spelled, json!({"model": "m", "messages": []}));
     }
 
     #[test]

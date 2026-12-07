@@ -83,7 +83,7 @@ assumes the whole API but `allowed_tools`. Every dialect except `generic`, `open
 all but `openai`, `azure` and `fireworks` lack `allowed_tools`, which only OpenAI and
 Fireworks document and the gateway emulates exactly. Every dialect leaves out two
 defaults that some providers reject when they are spelled out: `response_format: text`
-and an empty `tools` list.
+and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 
 ### Hosted providers
 
