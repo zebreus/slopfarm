@@ -379,7 +379,8 @@ how much it is used, by the targets that answered, with their token shares, thei
 what the requests cost and what they counted at list prices, and every candidate: the
 effort and benchmark of its best setting, its cost per task there, whether it can answer
 now, and how many conversations keep it. The Providers card shows the routing models of
-each provider and whether it is on a plan.
+each provider and marks those with `plan = true`; OpenCode Go's candidates count as on a
+plan without the mark.
 
 ```toml
 [providers.minimax]
