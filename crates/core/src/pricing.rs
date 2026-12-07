@@ -156,10 +156,12 @@ impl FetchedPrices {
     pub(crate) fn missing(&self, provider: &str) -> String {
         let all = self.lock();
         let fetched = all.get(provider);
-        if let Some((_, error)) = fetched.and_then(|f| f.error.as_ref()) {
+        let error = fetched.and_then(|f| f.error.as_ref()).map(|(_, error)| error);
+        if fetched.is_some_and(|f| f.prices.is_some()) {
+            let failed = error.map_or(String::new(), |e| format!(" (its latest fetch failed: {e})"));
+            format!("the price list of {provider} has no price for it; give it one under [prices]{failed}")
+        } else if let Some(error) = error {
             format!("the price list of {provider} could not be fetched: {error}")
-        } else if fetched.is_some_and(|f| f.prices.is_some()) {
-            format!("the price list of {provider} has no price for it; give it one under [prices]")
         } else {
             format!("the price list of {provider} has not come yet")
         }
@@ -310,6 +312,7 @@ mod tests {
         fetched.ready(&provider).await;
         assert_eq!(input(), None);
         assert!(error().is_some_and(|e| e.contains("503")), "{:?}", error());
+        assert!(fetched.missing("lux").contains("could not be fetched"));
         fetched.ready(&provider).await;
         assert_eq!(fetches.load(Ordering::Relaxed), 1, "not again within a minute");
 
@@ -335,6 +338,8 @@ mod tests {
         assert_eq!(fetches.load(Ordering::Relaxed), 3, "fetched again in the background");
         assert_eq!(input(), Some(1.0), "the prices fetched before stay");
         assert!(error().is_some());
+        let missing = fetched.missing("lux");
+        assert!(missing.contains("has no price for it") && missing.contains("503"), "{missing}");
     }
 
     #[test]
