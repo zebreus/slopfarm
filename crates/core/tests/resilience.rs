@@ -582,6 +582,8 @@ async fn old_records_are_pruned() {
             status: 200,
             error: None,
             duration: Duration::ZERO,
+            cost: None,
+            charged: None,
             exchanges: vec![slopfarm_upstream::Exchange {
                 request: Bytes::from_static(b"{\"to\": \"provider\"}"),
                 response: b"{}".to_vec(),

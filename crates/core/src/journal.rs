@@ -20,17 +20,19 @@ use turso::params::IntoParams;
 use turso::{Connection, Database, Row};
 
 use crate::bodies;
+use crate::budget::Layer;
 use crate::secret::random_hex;
 
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
     include_str!("migrations/4_attempts_and_bodies.sql"),
     include_str!("migrations/5_cache_writes.sql"),
+    include_str!("migrations/6_attempt_costs.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -104,6 +106,10 @@ pub struct Attempt {
     pub status: u16,
     pub error: Option<String>,
     pub duration: Duration,
+    /// What its answers cost, those the consumer did not get included, and what the
+    /// routing model charged for them.
+    pub cost: Option<f64>,
+    pub charged: Option<f64>,
     /// What went over the wire, if bodies are kept.
     pub exchanges: Vec<Exchange>,
 }
@@ -233,26 +239,34 @@ impl Store {
         Ok(key)
     }
 
-    /// What the requests that finished since `since` cost: the model requested, the
-    /// `<provider>/<model>` that answered, when they finished, what they were charged for
-    /// the model and what they cost.
-    pub(crate) async fn costs(
-        &self,
-        since: SystemTime,
-    ) -> Result<Vec<(String, String, SystemTime, Option<f64>, Option<f64>)>, turso::Error> {
+    /// What the requests that finished since `since` count against budgets, as they
+    /// finished: what each was charged for the model requested, and what each of its
+    /// attempts cost for its `<provider>/<model>`.
+    pub(crate) async fn costs(&self, since: SystemTime) -> Result<Vec<(Layer, String, SystemTime, f64)>, turso::Error> {
         let conn = self.connect()?;
         // A request finishes after it starts; none takes longer than a day.
-        let mut rows = conn
-            .query(
-                "SELECT model, provider || '/' || upstream_model, at + duration_ms, charged, cost FROM requests \
-                 WHERE at >= ?1 - 86400000 AND at + duration_ms >= ?1 AND (charged IS NOT NULL OR cost IS NOT NULL)",
-                (millis(since),),
-            )
-            .await?;
+        let recent = "r.at >= ?1 - 86400000 AND r.at + r.duration_ms >= ?1";
+        let queries = [
+            (
+                Layer::Downstream,
+                format!(
+                    "SELECT model, at + duration_ms, charged FROM requests r WHERE {recent} AND charged IS NOT NULL"
+                ),
+            ),
+            (
+                Layer::Upstream,
+                format!(
+                    "SELECT a.provider || '/' || a.model, r.at + r.duration_ms, a.cost FROM attempts a \
+                     JOIN requests r ON r.id = a.request WHERE {recent} AND a.cost IS NOT NULL"
+                ),
+            ),
+        ];
         let mut costs = Vec::new();
-        while let Some(row) = rows.next().await? {
-            let finished = time(row.get(2)?);
-            costs.push((row.get(0)?, row.get(1)?, finished, row.get(3)?, row.get(4)?));
+        for (layer, sql) in queries {
+            let mut rows = conn.query(&sql, (millis(since),)).await?;
+            while let Some(row) = rows.next().await? {
+                costs.push((layer, row.get(0)?, time(row.get(1)?), row.get(2)?));
+            }
         }
         Ok(costs)
     }
@@ -343,7 +357,8 @@ impl Store {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT provider, model, effort, status, error, duration_ms FROM attempts WHERE request = ?1 ORDER BY n",
+                "SELECT provider, model, effort, status, error, duration_ms, cost, charged FROM attempts \
+                 WHERE request = ?1 ORDER BY n",
                 (request,),
             )
             .await?;
@@ -356,6 +371,8 @@ impl Store {
                 status: row.get::<i64>(3)? as u16,
                 error: row.get(4)?,
                 duration: duration(row.get(5)?),
+                cost: row.get(6)?,
+                charged: row.get(7)?,
                 exchanges: Vec::new(),
             });
         }
@@ -543,10 +560,12 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.status.into(),
                 attempt.error.as_deref().into(),
                 (attempt.duration.as_millis() as i64).into(),
+                attempt.cost.into(),
+                attempt.charged.into(),
             ];
             tx.execute(
-                "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 values,
             )
             .await?;
@@ -736,7 +755,7 @@ mod tests {
         }
         for _ in 0..2 {
             let store = Store::open(&path).await.unwrap();
-            assert_eq!(migrations(&store).await, [1, 2, 3, 4, 5]);
+            assert_eq!(migrations(&store).await, [1, 2, 3, 4, 5, 6]);
             let conn = store.connect().unwrap();
             let mut rows = conn.query("SELECT cost, charged FROM requests", ()).await.unwrap();
             let row = rows.next().await.unwrap().unwrap();
@@ -749,15 +768,58 @@ mod tests {
         // A newer slopfarm ran a migration that this one does not know.
         let store = Store::open(&path).await.unwrap();
         (store.connect().unwrap())
-            .execute("INSERT INTO migrations (version, at) VALUES (6, 0)", ())
+            .execute("INSERT INTO migrations (version, at) VALUES (7, 0)", ())
             .await
             .unwrap();
         drop(store);
         let error = Store::open(&path).await.unwrap_err();
-        assert!(error.to_string().contains("ran migration 6"), "{error}");
+        assert!(error.to_string().contains("ran migration 7"), "{error}");
 
         let fresh = Store::open(&dir.join("fresh.db")).await.unwrap();
-        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4, 5]);
+        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4, 5, 6]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_request_cost_becomes_that_of_its_last_attempt() {
+        let dir = crate::temp_dir();
+        let path = dir.join("old.db");
+        let at = millis(SystemTime::now());
+        // A database from before costs per attempt, with a request that went to two providers.
+        {
+            let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();
+            let conn = db.connect().unwrap();
+            for sql in &MIGRATIONS[..5] {
+                conn.execute_batch(sql).await.unwrap();
+            }
+            conn.execute_batch(&format!(
+                "CREATE TABLE migrations (version INTEGER PRIMARY KEY, at INTEGER NOT NULL); \
+                 INSERT INTO migrations VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0); \
+                 INSERT INTO requests (id, at, endpoint, model, provider, upstream_model, stream, status, \
+                 duration_ms, attempts, cost, charged, throttled) \
+                 VALUES (1, {at}, '/chat/completions', 'smart', 'q', 'y', 0, 200, 5, 2, 0.5, 0.7, 0); \
+                 INSERT INTO attempts (request, n, provider, model, status, duration_ms) \
+                 VALUES (1, 1, 'p', 'x', 429, 1), (1, 2, 'q', 'y', 200, 4);"
+            ))
+            .await
+            .unwrap();
+        }
+        let store = Store::open(&path).await.unwrap();
+        let costs: Vec<_> = (store.attempts(1).await.unwrap().iter())
+            .map(|a| (a.cost, a.charged))
+            .collect();
+        assert_eq!(costs, [(None, None), (Some(0.5), Some(0.7))]);
+        let counted: Vec<_> = (store.costs(SystemTime::now() - Duration::from_secs(60)).await.unwrap())
+            .into_iter()
+            .map(|(layer, name, _, usd)| (layer, name, usd))
+            .collect();
+        assert_eq!(
+            counted,
+            [
+                (Layer::Downstream, "smart".to_owned(), 0.7),
+                (Layer::Upstream, "q/y".to_owned(), 0.5)
+            ]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -847,6 +909,8 @@ mod tests {
             status: 200,
             error: None,
             duration,
+            cost: None,
+            charged: None,
             exchanges: Vec::new(),
         };
         let trail = |attempts: Vec<Attempt>| Trail {

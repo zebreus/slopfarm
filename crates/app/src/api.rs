@@ -312,6 +312,8 @@ pub struct AttemptRow {
     pub status: u16,
     pub error: Option<String>,
     pub duration_ms: u64,
+    /// What its answers cost, those the consumer did not get included.
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

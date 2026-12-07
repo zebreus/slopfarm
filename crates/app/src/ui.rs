@@ -854,7 +854,7 @@ fn Trail(r: RequestRow) -> Element {
         |attempt: u32| -> Vec<BodyRow> { detail.bodies.iter().filter(|b| b.attempt == attempt).copied().collect() };
     rsx! {
         table { class: "trail",
-            thead { tr { th { "" } th { "Model" } th { "Effort" } th { "Status" } th { class: "num", "Duration" } th { "Bodies" } } }
+            thead { tr { th { "" } th { "Model" } th { "Effort" } th { "Status" } th { class: "num", "Duration" } th { class: "num", "Cost" } th { "Bodies" } } }
             tbody {
                 tr {
                     td { class: "muted", "consumer" }
@@ -862,6 +862,7 @@ fn Trail(r: RequestRow) -> Element {
                     td {}
                     td { Status { status: r.status, error: r.error.clone() } }
                     td { class: "num", "{millis(r.duration_ms)}" }
+                    td { class: "num", {r.cost.map_or("–".into(), usd)} }
                     td { Bodies { bodies: of(0), chosen } }
                 }
                 for (n, a) in (1..).zip(detail.attempts) {
@@ -871,6 +872,7 @@ fn Trail(r: RequestRow) -> Element {
                         td { {a.effort.unwrap_or_default()} }
                         td { Status { status: a.status, error: a.error } }
                         td { class: "num", "{millis(a.duration_ms)}" }
+                        td { class: "num", {a.cost.map_or("–".into(), usd)} }
                         td { Bodies { bodies: of(n), chosen } }
                     }
                 }

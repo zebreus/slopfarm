@@ -937,7 +937,16 @@ impl Gateway {
             (Produced::Stream(mut chunks), false) => {
                 let mut whole = None;
                 while let Some(chunk) = chunks.next().await {
-                    E::accumulate(&mut whole, chunk.map_err(upstream_error)?);
+                    match chunk {
+                        Ok(chunk) => E::accumulate(&mut whole, chunk),
+                        Err(error) => {
+                            // What the provider reported before it failed is paid for.
+                            if let Some(usage) = whole.as_mut().and_then(|w| w.usage_mut().as_ref()) {
+                                ticket.lose(usage);
+                            }
+                            return Err(upstream_error(error));
+                        }
+                    }
                 }
                 Produced::Whole(whole.ok_or_else(|| Error::bad_gateway("the provider streamed no answer"))?)
             }

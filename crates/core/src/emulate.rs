@@ -444,6 +444,12 @@ pub(crate) trait Piece: Fix {
     fn set_id(&mut self, id: &str);
     /// The same object without choices and usage.
     fn empty_like(&self) -> Self;
+    /// The same object with only this usage.
+    fn usage_only(&self, usage: Usage) -> Self {
+        let mut only = self.empty_like();
+        *only.usage_mut() = Some(usage);
+        only
+    }
     /// Adds a choice with text.
     fn push_text(&mut self, index: u32, text: String);
 }
@@ -645,9 +651,7 @@ impl<T: Piece + Unpin> Stream for Fixed<T> {
             }
             if this.draining {
                 if let Some(usage) = chunk.usage_mut().take() {
-                    let mut only = chunk.empty_like();
-                    *only.usage_mut() = Some(usage);
-                    return Poll::Ready(Some(Ok(only)));
+                    return Poll::Ready(Some(Ok(chunk.usage_only(usage))));
                 }
                 continue;
             }
@@ -685,9 +689,11 @@ pub(crate) struct FanIn<T> {
     id: Option<String>,
     usage: Option<Usage>,
     template: Option<T>,
+    /// The error of a copy, once the usage of the others went out.
+    failed: Option<slopfarm_upstream::Error>,
 }
 
-impl<T> FanIn<T> {
+impl<T: Piece> FanIn<T> {
     pub(crate) fn new(streams: Vec<Upstream<T>>) -> Self {
         Self {
             streams: streams.into_iter().map(Some).collect(),
@@ -695,7 +701,17 @@ impl<T> FanIn<T> {
             id: None,
             usage: None,
             template: None,
+            failed: None,
         }
+    }
+
+    /// A chunk with the usage of the copies, once.
+    fn total(&mut self) -> Option<T> {
+        let mut total = self.template.as_ref()?.usage_only(self.usage.take()?);
+        if let Some(id) = &self.id {
+            total.set_id(id);
+        }
+        Some(total)
     }
 }
 
@@ -704,6 +720,9 @@ impl<T: Piece + Unpin> Stream for FanIn<T> {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+        if let Some(error) = this.failed.take() {
+            return Poll::Ready(Some(Err(error)));
+        }
         let count = this.streams.len();
         let mut pending = false;
         for step in 0..count {
@@ -733,8 +752,15 @@ impl<T: Piece + Unpin> Stream for FanIn<T> {
                         return Poll::Ready(Some(Ok(chunk)));
                     }
                     Poll::Ready(Some(Err(error))) => {
+                        // The copies that answered are paid for: their usage goes first.
                         this.streams.clear();
-                        return Poll::Ready(Some(Err(error)));
+                        return Poll::Ready(Some(match this.total() {
+                            Some(total) => {
+                                this.failed = Some(error);
+                                Ok(total)
+                            }
+                            None => Err(error),
+                        }));
                     }
                     Poll::Ready(None) => {
                         this.streams[index] = None;
@@ -751,17 +777,7 @@ impl<T: Piece + Unpin> Stream for FanIn<T> {
             return Poll::Pending;
         }
         // Every copy ended.
-        Poll::Ready(match (this.usage.take(), &this.template) {
-            (Some(usage), Some(template)) => {
-                let mut total = template.empty_like();
-                *total.usage_mut() = Some(usage);
-                if let Some(id) = &this.id {
-                    total.set_id(id);
-                }
-                Some(Ok(total))
-            }
-            _ => None,
-        })
+        Poll::Ready(this.total().map(Ok))
     }
 }
 

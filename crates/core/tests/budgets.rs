@@ -5,11 +5,13 @@
 
 mod common;
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::post;
@@ -263,9 +265,9 @@ async fn budgets_refuse_requests_once_used_up() {
 }
 
 #[tokio::test]
-async fn copies_that_answered_count_when_another_fails() {
+async fn copies_that_answered_count_for_their_target_when_another_fails() {
     // A provider that lacks several choices answers the first request, for 0.50 USD,
-    // and refuses the rest.
+    // and refuses the rest. A backup answers each request for 0.50 USD.
     let calls = Arc::new(AtomicUsize::new(0));
     let answer = move || async move {
         if calls.fetch_add(1, Ordering::SeqCst) > 0 {
@@ -280,22 +282,82 @@ async fn copies_that_answered_count_when_another_fails() {
         .into_response()
     };
     let flaky = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
+    let backup = serve(provider(false)).await;
     let config = format!(
         r#"
         [providers.flaky]
         base_url = "{flaky}"
         lacks = ["multiple_choices"]
+        [providers.backup]
+        base_url = "{backup}"
+        [aliases]
+        two = ["flaky/m", "backup/m"]
         [prices]
         "flaky/*" = {{ input = 100, output = 400 }}
+        "backup/*" = {{ input = 100, output = 400 }}
         [budgets.upstream]
         "flaky/*" = {{ "1m" = 0.5 }}
+        "backup/*" = {{ "1m" = 0.6 }}
+        "#
+    );
+    let dir = temp_dir();
+    let setup = Setup::new((), dir.clone(), &config).await;
+    let request = |model: &str| json!({"model": model, "n": 2, "messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(setup.post(None, &request("two")).await.status(), StatusCode::OK);
+    let refused = json(setup.post(None, &request("flaky/m")).await).await;
+    assert_eq!(refused["error"]["code"], "budget_exceeded", "{refused}");
+    let costs: Vec<_> = setup.records().await.iter().map(|r| r.cost).collect();
+    assert_eq!(costs, [Some(1.0), None], "the copy that answered, and the backup");
+
+    // After a restart, each target still counts only what its own answers cost.
+    let setup = Setup::new((), dir, &config).await;
+    let refused = json(setup.post(None, &request("flaky/m")).await).await;
+    assert_eq!(refused["error"]["code"], "budget_exceeded", "{refused}");
+    assert_eq!(setup.post(None, &request("backup/m")).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn streamed_copies_that_finished_count_when_another_fails() {
+    // Of each request's two copies, one streams its answer for 0.50 USD, and the other
+    // fails once that one has finished.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let answer = move || async move {
+        if calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
+            return sse([
+                json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                "choices": [{"index": 0, "delta": {"content": TEXT}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000}}),
+            ]);
+        }
+        let error = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, Infallible>("data: {\"error\": {\"message\": \"overloaded\"}}\n\n")
+        };
+        let body = Body::from_stream(futures_util::stream::once(error));
+        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+    };
+    let base = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
+    // The second provider streams also when the consumer does not.
+    let config = format!(
+        r#"
+        [providers.streaming]
+        base_url = "{base}"
+        lacks = ["multiple_choices"]
+        [providers.assembled]
+        base_url = "{base}"
+        lacks = ["multiple_choices", "whole_answers"]
+        [prices]
+        "streaming/*" = {{ input = 100, output = 400 }}
+        "assembled/*" = {{ input = 100, output = 400 }}
         "#
     );
     let setup = Setup::new((), temp_dir(), &config).await;
-    let request = json!({"model": "flaky/m", "n": 2, "messages": [{"role": "user", "content": "hi"}]});
-    assert_eq!(setup.post(None, &request).await.status(), StatusCode::TOO_MANY_REQUESTS);
-    let refused = json(setup.post(None, &request).await).await;
-    assert_eq!(refused["error"]["code"], "budget_exceeded", "{refused}");
+    for (model, stream) in [("streaming/m", true), ("assembled/m", false)] {
+        let request =
+            json!({"model": model, "n": 2, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
+        let body = common::text(setup.post(None, &request).await).await;
+        assert!(body.contains("overloaded"), "{body}");
+    }
     let costs: Vec<_> = setup.records().await.iter().map(|r| r.cost).collect();
-    assert_eq!(costs, [Some(0.5), None], "the copy that answered");
+    assert_eq!(costs, [Some(0.5), Some(0.5)], "the copy that finished");
 }

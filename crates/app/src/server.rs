@@ -351,6 +351,7 @@ impl State {
                     status: a.status,
                     error: a.error,
                     duration_ms: a.duration.as_millis() as u64,
+                    cost: a.cost,
                 })
                 .collect(),
             bodies: bodies

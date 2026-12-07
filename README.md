@@ -58,8 +58,8 @@ provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
 deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
 the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
 with `unsupported_feature`, or tries the next provider of an alias. For `n`, it sends
-copies of the request; when one fails, the copies that answered whole still count
-against budgets.
+copies of the request; when one fails, the copies that answered still count against
+budgets, for the target they went to.
 [docs/providers.md](docs/providers.md) has the details and the sources.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
@@ -439,7 +439,8 @@ counts against budgets, multiplier included, and whether the answer was throttle
 Requests refused before they reach a provider are recorded too, without a provider: an
 unknown or forbidden model, a used-up budget. Each provider that a request went to
 leaves an attempt: the target, the effort that the routing model sent, if any, the
-status, the error and the duration. The dashboard reads this database. For each model as
+status, the error, the duration and the cost, which counts against the target's budgets.
+The dashboard reads this database. For each model as
 requested,
 it totals the last 24 hours: the requests, those that failed, the shares of new input,
 cache reads, cache writes and output in the tokens, and the cost. A consumer that went

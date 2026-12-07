@@ -11,7 +11,7 @@ use slopfarm_downstream::Error;
 use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::Tape;
 
-use crate::budget::Budgets;
+use crate::budget::{Budgets, Layer};
 use crate::emulate::{Piece, Upstream};
 
 use crate::gateway::{Routed, upstream_error};
@@ -36,8 +36,6 @@ pub(crate) struct Ticket {
     /// When the attempt in progress started, and the tape that records it if bodies are
     /// kept.
     trying: Option<(Instant, Option<Tape>)>,
-    /// The cost and the charge of answers that the consumer does not get.
-    lost: (Option<f64>, Option<f64>),
 }
 
 impl Ticket {
@@ -54,7 +52,6 @@ impl Ticket {
             record: Some(record),
             trail,
             trying: None,
-            lost: (None, None),
         }
     }
 
@@ -76,6 +73,8 @@ impl Ticket {
             status: 0,
             error: None,
             duration: Duration::ZERO,
+            cost: None,
+            charged: None,
             exchanges: Vec::new(),
         });
         self.pricing = pricing;
@@ -135,7 +134,9 @@ impl Ticket {
     /// request whose other copy failed.
     pub(crate) fn lose(&mut self, usage: &Usage) {
         let (cost, charged) = self.costs(usage);
-        self.lost = (sum(self.lost.0, cost), sum(self.lost.1, charged));
+        if let Some(attempt) = self.trail.attempts.last_mut() {
+            (attempt.cost, attempt.charged) = (sum(attempt.cost, cost), sum(attempt.charged, charged));
+        }
     }
 
     /// What an answer costs, and what the routing model charges for it.
@@ -160,7 +161,9 @@ impl Ticket {
                 .completion_tokens_details
                 .as_ref()
                 .and_then(|d| d.reasoning_tokens);
-            (record.cost, record.charged) = (cost, charged);
+        }
+        if let Some(attempt) = self.trail.attempts.last_mut() {
+            (attempt.cost, attempt.charged) = (cost, charged);
         }
         if self.routed.is_some() {
             // Providers report costs in fields of their own, such as OpenCode Go's
@@ -200,10 +203,19 @@ impl Ticket {
             (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
         }
         record.attempts = self.trail.attempts.len() as u32;
-        (record.cost, record.charged) = (sum(record.cost, self.lost.0), sum(record.charged, self.lost.1));
-        let target = format!("{}/{}", record.provider, record.upstream_model);
+        let attempts = &self.trail.attempts;
+        record.cost = attempts.iter().map(|a| a.cost).fold(None, sum);
+        record.charged = attempts.iter().map(|a| a.charged).fold(None, sum);
         let finished = record.at + record.duration;
-        (self.budgets).charge(&record.model, &target, finished, record.charged, record.cost);
+        if let Some(usd) = record.charged {
+            self.budgets.charge(Layer::Downstream, &record.model, finished, usd);
+        }
+        for attempt in attempts {
+            if let Some(usd) = attempt.cost {
+                let target = format!("{}/{}", attempt.provider, attempt.model);
+                self.budgets.charge(Layer::Upstream, &target, finished, usd);
+            }
+        }
         let ms = |d: std::time::Duration| d.as_millis() as u64;
         tracing::info!(
             client = record.client.as_deref(),
@@ -315,8 +327,7 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
                     this.done = true;
                     let last = match (this.forward_usage, this.usage.take(), &this.template) {
                         (true, Some(usage), Some(template)) => {
-                            let mut last = template.empty_like();
-                            *last.usage_mut() = Some(usage);
+                            let last = template.usage_only(usage);
                             this.ticket.deliver(&last);
                             Some(Ok(last))
                         }
