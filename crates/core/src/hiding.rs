@@ -971,6 +971,12 @@ mod tests {
                 p("curl -u admin:", &fill(B62, 16, 24)) + " https://example.com",
                 "curl -u admin:",
             ),
+            ("setting", p("pass", "word: ") + &fill(B62, 20, 90), "password: "),
+            (
+                "password_flag",
+                p("mysql -u root -", "p") + &fill(B62, 16, 91),
+                "mysql -u root -p",
+            ),
             ("fireworks", p("fw", "_") + &fill(B62, 24, 25), "fw_"),
             ("tavily", p("tvly-", "dev-") + &fill(B62, 32, 26), "tvly-dev-"),
             (
@@ -1313,6 +1319,19 @@ mod tests {
             "user-550e8400-e29b-41d4-a716-446655440000",
             "backup-20261207-1234567890",
             "see docs/how-to-use-hooks-in-2024-guide",
+            "password: getPassword()",
+            "  apiKey: process.env.API_KEY",
+            "password: hashedPassword",
+            "  api_key: Option<String>,",
+            "api_key: Optional[str] = None",
+            "password = self.password_input.text()",
+            "password: *default_password",
+            "secretName: my-tls-secret",
+            "mkdir -p some/dir/path",
+            "docker run -p 8080:8080 nginx",
+            "mysql -u root -p app",
+            "docker login --password-stdin",
+            "gh auth login --token $GITHUB_TOKEN",
         ]
         .map(str::to_owned)
         .into_iter()
@@ -1335,6 +1354,30 @@ mod tests {
             })
             .collect();
         assert!(missed.len() <= 1, "{} of 1000 missed: {missed:?}", missed.len());
+    }
+
+    #[tokio::test]
+    async fn unquoted_settings_headers_and_flags_are_found() {
+        let secrets = secrets().await;
+        let (password, key) = ("S3cr3tPassw0rd", fill(HEX, 32, 92));
+        for (text, secret) in [
+            (format!("pass{}: {password}\n", "word"), password),
+            (format!("db:\n  host: db\n  pass{}: {password}\n", "word"), password),
+            (format!("OPENAI_API_{}: {key}\n", "KEY"), &key),
+            (format!("curl -H \"X-API-{}: {key}\" https://example.com", "Key"), &key),
+            (format!("curl -H 'api-{}: {key}' https://example.com", "key"), &key),
+            (format!("mysql -u root -p{password} app"), password),
+            (
+                format!("docker login -u me -p {password} registry.example.com"),
+                password,
+            ),
+            (format!("psql \"host=db user=app pass{}={password}\"", "word"), password),
+            (format!("gh auth login --to{}={key}", "ken"), &key),
+        ] {
+            let parts = secrets.parts(&text, &Known::default());
+            let found: Vec<_> = parts.iter().map(|(range, _)| &text[range.clone()]).collect();
+            assert_eq!(found, [secret], "{text}");
+        }
     }
 
     #[tokio::test]

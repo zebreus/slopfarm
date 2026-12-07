@@ -66,7 +66,8 @@ slopfarm hides the secrets in requests from providers. It finds API keys, tokens
 private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,
 OpenRouter, GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana,
 Sentry, npm, PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files and shell
-variables, `.netrc`, `curl -u`, quoted JSON or YAML settings, bearer tokens and more. The
+variables, `.netrc`, `curl -u`, `mysql -p`, `--password` and `--token` flags, JSON or
+YAML settings, headers such as `X-API-Key`, bearer tokens and more. The
 list is [crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the
 rules of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). JSON text, such
 as the arguments of a tool call, is read with its escapes undone, so the secrets of a
@@ -108,10 +109,10 @@ The database keeps the replacements and the key of the hash, and only its owner 
 read it. Turn hiding off with `hide_secrets = false`.
 
 Some secrets still reach a provider: those that no kind finds and that were not found
-before. Such are unquoted YAML values (`password: …`), headers and flags in commands
-(`-H "X-API-Key: …"`, `mysql -p…`), and keys of unnamed providers whose random part
-`-` or `_` splits into short runs: about one in a thousand of base64url keys of 32 to
-64 characters.
+before. Such are unquoted values that read like code or a name, as `password:
+getPassword()` or `password: Password123` do, since source code is full of them, and
+keys of unnamed providers whose random part `-` or `_` splits into short runs: about
+one in a thousand of base64url keys of 32 to 64 characters.
 
 The [types](crates/types) cover every property of OpenAI's
 [OpenAPI description](https://github.com/openai/openai-openapi). A test parses samples
