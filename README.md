@@ -308,7 +308,7 @@ lists, such as Ablitron Pro, an abliterated GLM-5.3:
 
 ```toml
 [artificial_analysis.ratings]
-"ablitron-pro" = { like = "glm-5.3", points = -2 }
+"ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
 ```
 
 It then has the settings of that model, each with `points` added to its score and with
@@ -316,6 +316,9 @@ the tokens of a task at its own price. Its answers count at its own list price: 
 configured price, else the one the provider publishes. Names match as the benchmarks'
 do, and a model's own scores count before a rating. The dashboard names such a setting
 `GLM-5.3 (Max) -2`, and lists a rating whose model Artificial Analysis does not list.
+With `effort`, the model runs at that effort unless the request asks for one, and still
+counts at its best setting. Ablitron answers with at most 16,384 tokens, and GLM-5.3's
+best setting, `max`, can reason through nearly all of them.
 
 Free models come first, the best score first, since free tiers limit requests rather
 than tokens. Then come models on a plan, then models paid by use, each group the

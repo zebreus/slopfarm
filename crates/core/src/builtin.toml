@@ -143,9 +143,11 @@ base_url = "http://127.0.0.1:11434/v1"
 # A model that Artificial Analysis does not list counts for the routing models if it is
 # rated like one it lists: at that model's settings, with its tokens per task at the
 # model's own price, and with `points` added to its score. Answers count at the model's
-# own list price.
+# own list price. With `effort`, it runs at that effort unless the request asks for one,
+# such as below Ablitron's limit of 16,384 output tokens, which GLM-5.3's best setting,
+# `max`, nearly fills.
 # [artificial_analysis.ratings]
-# "ablitron-pro" = { like = "glm-5.3", points = -2 }
+# "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
 
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key

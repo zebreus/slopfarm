@@ -107,8 +107,8 @@ pub enum Tier {
 pub struct Candidate {
     pub provider: Arc<str>,
     pub model: String,
-    /// The effort of its best setting, sent unless the consumer asks for one; `None` for
-    /// the model's default, which sends none.
+    /// The effort of its best setting, or its rating's, sent unless the consumer asks for
+    /// one; `None` for the model's default, which sends none.
     pub effort: Option<ReasoningEffort>,
     /// The efforts its provider takes, if it says.
     pub efforts: Option<Vec<ReasoningEffort>>,
@@ -337,7 +337,7 @@ impl Seller {
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
-            effort,
+            effort: rating.and_then(|r| r.effort.clone()).or(effort),
             efforts: offer.efforts.clone(),
             tier,
             cost,
@@ -1218,6 +1218,7 @@ mod tests {
             let rating = |like: &str| Rating {
                 like: like.into(),
                 points,
+                effort: None,
             };
             BTreeMap::from([
                 ("ablitron-pro".to_owned(), rating("glm-5.3")),
@@ -1249,6 +1250,15 @@ mod tests {
         let cost = 5.01 * (3.0 * 3.9 + 6.5) / (3.0 * 1.4 + 4.4);
         assert!((pro.cost.unwrap() - cost).abs() < 1e-9, "{:?}", pro.cost);
         assert_eq!(pro.price.map(|p| (p.input, p.output)), Some((3.9, 6.5)));
+        let mut high = ratings(-2.0);
+        high.get_mut("ablitron-pro").unwrap().effort = Some(ReasoningEffort::High);
+        assert_eq!(
+            (catalog(&benchmarks, &high, None, sellers).into_iter())
+                .map(|c| (c.effort, c.intelligence))
+                .next(),
+            Some((Some(ReasoningEffort::High), 30.0)),
+            "a rating's effort runs at the score of the best setting"
+        );
         assert_eq!(
             (kimi.benchmark.as_str(), kimi.intelligence),
             ("Kimi K3.1 Pro", 47.0),

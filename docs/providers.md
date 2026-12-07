@@ -386,8 +386,10 @@ and an empty `tools` list.
   claim of zero retention.
 - Configure it into `slopfarm/dangerously-skip-refusals` alone, on its plan. Artificial
   Analysis does not list its models, so rate Pro like GLM-5.3; Core, without a rating,
-  is no candidate. Pro then runs at GLM-5.3's best setting, `max` on 2026-12-07, unless
-  the request asks for an effort:
+  is no candidate. Pro counts at GLM-5.3's best setting, `max` on 2026-12-07; Artificial
+  Analysis measured GLM-5.3 only at `max` and `low`. At `max`, Pro reasoned through
+  14,574 of its 16,384 tokens on a puzzle, against 989 at `high`, and used 5% of
+  Starter's 5 hours; so it runs at `high` unless the request asks for an effort:
 
   ```toml
   [providers.ablitron]
@@ -400,7 +402,7 @@ and an empty `tools` list.
   [artificial_analysis]
   api_key_file = "/run/secrets/artificial-analysis"
   [artificial_analysis.ratings]
-  "ablitron-pro" = { like = "glm-5.3", points = -2 }
+  "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
   ```
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)

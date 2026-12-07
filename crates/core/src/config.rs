@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io};
 
 use serde::Deserialize;
+use slopfarm_types::ReasoningEffort;
 use slopfarm_upstream::Price;
 
 use crate::journal::Retention;
@@ -103,6 +104,9 @@ pub struct Rating {
     pub like: String,
     /// How many points of the Intelligence Index it scores more; fewer if negative.
     pub points: f64,
+    /// The effort it runs at unless the request asks for one, instead of that of its best
+    /// setting, such as for a provider that limits its output.
+    pub effort: Option<ReasoningEffort>,
 }
 
 /// Rolling budgets, by patterns of model names.

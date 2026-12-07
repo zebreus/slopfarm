@@ -153,7 +153,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let config = format!(
         r#"{aa}
         [artificial_analysis.ratings]
-        "ablitron-pro" = {{ like = "glm-5.3", points = -2 }}
+        "ablitron-pro" = {{ like = "glm-5.3", points = -2, effort = "high" }}
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
         [providers.go-1]
         base_url = "{}/inference/go/openai/v1"
@@ -625,12 +625,13 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         costs.push(answer["usage"]["cost"].as_f64().unwrap());
     }
     // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: not over 40, but the other
-    // routing model takes any score. Ablitron Core has no score.
+    // routing model takes any score. It runs at its rating's effort. Ablitron Core has no
+    // score.
     assert_eq!(
         got(&setup.mock),
         [
             ("go-1", "kimi-k3.1-pro".into(), json!("max")),
-            ("ablitron", "ablitron-pro".into(), json!("max"))
+            ("ablitron", "ablitron-pro".into(), json!("high"))
         ]
     );
     // Its answer counts at its own list price, not GLM-5.3's: 1,000 tokens in at 3.9 USD
