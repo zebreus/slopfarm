@@ -2,7 +2,7 @@
 //! model, which the configuration sets or the provider publishes.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use slopfarm_types::Usage;
@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
+use crate::lock;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
@@ -56,11 +57,20 @@ impl Prices {
     /// The price of a provider's model, by the name the provider prices it under: as
     /// configured, else as the provider publishes it for its key, else as slopfarm knows
     /// the provider publishes it.
-    pub(crate) fn of(&self, provider: &str, dialect: Dialect, model: &str) -> Option<Price> {
+    fn of(&self, provider: &str, dialect: Dialect, model: &str) -> Option<Price> {
         let model = dialect.priced_as(model);
         (lookup(&self.configured, &format!("{provider}/{model}")).copied())
             .or_else(|| self.fetched.get(provider, model))
             .or_else(|| lookup(PUBLISHED.get(&dialect)?, model).copied())
+    }
+
+    /// How the requests to a provider's model count against budgets.
+    pub(crate) fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
+        Pricing {
+            price: self.of(&provider.name, provider.dialect, model),
+            reports: provider.dialect.reports_costs(),
+            multiplier: provider.multiplier,
+        }
     }
 
     /// The prices that providers publish for their keys.
@@ -97,10 +107,6 @@ pub struct ProviderPrices {
 }
 
 impl FetchedPrices {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Arc<str>, Fetched>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Fetches the prices of a provider that publishes them, if they are not current: in
     /// the background, or, while it has none yet, waiting for them.
     pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
@@ -108,7 +114,7 @@ impl FetchedPrices {
             return;
         }
         let fetching = {
-            let mut all = self.lock();
+            let mut all = lock(&self.0);
             let entry = all.entry(provider.name.clone()).or_default();
             let now = SystemTime::now();
             let older = |at: &SystemTime, age| now.duration_since(*at).unwrap_or_default() >= age;
@@ -135,7 +141,7 @@ impl FetchedPrices {
     }
 
     fn store(&self, provider: &Arc<str>, fetched: Result<BTreeMap<String, Price>, String>) {
-        let mut all = self.lock();
+        let mut all = lock(&self.0);
         let entry = all.entry(provider.clone()).or_default();
         let now = SystemTime::now();
         match fetched {
@@ -147,14 +153,14 @@ impl FetchedPrices {
 
     /// The price of a model as its provider published it last.
     fn get(&self, provider: &str, model: &str) -> Option<Price> {
-        let all = self.lock();
+        let all = lock(&self.0);
         let (_, prices) = all.get(provider)?.prices.as_ref()?;
         prices.get(model).copied()
     }
 
     /// Why a provider that publishes prices has none for a model, for an error.
     pub(crate) fn missing(&self, provider: &str) -> String {
-        let all = self.lock();
+        let all = lock(&self.0);
         let fetched = all.get(provider);
         let error = fetched.and_then(|f| f.error.as_ref()).map(|(_, error)| error);
         if fetched.is_some_and(|f| f.prices.is_some()) {
@@ -169,7 +175,7 @@ impl FetchedPrices {
 
     /// What each provider that publishes prices published last, for the dashboard.
     pub fn status(&self) -> Vec<ProviderPrices> {
-        let mut status: Vec<_> = (self.lock().iter())
+        let mut status: Vec<_> = (lock(&self.0).iter())
             .map(|(provider, fetched)| ProviderPrices {
                 provider: provider.to_string(),
                 prices: fetched.prices.clone(),
@@ -191,6 +197,12 @@ pub(crate) struct Pricing {
 }
 
 impl Pricing {
+    /// Whether slopfarm cannot tell what a request costs: without a price, from a provider
+    /// that reports no costs.
+    pub(crate) fn costless(&self) -> bool {
+        self.price.is_none() && !self.reports
+    }
+
     /// What a request cost in USD, times its multiplier: as a provider that reports costs
     /// reports it, else estimated from the price. A relay may pass on the cost of its own
     /// provider, which is not what it bills.
@@ -287,7 +299,7 @@ mod tests {
     /// Makes what was fetched older, and waits for a fetch under way.
     async fn later(fetched: &FetchedPrices, by: Duration) {
         let pending = {
-            let mut all = fetched.lock();
+            let mut all = lock(&fetched.0);
             let entry = all.get_mut("lux").unwrap();
             for at in (entry.prices.iter_mut().map(|(at, _)| at)).chain(entry.error.iter_mut().map(|(at, _)| at)) {
                 *at -= by;

@@ -3,7 +3,7 @@
 //! fetched again once they are a minute old, and after a provider refused a request.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
@@ -11,6 +11,7 @@ use slopfarm_upstream::{Quota, Window};
 
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::gateway::Provider;
+use crate::lock;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
@@ -57,15 +58,11 @@ pub struct ProviderQuota {
 }
 
 impl Quotas {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Arc<str>, Known>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The provider's limit for the model that is used up, as last known. Fetches the
     /// limits in the background when they are not current.
     pub(crate) fn used_up(self: &Arc<Self>, provider: &Arc<Provider>, model: &str) -> Option<Window> {
         let now = SystemTime::now();
-        let mut known = self.lock();
+        let mut known = lock(&self.0);
         let entry = known.entry(provider.name.clone()).or_default();
         if entry.begin_fetch(now) {
             let (quotas, provider) = (Arc::clone(self), Arc::clone(provider));
@@ -88,13 +85,13 @@ impl Quotas {
     /// Fetches the provider's limits again at the next look, such as after it refused
     /// a request.
     pub(crate) fn outdate(&self, provider: &str) {
-        if let Some(entry) = self.lock().get_mut(provider) {
+        if let Some(entry) = lock(&self.0).get_mut(provider) {
             entry.outdated = true;
         }
     }
 
     fn store(&self, provider: &Arc<str>, latest: Result<Option<Quota>, String>) {
-        let mut known = self.lock();
+        let mut known = lock(&self.0);
         let entry = known.entry(provider.clone()).or_default();
         entry.latest = Some((SystemTime::now(), latest));
         entry.fetching = false;
@@ -105,7 +102,7 @@ impl Quotas {
     async fn all(&self, providers: &[Arc<Provider>]) -> Vec<ProviderQuota> {
         let now = SystemTime::now();
         let stale: Vec<_> = {
-            let mut known = self.lock();
+            let mut known = lock(&self.0);
             providers
                 .iter()
                 .filter(|p| known.entry(p.name.clone()).or_default().begin_fetch(now))
@@ -114,7 +111,7 @@ impl Quotas {
         for (provider, latest) in join_all(stale.iter().map(|p| async move { (p, fetch(p).await) })).await {
             self.store(&provider.name, latest);
         }
-        let known = self.lock();
+        let known = lock(&self.0);
         let mut all: Vec<_> = known
             .iter()
             .filter_map(|(provider, entry)| {
@@ -177,7 +174,7 @@ mod tests {
     fn a_refusal_during_a_fetch_fetches_again() {
         let quotas = Quotas::default();
         let name: Arc<str> = "p".into();
-        let begin = || quotas.lock().get_mut(&name).unwrap().begin_fetch(SystemTime::now());
+        let begin = || lock(&quotas.0).get_mut(&name).unwrap().begin_fetch(SystemTime::now());
         quotas.store(&name, Ok(None));
         assert!(!begin(), "current");
         quotas.outdate(&name);

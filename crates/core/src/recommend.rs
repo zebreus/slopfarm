@@ -17,7 +17,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
@@ -32,6 +32,7 @@ use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, internal, list_models};
 use crate::journal::{Store, millis, time};
+use crate::lock;
 use crate::pricing::Prices;
 use crate::quota::Quotas;
 
@@ -454,18 +455,14 @@ fn input_tokens(request: &impl Serialize) -> u64 {
 struct Pins(Mutex<HashMap<u64, (String, SystemTime)>>);
 
 impl Pins {
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, (String, SystemTime)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn get(&self, conversation: u64, now: SystemTime) -> Option<String> {
-        let pins = self.lock();
+        let pins = lock(&self.0);
         let (target, since) = pins.get(&conversation)?;
         (now.duration_since(*since).unwrap_or_default() < PINNED).then(|| target.clone())
     }
 
     fn set(&self, conversation: u64, target: String, now: SystemTime) {
-        let mut pins = self.lock();
+        let mut pins = lock(&self.0);
         pins.retain(|_, (_, since)| now.duration_since(*since).unwrap_or_default() < PINNED);
         pins.insert(conversation, (target, now));
     }
@@ -473,7 +470,7 @@ impl Pins {
     /// How many conversations keep each target now.
     fn count(&self, now: SystemTime) -> HashMap<String, usize> {
         let mut count = HashMap::new();
-        for (target, since) in self.lock().values() {
+        for (target, since) in lock(&self.0).values() {
             if now.duration_since(*since).unwrap_or_default() < PINNED {
                 *count.entry(target.clone()).or_default() += 1;
             }
@@ -593,7 +590,7 @@ impl Recommender {
             getrandom::u64().unwrap_or_default(),
         );
         let Some(first) = ranked.first() else {
-            let errors = self.0.lock().errors.join("; ");
+            let errors = lock(&self.0.catalog).errors.join("; ");
             let over = (self.0.model.floor()).map_or(String::new(), |floor| format!(" over {floor}"));
             let message =
                 format!("no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens. {errors}");
@@ -631,7 +628,7 @@ impl Recommender {
         let ordered = order(&candidates, |c| self.usability(c, now));
         let best = best(&ordered);
         let pins = self.0.pins.count(now);
-        let catalog = self.0.lock();
+        let catalog = lock(&self.0.catalog);
         Ok(RecommendedStatus {
             built: catalog.built,
             errors: catalog.errors.clone(),
@@ -675,23 +672,17 @@ impl Recommender {
     /// The candidates. The catalog is built again in the background once it is 10 minutes
     /// old. At first it comes from the model lists stored last, else the first build is
     /// waited for. Loads the budgets' spending, which usability needs.
-    async fn candidates(&self) -> Result<Vec<Candidate>, turso::Error> {
+    async fn candidates(&self) -> Result<Arc<Vec<Candidate>>, turso::Error> {
         let Shared { budgets, store, .. } = &self.0.shared;
         budgets.load(store).await?;
-        let built = self.0.lock().built;
+        let built = lock(&self.0.catalog).built;
         match built {
             None if self.restore().await => self.refresh(),
             None => self.build().await,
             Some(at) if !current(at) => self.refresh(),
             Some(_) => {}
         }
-        let candidates = self.0.lock().candidates.clone();
-        // A budget of the routing model charges list prices; a model without is no candidate.
-        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
-        Ok((candidates.iter())
-            .filter(|candidate| candidate.price.is_some() || !budgeted)
-            .cloned()
-            .collect())
+        Ok(lock(&self.0.catalog).candidates.clone())
     }
 
     /// Builds the catalog again in the background.
@@ -704,7 +695,7 @@ impl Recommender {
     /// another build just did. A list that cannot be fetched is the one stored last.
     async fn build(&self) {
         let _building = self.0.building.lock().await;
-        if self.0.lock().built.is_some_and(current) {
+        if lock(&self.0.catalog).built.is_some_and(current) {
             return;
         }
         let lists = join_all(self.0.providers.iter().map(|p| async move {
@@ -742,7 +733,7 @@ impl Recommender {
     /// was fetched.
     async fn restore(&self) -> bool {
         let _building = self.0.building.lock().await;
-        if self.0.lock().built.is_some() {
+        if lock(&self.0.catalog).built.is_some() {
             return true;
         }
         let mut stored = stored_lists(&self.0.shared.store).await.unwrap_or_default();
@@ -779,15 +770,14 @@ impl Recommender {
                     if !efforts {
                         offer.efforts = Some(Vec::new());
                     }
-                    let price = prices.of(&provider.name, provider.dialect, &offer.model);
+                    let pricing = prices.pricing(provider, &offer.model);
                     // The gateway refuses a request when a budget counts a target whose
                     // cost it cannot tell, so such a model is no candidate.
                     let target = format!("{}/{}", provider.name, offer.model);
-                    let counted = budgets.limit(Layer::Upstream, &target);
-                    if counted && price.is_none() && !provider.dialect.reports_costs() {
+                    if budgets.limit(Layer::Upstream, &target) && pricing.costless() {
                         return None;
                     }
-                    offer.price = price.map(|p| (p.input, p.output)).or(offer.price);
+                    offer.price = pricing.price.map(|p| (p.input, p.output)).or(offer.price);
                     Some(offer)
                 });
                 Seller {
@@ -801,7 +791,10 @@ impl Recommender {
                 }
             })
             .collect();
-        let candidates = Arc::new(catalog(&benchmarks.models, ratings, self.0.model.floor(), &sellers));
+        let mut candidates = catalog(&benchmarks.models, ratings, self.0.model.floor(), &sellers);
+        // A budget of the routing model charges list prices; a model without is no candidate.
+        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
+        candidates.retain(|candidate| candidate.price.is_some() || !budgeted);
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
             .filter(|(_, rating)| !scored.is_empty() && !scored.contains_key(&key(&rating.like)))
@@ -811,12 +804,12 @@ impl Recommender {
                     rating.like
                 )
             });
-        let mut catalog = self.0.lock();
+        let mut catalog = lock(&self.0.catalog);
         catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
             .chain(unrated)
             .chain(errors)
             .collect();
-        catalog.candidates = candidates;
+        catalog.candidates = Arc::new(candidates);
         catalog.built = Some(built);
     }
 }
@@ -851,12 +844,6 @@ async fn store_list(store: &Store, provider: &str, fetched: SystemTime, models: 
 /// Whether candidates built at `at` are current.
 fn current(at: SystemTime) -> bool {
     SystemTime::now().duration_since(at).unwrap_or_default() < CURRENT
-}
-
-impl Inner {
-    fn lock(&self) -> MutexGuard<'_, Catalog> {
-        self.catalog.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }
 
 #[cfg(test)]

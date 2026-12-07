@@ -1,4 +1,5 @@
-//! Image URLs fetched for providers that take images only inline.
+//! A client for the web, and image URLs fetched with it for providers that take images
+//! only inline.
 
 use std::time::Duration;
 

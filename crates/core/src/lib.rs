@@ -1,6 +1,7 @@
 //! The gateway: it routes consumer requests to upstream providers and records them.
 //!
-//! A request names a model as `<provider>/<model>` or by an alias. The gateway adapts
+//! A request names a model as `<provider>/<model>`, by an alias, as a routing model or
+//! as `internal/<provider>/<model>`. The gateway adapts
 //! the request to the provider, emulates what the provider lacks, hides secrets, keeps
 //! models within their budgets and the limits that providers report, skips targets
 //! that failed recently, and passes the answer back. Each request leaves a log
@@ -37,6 +38,11 @@ pub use quota::{Limits, ProviderQuota};
 pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Tier, Usability};
 /// Why the database failed.
 pub use turso::Error as DatabaseError;
+
+/// Locks a mutex, also after a thread panicked while it held the lock.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A new, empty directory for a test.
 #[cfg(test)]

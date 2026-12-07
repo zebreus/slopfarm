@@ -85,7 +85,7 @@ pub(crate) struct Target {
 
 /// How the routing model sends a request to a target and shows its answer: the same
 /// whichever provider answers and however it is paid.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Routed {
     /// The effort sent in place of the consumer's settings; `None` to send none.
     pub(crate) effort: Option<ReasoningEffort>,
@@ -212,8 +212,8 @@ impl Gateway {
     }
 
     /// The providers to try for a requested model, with the providers' model names: an
-    /// alias, else the most specific alias with a `*` that matches, else a
-    /// `<provider>/<model>`. An `internal/<provider>/<model>` skips the aliases.
+    /// alias, else the most specific alias with a `*` that matches (the longest, then the
+    /// last by name), else a `<provider>/<model>`. An `internal/<provider>/<model>` skips the aliases.
     fn route(&self, model: &str) -> Result<Vec<Target>, Error> {
         if let Some(direct) = model.strip_prefix(INTERNAL) {
             return self.direct(direct).ok_or_else(|| model_not_found(model));
@@ -222,7 +222,7 @@ impl Gateway {
             self.aliases
                 .iter()
                 .filter_map(|(pattern, targets)| Some((pattern, targets, capture(pattern, model)?)))
-                .max_by_key(|(pattern, ..)| pattern.len())
+                .max_by_key(|(pattern, ..)| (pattern.len(), *pattern))
                 .map(|(_, targets, captured)| (targets, captured))
         });
         if let Some((targets, captured)) = alias {
@@ -286,7 +286,7 @@ impl Config {
 /// A provider's client before its secrets: its URL, headers, dialect and timeouts.
 fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstream::Client, ConfigError> {
     let invalid = |reason: String| ConfigError::Invalid(format!("provider {name}: {reason}"));
-    if name.contains('/') || [INTERNAL, "slopfarm/"].contains(&format!("{name}/").as_str()) {
+    if name.contains('/') || ["internal", "slopfarm"].contains(&name) {
         return Err(ConfigError::Invalid(format!(
             "provider name {name:?} contains '/' or is the reserved `internal` or `slopfarm`"
         )));
@@ -577,7 +577,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         while let Some(next) = targets.next() {
             let target = next.name();
             self.prices.fetched().ready(&next.provider).await;
-            let pricing = self.pricing(&next.provider, &next.model);
+            let pricing = self.prices.pricing(&next.provider, &next.model);
             let uncounted = self.uncounted(&model, &next, &pricing);
             let Target {
                 provider,
@@ -746,20 +746,11 @@ impl Gateway {
         Ok((pace, hidden))
     }
 
-    /// How the requests to a provider's model count against budgets.
-    fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
-        Pricing {
-            price: self.prices.of(&provider.name, provider.dialect, model),
-            reports: provider.dialect.reports_costs(),
-            multiplier: provider.multiplier,
-        }
-    }
-
     /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
     /// budget counts a target at its price, or at the cost its provider reports; one of
     /// the routing model at the list price of the routing model's pick.
     fn uncounted(&self, model: &str, target: &Target, pricing: &Pricing) -> bool {
-        let costless = pricing.price.is_none() && !pricing.reports;
+        let costless = pricing.costless();
         let uncharged = (target.routed.as_ref()).map_or(costless, |routed| routed.price.is_none());
         (self.budgets.limit(Layer::Downstream, model) && uncharged)
             || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
@@ -777,7 +768,8 @@ impl Gateway {
             return Ok(None);
         }
         let unknown = |t: &&Target| {
-            !t.provider.dialect.publishes_prices() && self.uncounted(model, t, &self.pricing(&t.provider, &t.model))
+            !t.provider.dialect.publishes_prices()
+                && self.uncounted(model, t, &self.prices.pricing(&t.provider, &t.model))
         };
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
@@ -873,7 +865,7 @@ impl Gateway {
             self.inline_images(request).await?;
         }
         let choices = request.choices();
-        let (mut adapted, plan) =
+        let (mut adapted, mut plan) =
             emulate::plan(&*request, capabilities, stream).map_err(|feature| unsupported(&provider.name, feature))?;
         let target = match &mut adapted {
             Some(adapted) => adapted,
@@ -949,7 +941,7 @@ impl Gateway {
             }
             (produced, _) => produced,
         };
-        let ignored = plan.ignored.clone();
+        let ignored = std::mem::take(&mut plan.ignored);
         let produced = match produced {
             Produced::Whole(mut answer) => {
                 fix_whole(&plan, &mut answer);

@@ -50,11 +50,11 @@ pub(crate) trait Emulate:
 const REASONING: [&str; 4] = ["reasoning", "thinking", "enable_thinking", "thinking_budget"];
 
 /// How the gateway serves a request with a provider.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Plan {
     /// Hints the provider lacks, left out of the request.
     pub ignored: Vec<Feature>,
-    pub mode: Mode,
+    mode: Mode,
     /// Requests that stand in for one request with this many choices; 1 for none.
     pub copies: u32,
     /// Stop sequences that the gateway applies.
@@ -66,7 +66,7 @@ pub(crate) struct Plan {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Mode {
+enum Mode {
     /// The provider answers the way the consumer asked.
     #[default]
     Direct,
@@ -487,7 +487,7 @@ pub(crate) fn merge<T: Whole>(answers: Vec<T>) -> Option<T> {
     Some(merged)
 }
 
-pub(crate) fn add_usage(into: &mut Usage, more: &Usage) {
+fn add_usage(into: &mut Usage, more: &Usage) {
     let add = |a: &mut Option<u64>, b: Option<u64>| {
         if let Some(b) = b {
             *a = Some(a.unwrap_or(0) + b);
@@ -597,9 +597,9 @@ pub(crate) struct Fixed<T> {
 }
 
 impl<T: Piece> Fixed<T> {
-    pub(crate) fn new(chunks: Upstream<T>, plan: Plan, choices: u32, wants_usage: bool) -> Self {
+    pub(crate) fn new(chunks: Upstream<T>, mut plan: Plan, choices: u32, wants_usage: bool) -> Self {
         let stops = Stops {
-            stops: plan.stops.clone(),
+            stops: std::mem::take(&mut plan.stops),
             ..Stops::default()
         };
         Self {
@@ -656,7 +656,7 @@ impl<T: Piece + Unpin> Stream for Fixed<T> {
                 continue;
             }
             fix_chunk(&this.plan, &mut this.stops, &mut chunk);
-            if !this.plan.stops.is_empty() && this.stops.stopped(this.choices) {
+            if !this.stops.stops.is_empty() && this.stops.stopped(this.choices) {
                 // Every choice stopped: end the stream, or read on for the usage.
                 if this.wants_usage {
                     this.draining = true;
@@ -670,7 +670,7 @@ impl<T: Piece + Unpin> Stream for Fixed<T> {
 }
 
 fn fix_chunk<T: Fix>(plan: &Plan, stops: &mut Stops, chunk: &mut T) {
-    if !plan.stops.is_empty() {
+    if !stops.stops.is_empty() {
         chunk.texts(&mut |index, text, finish| stops.feed(index, text, finish));
     }
     if plan.single_tool_call {

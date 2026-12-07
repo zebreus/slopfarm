@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
@@ -18,9 +18,10 @@ use tokio::time::{Instant, Sleep};
 
 use crate::config::{self, INTERNAL, matches};
 use crate::journal::Store;
+use crate::lock;
 
 /// A window such as `30s`, `1m`, `10m`, `1h` or `1d`.
-pub(crate) fn window(text: &str) -> Option<Duration> {
+fn window(text: &str) -> Option<Duration> {
     let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
     let seconds = match unit {
         "s" => 1,
@@ -67,7 +68,7 @@ pub(crate) struct Throttle {
 }
 
 /// A budget that is used up.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Exceeded {
     pub(crate) pattern: String,
     pub(crate) window: String,
@@ -170,7 +171,7 @@ impl Budgets {
         self.ledgers
             .iter()
             .map(|ledger| {
-                let spent = ledger.spent.lock().unwrap_or_else(PoisonError::into_inner);
+                let spent = lock(&ledger.spent);
                 let windows: Vec<_> = ledger
                     .limits
                     .iter()
@@ -231,7 +232,7 @@ impl Budgets {
     /// consumer requested it, or what it cost a `<provider>/<model>` it went to.
     pub(crate) fn charge(&self, layer: Layer, name: &str, finished: SystemTime, usd: f64) {
         for ledger in self.of(layer, name) {
-            let mut spent = ledger.spent.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut spent = lock(&ledger.spent);
             let at = spent
                 .iter()
                 .rposition(|(other, _)| *other <= finished)
@@ -282,7 +283,7 @@ impl Ledger {
 
     /// The first window without money left.
     fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
-        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut spent = lock(&self.spent);
         let horizon = self.horizon();
         while spent.front().is_some_and(|(at, _)| *at + horizon <= now) {
             spent.pop_front();

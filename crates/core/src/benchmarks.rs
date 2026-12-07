@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt, Empty, Limited};
@@ -24,6 +24,7 @@ use tokio::sync::{OnceCell, watch};
 
 use crate::images::{Web, web};
 use crate::journal::{Store, millis, time};
+use crate::lock;
 
 /// The API; below it, the list of language models has time per task for Pro keys, and
 /// below `/free` without it for all keys.
@@ -134,23 +135,19 @@ impl Source {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     async fn status(self: &Arc<Self>) -> BenchmarkStatus {
         self.loaded
             .get_or_init(|| async {
                 match load(&self.store).await {
-                    Ok(history) => self.lock().apply(&history),
-                    Err(e) => self.lock().status.error = Some(format!("cannot read the benchmarks: {e}")),
+                    Ok(history) => lock(&self.state).apply(&history),
+                    Err(e) => lock(&self.state).status.error = Some(format!("cannot read the benchmarks: {e}")),
                 }
             })
             .await;
         // Subscribed before the state is read, so that the end of a fetch is not missed.
         let mut fetched = self.fetched.subscribe();
         let (due, wait) = {
-            let mut state = self.lock();
+            let mut state = lock(&self.state);
             let due = !state.fetching && state.next.is_none_or(|next| SystemTime::now() >= next);
             state.fetching |= due;
             (due, state.fetching && state.status.models.is_empty())
@@ -163,17 +160,17 @@ impl Source {
         if wait {
             let _ = fetched.changed().await;
         }
-        self.lock().status.clone()
+        lock(&self.state).status.clone()
     }
 
     /// Fetches the list, keeps what changed, and works out the values again.
     async fn refresh(&self) {
-        let free = self.lock().free;
+        let free = lock(&self.state).free;
         let fetched = self.fetch(free).await;
         let now = SystemTime::now();
         let saved = match &fetched {
             Ok(fetched) => {
-                let changed = changes(&self.lock().latest, &fetched.models);
+                let changed = changes(&lock(&self.state).latest, &fetched.models);
                 save(&self.store, now, &fetched.models, &changed)
                     .await
                     .map_err(|e| format!("cannot store the benchmarks: {e}"))
@@ -186,7 +183,7 @@ impl Source {
                 .map_err(|e| format!("cannot read the benchmarks: {e}")),
             Err(error) => Err(error),
         };
-        let mut state = self.lock();
+        let mut state = lock(&self.state);
         state.fetching = false;
         match fetched {
             Ok(fetched) => {
@@ -757,16 +754,15 @@ mod tests {
         let first = serve(api(1.0, &["a", "b", "c", "gone"])).await;
         let source = Source::new(first, dir.join("aa.key"), store.clone());
         source.refresh().await;
-        let status = source.lock().status.clone();
+        let status = lock(&source.state).status.clone();
         assert_eq!(status.error, None);
         assert_eq!((status.models.len(), status.version), (4, Some(5.0)));
         assert_eq!(status.models[0].intelligence, Some(60.0));
         assert_eq!(status.models[0].cost_per_task, Some(2.0));
         assert_eq!(status.models[0].time_per_task, None, "free keys get no time per task");
         assert_eq!(status.models[0].price, Some((1.0, 4.0)));
-        assert!(source.lock().free, "the Pro list refused the key");
-        let next = source
-            .lock()
+        assert!(lock(&source.state).free, "the Pro list refused the key");
+        let next = lock(&source.state)
             .next
             .unwrap()
             .duration_since(status.fetched.unwrap())
@@ -778,9 +774,9 @@ mod tests {
         let second = serve(api(0.5, &["a", "b", "c"])).await;
         let source = Source::new(second, dir.join("aa.key"), store);
         let history = load(&source.store).await.unwrap();
-        source.lock().apply(&history);
+        lock(&source.state).apply(&history);
         source.refresh().await;
-        let status = source.lock().status.clone();
+        let status = lock(&source.state).status.clone();
         let values: Vec<_> = (status.models.iter())
             .map(|b| (b.id.as_str(), b.current, b.intelligence, b.cost_per_task))
             .collect();

@@ -1,12 +1,15 @@
 //! Targets that failed recently. A provider's model that failed in a way the next
 //! request would likely repeat, such as a rate limit, a model that is gone or an
-//! outage, cools down: aliases skip it until the provider's `Retry-After`, else for 10
-//! minutes, twice as long with each failure in a row. Nothing counts for longer than 3
-//! hours, since things change upstream, and an answer ends the cooldown.
+//! outage, cools down: aliases and the routing models skip it until the provider's
+//! `Retry-After`, else for 10 minutes, twice as long with each failure in a row.
+//! Nothing counts for longer than 3 hours, since things change upstream, and an answer
+//! ends the cooldown.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
+
+use crate::lock;
 
 /// How long a target cools down after a failure when the provider does not say.
 const FIRST: Duration = Duration::from_secs(10 * 60);
@@ -31,18 +34,14 @@ pub struct Cooldown {
 }
 
 impl Cooldowns {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Cooldown>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The target's cooldown, if it lasts.
     pub(crate) fn of(&self, target: &str, now: SystemTime) -> Option<Cooldown> {
-        self.lock().get(target).filter(|c| c.until > now).cloned()
+        lock(&self.0).get(target).filter(|c| c.until > now).cloned()
     }
 
     /// Notes that a target failed; `wait` is how long the provider asked to wait.
     pub(crate) fn failed(&self, target: &str, wait: Option<Duration>, reason: String, now: SystemTime) {
-        let mut cooldowns = self.lock();
+        let mut cooldowns = lock(&self.0);
         cooldowns.retain(|_, c| now < c.until + LONGEST);
         let failures = cooldowns.get(target).map_or(0, |c| c.failures) + 1;
         let doubled = FIRST.saturating_mul(1 << (failures - 1).min(16));
@@ -57,12 +56,12 @@ impl Cooldowns {
 
     /// Notes that a target answered, which ends its cooldown.
     pub(crate) fn answered(&self, target: &str) {
-        self.lock().remove(target);
+        lock(&self.0).remove(target);
     }
 
     /// The cooldowns that last, by target.
     pub(crate) fn current(&self, now: SystemTime) -> Vec<Cooldown> {
-        let mut current: Vec<_> = self.lock().values().filter(|c| c.until > now).cloned().collect();
+        let mut current: Vec<_> = lock(&self.0).values().filter(|c| c.until > now).cloned().collect();
         current.sort_by(|a, b| a.target.cmp(&b.target));
         current
     }
