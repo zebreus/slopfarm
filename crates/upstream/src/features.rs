@@ -85,7 +85,8 @@ pub enum Feature {
     MessageNames,
     /// The `max_completion_tokens` limit.
     MaxCompletionTokens,
-    /// The `max_tokens` limit, which OpenAI's reasoning models reject.
+    /// The `max_tokens` limit of chat completions, which OpenAI's reasoning models reject.
+    /// Text completions have no other limit.
     MaxTokens,
     /// The legacy text completion endpoint, `/completions`.
     TextCompletions,
@@ -303,7 +304,6 @@ impl Wire for CompletionRequest {
         uses(Suffix, self.suffix.is_some());
         uses(Echo, self.echo == Some(true));
         uses(BestOf, self.best_of.is_some_and(|b| b > 1));
-        uses(MaxTokens, self.max_tokens.is_some());
         used
     }
 }
@@ -404,5 +404,9 @@ mod tests {
         assert_eq!(request.features(), expected.into_iter().collect());
         let capabilities = Capabilities::without([Images, Seed]);
         assert_eq!(capabilities.first_missing(request.features()), Some(Images));
+
+        let completion: CompletionRequest =
+            serde_json::from_value(serde_json::json!({"model": "m", "prompt": "hi", "max_tokens": 5})).unwrap();
+        assert_eq!(completion.features(), [TextCompletions].into_iter().collect());
     }
 }
