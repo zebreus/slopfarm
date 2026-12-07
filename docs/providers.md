@@ -551,10 +551,12 @@ and an empty `tools` list.
   priced per call, one that no group of the key serves, or one that a group of the key
   serves without a ratio in the list has no price, so a budget skips it. The list leaves
   out the ratios of groups that an anonymous caller may not use, which may bill any
-  ratio. A suffix such as `:floor` costs the model's price. The first request waits
-  up to 10 s for the list, and a fetch fails after 30 s; then slopfarm fetches it again
-  every 10 minutes while OpenLux is used. A failed fetch keeps the list from before and is tried again after a
-  minute. The dashboard shows the prices and when they were fetched.
+  ratio. A suffix such as `:floor` costs the model's price, but a budget matches the name
+  with the suffix: a budget for one model needs a `*` for its suffixes, such as
+  `"openlux/gpt-6.1-terra*"`. The first request waits up to 10 s for the list, and a
+  fetch fails after 30 s; then slopfarm fetches it again every 10 minutes while OpenLux
+  is used. A failed fetch keeps the list from before and is tried again after a minute.
+  The dashboard shows the prices and when they were fetched.
 - Seen live on 2026-12-06 with a key of the groups Azure-Gpt-1, Codex-Gpt-1 and
   Codex-Gpt-2: list price times the group's ratio matched the key's spending, rounded
   per request to units of 1/500,000 USD. "Say hi" to `gpt-6.1-terra` (4091 prompt
@@ -566,8 +568,10 @@ and an empty `tools` list.
   (0.03677) bills counts 1.6 times its cost. In auto mode the highest ratio for
   `gpt-6.1-terra` is 12 times that of Codex-Gpt-2, so keep a key on fixed groups.
 - Not counted: `step_ratios` raise the prices of 37 models for long prompts, such as
-  `gpt-6.1-terra` above 272,000 prompt tokens (input × 2, output × 1.5; read from the
-  list, not seen live). OpenLux bills requests that the client gave up on: seen live,
+  `gpt-6.1-terra` above 272,000 prompt tokens (input × 2, cached input × 2, output ×
+  1.5; read from the list, not seen live). Writes to the cache cost 1.25 to 2.5 times
+  the input price by the list's `cache_creation_ratio`s, which slopfarm counts at the
+  input price. OpenLux bills requests that the client gave up on: seen live,
   a client that gave up after 3 s without a byte was charged. Errors (429, 503, 404,
   401) cost nothing.
 - `GET /api/usage/token/` reports what the key spent, `total_used` in units of
