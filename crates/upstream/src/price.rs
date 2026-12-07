@@ -42,17 +42,18 @@ const RATIO_USD: f64 = 2.0;
 /// groups. A model costs its list price times the ratio of the group that serves the
 /// request, which OpenLux picks among the key's groups that serve the model; this is the
 /// highest of their ratios. A key in auto mode may use every group. Models priced per
-/// call, and models that no group of the key serves, have no price.
+/// call, models that no group of the key serves, and models that a group of the key
+/// serves without a ratio in the list have no price.
 pub(crate) fn openlux(pricing: &[u8], subscription: &[u8]) -> Result<BTreeMap<String, Price>, Error> {
     let List { data, group_ratio } = parse(pricing)?;
     let Subscription { group } = parse(subscription)?;
     let groups: Vec<&str> = group.split(',').map(str::trim).filter(|g| !g.is_empty()).collect();
     let any = groups.is_empty() || groups.contains(&"auto");
     let prices = data.into_iter().filter(|m| m.quota_type == 0).filter_map(|m| {
-        let ratio = (m.enable_groups.iter())
+        let ratios = (m.enable_groups.iter())
             .filter(|g| any || groups.contains(&g.as_str()))
-            .filter_map(|g| group_ratio.get(g).copied())
-            .reduce(f64::max)?;
+            .map(|g| group_ratio.get(g).copied());
+        let ratio = ratios.collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::max)?;
         let input = m.model_ratio? * RATIO_USD * ratio;
         let price = Price {
             input,
@@ -107,7 +108,10 @@ mod tests {
              "completion_ratio": 4, "enable_groups": ["Azure-Gpt-1", "Azure-Gpt-2"]},
             {"model_name": "gpt-4.1-mini", "quota_type": 0, "model_ratio": 0.2,
              "completion_ratio": 4, "enable_groups": ["Azure-Gpt-2"]},
-            {"model_name": "gpt-image-2-c", "quota_type": 1, "model_price": 0.04, "enable_groups": ["Codex-Gpt-2"]}
+            {"model_name": "gpt-image-2-c", "quota_type": 1, "model_price": 0.04, "enable_groups": ["Codex-Gpt-2"]},
+            // Codex-Gpt-3 has no ratio in the list.
+            {"model_name": "gpt-6.1-luna", "quota_type": 0, "model_ratio": 0.5, "completion_ratio": 5,
+             "enable_groups": ["Codex-Gpt-1", "Codex-Gpt-3"]}
         ], "group_ratio": {"Azure-Gpt-1": 0.044, "Azure-Gpt-2": 0.1, "Azure-Gpt-3": 0.2,
                            "Codex-Gpt-1": 0.03677, "Codex-Gpt-2": 0.05883, "Openai-Gpt-2": 0.7353}})
     }
@@ -123,7 +127,7 @@ mod tests {
         let names: Vec<_> = prices.keys().map(String::as_str).collect();
         assert_eq!(
             names,
-            ["gpt-4.1-mini-2025-04-14", "gpt-6.1-terra"],
+            ["gpt-4.1-mini-2025-04-14", "gpt-6.1-luna", "gpt-6.1-terra"],
             "only models of the key's groups, priced per token"
         );
         let terra = prices["gpt-6.1-terra"];
@@ -156,5 +160,16 @@ mod tests {
         }
         let unknown = openlux(list().to_string().as_bytes(), b"{}");
         assert!(unknown.is_err(), "an answer without groups is not auto mode");
+    }
+
+    /// new-api leaves the ratios of groups that an anonymous caller may not use out of the
+    /// list, and such a group may bill any ratio.
+    #[test]
+    fn a_group_of_the_key_without_a_ratio_leaves_its_models_unpriced() {
+        for groups in ["Codex-Gpt-1,Codex-Gpt-3", "auto"] {
+            assert_eq!(prices(groups).get("gpt-6.1-luna"), None, "{groups:?}");
+        }
+        let luna = prices("Codex-Gpt-1")["gpt-6.1-luna"];
+        assert!((luna.input - 0.03677).abs() < 1e-12, "{luna:?}");
     }
 }

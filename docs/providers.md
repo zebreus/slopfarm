@@ -548,8 +548,10 @@ and an empty `tools` list.
   `model_ratio` × 2 USD per million input tokens, that times `completion_ratio` for
   output and times `cache_ratio` for cached input, all times the highest ratio of the
   key's groups that serve the model. A key in auto mode counts every group. A model
-  priced per call, or one that no group of the key serves, has no price, so a budget
-  skips it. A suffix such as `:floor` costs the model's price. The first request waits
+  priced per call, one that no group of the key serves, or one that a group of the key
+  serves without a ratio in the list has no price, so a budget skips it. The list leaves
+  out the ratios of groups that an anonymous caller may not use, which may bill any
+  ratio. A suffix such as `:floor` costs the model's price. The first request waits
   up to 10 s for the list, and a fetch fails after 30 s; then slopfarm fetches it again
   every 10 minutes while OpenLux is used. A failed fetch keeps the list from before and is tried again after a
   minute. The dashboard shows the prices and when they were fetched.
