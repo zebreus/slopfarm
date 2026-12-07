@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -258,4 +260,42 @@ async fn budgets_refuse_requests_once_used_up() {
         StatusCode::TOO_MANY_REQUESTS,
         "a target's spending too"
     );
+}
+
+#[tokio::test]
+async fn copies_that_answered_count_when_another_fails() {
+    // A provider that lacks several choices answers the first request, for 0.50 USD,
+    // and refuses the rest.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let answer = move || async move {
+        if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            let error = json!({"error": {"message": "saturated", "type": "rate_limit_error"}});
+            return (StatusCode::TOO_MANY_REQUESTS, axum::Json(error)).into_response();
+        }
+        axum::Json(
+            json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000},
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": TEXT}}]}),
+        )
+        .into_response()
+    };
+    let flaky = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
+    let config = format!(
+        r#"
+        [providers.flaky]
+        base_url = "{flaky}"
+        lacks = ["multiple_choices"]
+        [prices]
+        "flaky/*" = {{ input = 100, output = 400 }}
+        [budgets.upstream]
+        "flaky/*" = {{ "1m" = 0.5 }}
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    let request = json!({"model": "flaky/m", "n": 2, "messages": [{"role": "user", "content": "hi"}]});
+    assert_eq!(setup.post(None, &request).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    let refused = json(setup.post(None, &request).await).await;
+    assert_eq!(refused["error"]["code"], "budget_exceeded", "{refused}");
+    let costs: Vec<_> = setup.records().await.iter().map(|r| r.cost).collect();
+    assert_eq!(costs, [Some(0.5), None], "the copy that answered");
 }

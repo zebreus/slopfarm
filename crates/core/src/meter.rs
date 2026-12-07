@@ -36,6 +36,8 @@ pub(crate) struct Ticket {
     /// When the attempt in progress started, and the tape that records it if bodies are
     /// kept.
     trying: Option<(Instant, Option<Tape>)>,
+    /// The cost and the charge of answers that the consumer does not get.
+    lost: (Option<f64>, Option<f64>),
 }
 
 impl Ticket {
@@ -52,6 +54,7 @@ impl Ticket {
             record: Some(record),
             trail,
             trying: None,
+            lost: (None, None),
         }
     }
 
@@ -125,12 +128,25 @@ impl Ticket {
         }
     }
 
-    fn usage(&mut self, usage: &mut Usage) {
+    /// Counts the cost of an answer that the consumer does not get, such as a copy of a
+    /// request whose other copy failed.
+    pub(crate) fn lose(&mut self, usage: &Usage) {
+        let (cost, charged) = self.costs(usage);
+        self.lost = (sum(self.lost.0, cost), sum(self.lost.1, charged));
+    }
+
+    /// What an answer costs, and what the routing model charges for it.
+    fn costs(&self, usage: &Usage) -> (Option<f64>, Option<f64>) {
         let cost = self.pricing.cost(usage);
         let charged = match &self.routed {
             Some(routed) => routed.price.map(|price| price.estimate(usage)),
             None => cost,
         };
+        (cost, charged)
+    }
+
+    fn usage(&mut self, usage: &mut Usage) {
+        let (cost, charged) = self.costs(usage);
         if let Some(record) = &mut self.record {
             record.prompt_tokens = Some(usage.prompt_tokens);
             record.completion_tokens = Some(usage.completion_tokens);
@@ -181,6 +197,7 @@ impl Ticket {
             (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
         }
         record.attempts = self.trail.attempts.len() as u32;
+        (record.cost, record.charged) = (sum(record.cost, self.lost.0), sum(record.charged, self.lost.1));
         let target = format!("{}/{}", record.provider, record.upstream_model);
         let finished = record.at + record.duration;
         (self.budgets).charge(&record.model, &target, finished, record.charged, record.cost);
@@ -215,6 +232,11 @@ impl Drop for Ticket {
             self.end(Err(&gone));
         }
     }
+}
+
+/// The sum of two costs, if either is known.
+fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    a.into_iter().chain(b).reduce(|a, b| a + b)
 }
 
 /// The status and error that a result counts as.

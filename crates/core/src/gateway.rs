@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
-use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort};
+use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
 use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Window};
 
 use crate::benchmarks::Benchmarks;
@@ -639,7 +639,14 @@ impl<E: Emulate> Generate<E> for Gateway {
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
             let error = match self
-                .attempt(provider, &capabilities, &mut request, stream, tape.as_ref())
+                .attempt(
+                    provider,
+                    &capabilities,
+                    &mut request,
+                    stream,
+                    tape.as_ref(),
+                    &mut ticket,
+                )
                 .await
             {
                 Ok((produced, mut ignored)) => {
@@ -863,6 +870,7 @@ impl Gateway {
         request: &mut E,
         stream: bool,
         tape: Option<&Tape>,
+        ticket: &mut Ticket,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
         if capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages) {
             self.inline_images(request).await?;
@@ -888,10 +896,20 @@ impl Gateway {
                 async move { call(provider, &mut copy, upstream_streams, tape).await }
             }))
             .await;
-            let copies = copies
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(upstream_error)?;
+            let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
+            if let Some(error) = failed.into_iter().find_map(Result::err) {
+                // The copies that answered whole are paid for. Streams end unread, and
+                // the provider may bill them too.
+                for copy in copies.into_iter().flatten() {
+                    if let Produced::Whole(mut answer) = copy
+                        && let Some(usage) = answer.usage_mut()
+                    {
+                        ticket.lose(usage);
+                    }
+                }
+                return Err(upstream_error(error));
+            }
+            let copies = copies.into_iter().flatten();
             if upstream_streams {
                 let streams = copies.into_iter().filter_map(|copy| match copy {
                     Produced::Stream(chunks) => Some(chunks),

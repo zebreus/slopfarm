@@ -57,7 +57,9 @@ providers and routers, and gives consumers the whole API anyway. It emulates wha
 provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
 deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
 the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
-with `unsupported_feature`, or tries the next provider of an alias.
+with `unsupported_feature`, or tries the next provider of an alias. For `n`, it sends
+copies of the request; when one fails, the copies that answered whole still count
+against budgets.
 [docs/providers.md](docs/providers.md) has the details and the sources.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
