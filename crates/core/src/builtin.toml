@@ -23,7 +23,7 @@
 # keep_days = 90                          # default: keep records forever
 # The bodies of requests and answers on both sides of slopfarm, deduplicated and
 # compressed. Past the limit, the bodies of the oldest requests go first.
-# keep_days_body = 7                      # default: 7; 0 keeps none
+# keep_days_body = 7                      # default: 7, at most keep_days; 0 keeps none
 # body_limit_mb = 2000                    # default: 2000
 
 # A provider is an OpenAI-compatible API. Request its models as `<provider>/<model>`,
@@ -106,8 +106,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # or 1d, in USD. The models that match a pattern share its budget, and every budget
 # that matches a request counts.
 #
-# Downstream budgets limit the models as consumers request them: aliases and
-# `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
+# Downstream budgets limit the models as consumers request them: aliases, routing models
+# and `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
 # `chars_per_second`, they are answered one at a time at that pace instead.
 # [budgets.downstream]
 # smart = { "1m" = 1, "10m" = 5 }

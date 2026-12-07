@@ -5,10 +5,11 @@
 use std::fmt::{Display, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -30,6 +31,26 @@ pub fn sse(events: impl IntoIterator<Item = impl Display>) -> Response {
         let _ = write!(body, "data: {event}\n\n");
     }
     ([(header::CONTENT_TYPE, "text/event-stream")], body + "data: [DONE]\n\n").into_response()
+}
+
+/// What a mock provider received: the headers and body of each request.
+#[derive(Clone, Default)]
+pub struct Seen(pub Arc<Mutex<Vec<(HeaderMap, Value)>>>);
+
+impl Seen {
+    pub fn push(&self, headers: HeaderMap, body: Value) {
+        self.0.lock().unwrap().push((headers, body));
+    }
+
+    /// The request it received last.
+    pub fn last(&self) -> (HeaderMap, Value) {
+        self.0
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("the provider got a request")
+    }
 }
 
 /// Serves an image at `/a.png`, a redirect to it at `/moved` and a web page at `/page`;
@@ -143,13 +164,24 @@ impl<M> Setup<M> {
         self.api.clone().oneshot(request).await.unwrap()
     }
 
-    /// Posts a body to the chat completions endpoint, with a client's key if given.
-    pub async fn post(&self, key: Option<&str>, body: &Value) -> Response {
-        let mut request = Request::post("/v1/chat/completions").header(header::CONTENT_TYPE, "application/json");
+    /// Sends a request, with a client's key if given.
+    pub async fn call(&self, method: Method, path: &str, key: Option<&str>, body: Body) -> Response {
+        let mut request = Request::builder().method(method).uri(path);
         if let Some(key) = key {
             request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
         }
-        self.send(request.body(Body::from(body.to_string())).unwrap()).await
+        self.send(request.body(body).unwrap()).await
+    }
+
+    /// Posts a body to the chat completions endpoint, with a client's key if given.
+    pub async fn post(&self, key: Option<&str>, body: &Value) -> Response {
+        let body = Body::from(body.to_string());
+        self.call(Method::POST, "/v1/chat/completions", key, body).await
+    }
+
+    /// The key of a client, from its file in the test's directory.
+    pub fn key(&self, file: &str) -> String {
+        std::fs::read_to_string(self.dir.join(file)).unwrap().trim().to_owned()
     }
 
     /// Asks a model to say hi, without a key, and reads the whole answer, which finishes
@@ -163,11 +195,7 @@ impl<M> Setup<M> {
 
     /// The IDs of the models listed for a client's key, or without one.
     pub async fn model_ids(&self, key: Option<&str>) -> Vec<String> {
-        let mut request = Request::get("/v1/models");
-        if let Some(key) = key {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let body = json(self.send(request.body(Body::empty()).unwrap()).await).await;
+        let body = json(self.call(Method::GET, "/v1/models", key, Body::empty()).await).await;
         let models = body["data"].as_array().unwrap().iter();
         models.map(|m| m["id"].as_str().unwrap().to_owned()).collect()
     }
@@ -193,5 +221,22 @@ pub async fn json(response: Response) -> Value {
 pub fn events(body: &str) -> Vec<&str> {
     body.split_terminator("\n\n")
         .filter_map(|e| e.strip_prefix("data: "))
+        .collect()
+}
+
+/// The JSON of each event of a stream, without `[DONE]`.
+pub fn chunks(body: &str) -> Vec<Value> {
+    (events(body).into_iter())
+        .filter(|data| *data != "[DONE]")
+        .map(|data| serde_json::from_str(data).unwrap())
+        .collect()
+}
+
+/// The text that a stream's chunks give one choice.
+pub fn streamed_text(chunks: &[Value], index: u64) -> String {
+    (chunks.iter())
+        .flat_map(|c| c["choices"].as_array().cloned().unwrap_or_default())
+        .filter(|c| c["index"] == index)
+        .filter_map(|c| c["delta"]["content"].as_str().map(str::to_owned))
         .collect()
 }

@@ -2,7 +2,13 @@
 //! to send through it. Each test binary uses part of it.
 #![allow(dead_code)]
 
+use std::convert::Infallible;
+
 use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use futures_util::Stream;
 use serde_json::json;
 use slopfarm_types::{ChatRequest, Message};
 
@@ -12,6 +18,17 @@ pub async fn serve(router: Router) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     format!("http://{addr}/v1")
+}
+
+/// A response that streams these frames, as a server sends them.
+pub fn event_stream(frames: impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
+    ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(frames)).into_response()
+}
+
+/// A response that streams these pieces, each a frame of its own.
+pub fn sse(pieces: impl IntoIterator<Item = impl Into<Bytes>>) -> Response {
+    let frames: Vec<_> = pieces.into_iter().map(|p| Ok(p.into())).collect();
+    event_stream(futures_util::stream::iter(frames))
 }
 
 pub fn chunk(content: &str) -> String {

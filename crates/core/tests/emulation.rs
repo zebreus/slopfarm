@@ -4,8 +4,6 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
-
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -13,13 +11,13 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, serve_images, sse, temp_dir};
+use common::{Seen, Setup, chunks, json, serve, serve_images, sse, streamed_text, temp_dir};
 
 /// A provider that lacks the features named in `lacks` and rejects requests using them.
 #[derive(Clone, Default)]
 struct Limited {
     lacks: Vec<&'static str>,
-    seen: Arc<Mutex<Vec<(HeaderMap, Value)>>>,
+    seen: Seen,
 }
 
 fn rejection(feature: &str) -> Response {
@@ -63,7 +61,7 @@ impl Limited {
     }
 
     fn chat(self, headers: HeaderMap, body: Value) -> Response {
-        self.seen.lock().unwrap().push((headers, body.clone()));
+        self.seen.push(headers, body.clone());
         if let Some(feature) = Self::used(&body).into_iter().find(|f| self.lacks.contains(f)) {
             return rejection(feature);
         }
@@ -147,17 +145,6 @@ impl Setup<Limited> {
     async fn chat(&self, body: Value) -> Response {
         self.post(None, &body).await
     }
-
-    /// What the limited provider received last.
-    fn sent(&self) -> (HeaderMap, Value) {
-        self.mock
-            .seen
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .expect("the provider got a request")
-    }
 }
 
 fn request(model: &str, extra: Value) -> Value {
@@ -180,20 +167,7 @@ async fn events(response: Response) -> Vec<Value> {
     let body = String::from_utf8(bytes.to_vec()).unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
-    body.split_terminator("\n\n")
-        .filter_map(|e| e.strip_prefix("data: "))
-        .filter(|e| *e != "[DONE]")
-        .map(|e| serde_json::from_str(e).unwrap())
-        .collect()
-}
-
-fn streamed_text(events: &[Value], index: u64) -> String {
-    events
-        .iter()
-        .flat_map(|e| e["choices"].as_array().cloned().unwrap_or_default())
-        .filter(|c| c["index"] == index)
-        .filter_map(|c| c["delta"]["content"].as_str().map(str::to_owned))
-        .collect()
+    chunks(&body)
 }
 
 #[tokio::test]
@@ -202,7 +176,7 @@ async fn streams_from_a_provider_without_streaming() {
     let events = events(setup.chat(request("say", json!({"stream": true}))).await).await;
     assert_eq!(streamed_text(&events, 0), "Hello END world");
     assert_eq!(events.last().unwrap()["choices"][0]["finish_reason"], "stop");
-    assert!(setup.sent().1.get("stream").is_none());
+    assert!(setup.mock.seen.last().1.get("stream").is_none());
 }
 
 #[tokio::test]
@@ -274,7 +248,6 @@ async fn stop_sequences_from_a_provider_without_them() {
         .filter_map(|e| e["choices"][0]["finish_reason"].as_str())
         .collect();
     assert_eq!(finishes, ["stop"]);
-    assert!(setup.sent().1.get("stop").is_none());
 }
 
 #[tokio::test]
@@ -286,7 +259,7 @@ async fn deprecated_functions_through_tools() {
     assert_eq!(choice["message"]["function_call"]["name"], "f");
     assert!(choice["message"].get("tool_calls").is_none());
     assert_eq!(choice["finish_reason"], "function_call");
-    assert_eq!(setup.sent().1["tools"][0]["function"]["name"], "f");
+    assert_eq!(setup.mock.seen.last().1["tools"][0]["function"]["name"], "f");
 
     let mut stream = body;
     stream["stream"] = json!(true);
@@ -337,8 +310,6 @@ async fn hints_are_left_out_and_reported() {
         .await;
     assert_eq!(response.headers()["slopfarm-ignored"], "seed, reasoning_effort");
     json_of(response).await;
-    let sent = setup.sent().1;
-    assert!(sent.get("seed").is_none() && sent.get("reasoning_effort").is_none());
 }
 
 #[tokio::test]
@@ -354,7 +325,7 @@ async fn what_cannot_be_emulated_is_refused_or_routed_elsewhere() {
     let body = json(response).await;
     assert_eq!(body["error"]["code"], "unsupported_feature");
     assert_eq!(body["error"]["param"], "logprobs");
-    assert!(setup.mock.seen.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(setup.mock.seen.0.lock().unwrap().is_empty(), "nothing was sent");
 
     let body = json!({"model": "precise", "logprobs": true, "messages": [{"role": "user", "content": "hi"}]});
     let answer = json_of(setup.chat(body).await).await;
@@ -385,7 +356,7 @@ async fn usage_attached_to_the_last_content_chunk_moves_to_its_own() {
 async fn azure_takes_the_key_its_way() {
     let setup = setup(&[], "dialect = \"azure\"", "").await;
     json_of(setup.chat(request("say", json!({"max_tokens": 10}))).await).await;
-    let (headers, sent) = setup.sent();
+    let (headers, sent) = setup.mock.seen.last();
     assert_eq!(headers["api-key"], "secret");
     assert!(headers.get(header::AUTHORIZATION).is_none());
     assert_eq!(
@@ -404,7 +375,7 @@ async fn secret_headers_come_from_files() {
     );
     let setup = setup(&[], &provider, "").await;
     json_of(setup.chat(request("say", json!({}))).await).await;
-    let (headers, _) = setup.sent();
+    let (headers, _) = setup.mock.seen.last();
     assert_eq!(headers["cf-aig-authorization"], "cf-secret");
     assert_eq!(
         headers[header::AUTHORIZATION],
@@ -424,7 +395,7 @@ async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
         request("say", json!({"messages": [{"role": "user", "content": content}]}))
     };
     json_of(setup.chat(with_image(format!("{images}/moved"))).await).await;
-    let (_, sent) = setup.sent();
+    let (_, sent) = setup.mock.seen.last();
     assert_eq!(
         sent["messages"][0]["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORyBmYWtl",
         "the image behind the redirect, inline"

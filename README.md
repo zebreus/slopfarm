@@ -86,8 +86,8 @@ lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then r
 letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
 runs between them, of at least 12 and 6 letters and digits, or three of 6. Names, their
 words maybe numbered, and UUIDs are no keys. API ids such as `call_…` and some names of
-hashes look the same. In text they are hidden too and put back like keys, and the dashboard counts
-them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
+hashes look the same. In text they are hidden too and put back like keys, and the
+dashboard counts them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
 is not found there, since it looks like base64 data. A password or token that holds such a
 key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
 just a key after lowercase words, which may hold digits, the words stay visible, such as
@@ -209,8 +209,8 @@ budget, and a request for `go/kimi-k3` goes to the first account that has budget
 and answers. `/v1/models` lists such an alias with the models of its first target.
 
 Budgets come in two layers. A downstream budget limits the models as consumers request
-them: an alias or a `<provider>/<model>`, which an `internal/<provider>/<model>` counts
-as too. An upstream budget limits the
+them: an alias, a routing model or a `<provider>/<model>`, which an
+`internal/<provider>/<model>` counts as too. An upstream budget limits the
 `<provider>/<model>` that answers, whatever the consumer requested, such as to keep to
 a provider's own limits: past it, an alias tries its next target, and a request for
 that model alone is refused. A pattern names the models that share a budget:
@@ -222,8 +222,8 @@ Every budget that matches a request counts. A request goes ahead while each wind
 (`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
 answered, against both layers: the cost that OpenRouter, Requesty or OpenCode report,
 else its tokens at the model's price. A cost in the answers of other providers, such as
-one that a relay passes on from its own provider, does not count. A request that OpenCode Go's subscription covers costs its share of the
-10 USD a month, so the upstream budgets above keep each account to Go's limits of a
+one that a relay passes on from its own provider, does not count. A request that
+OpenCode Go's subscription covers costs its share of the 10 USD a month, so the upstream budgets above keep each account to Go's limits of a
 fifth of the month's allowance per 5 hours and half of it per week, also for aliases
 that end up at Go.
 
@@ -247,8 +247,8 @@ provider, and give it an upstream budget and, in its own console, a daily limit 
 key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
-when enough spending is older than the window. A budget with `chars_per_second` throttles
-instead: requests wait in line and are answered one at a time, their text (content,
+when enough spending is older than the window. A downstream budget with
+`chars_per_second` throttles instead: requests wait in line and are answered one at a time, their text (content,
 reasoning and tool call arguments) no faster than that pace, streamed or whole, until
 the windows have money again. slopfarm still reads the provider's answer at full speed,
 so the provider never waits. A token is about four characters of English.
@@ -284,8 +284,8 @@ With an API key of [Artificial Analysis](https://artificialanalysis.ai/) under
 Index, and the cost and time of one task of the index (the time needs a Pro key). slopfarm
 fetches the list at most every 10 minutes, and no more often than the key's daily quota
 allows with a fifth to spare: about every 72 minutes for a free key, whose quota is 100
-requests a day, while the list has four pages (777 models on 2026-12-06). The database keeps every model ever listed and each
-value from when it changed. When Artificial Analysis rescales its index, or a model drops
+requests a day, while the list has four pages (777 models on 2026-12-06). The database
+keeps every model ever listed and each value from when it changed. When Artificial Analysis rescales its index, or a model drops
 out of the list, the values stay comparable: each change is measured on the models listed
 before and after it, as the median ratio of new to old values, and a model that is no
 longer listed keeps its last value times the ratios of every change since.
@@ -411,7 +411,7 @@ without a restart; other changes need one.
 
 | Situation | What slopfarm does |
 | --- | --- |
-| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see below). The journal records each attempt. |
+| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request once. |
@@ -451,7 +451,7 @@ With `keep_days`, slopfarm deletes older records with their attempts at start an
 hour.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
-set; 0 keeps none. On the consumer's side, they are the request as slopfarm read it and
+set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are the request as slopfarm read it and
 the answer as it went back, a stream one chunk per line. For each attempt, they are each
 request as slopfarm spelled it for the provider, with secrets hidden, and the bytes that
 came back: error bodies and server-sent events as they were. A retry with a new key, or

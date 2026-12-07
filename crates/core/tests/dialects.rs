@@ -16,7 +16,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, events, serve, serve_images, sse, temp_dir};
+use common::{Setup, chunks, serve, serve_images, sse, temp_dir};
 
 /// Why a provider's documentation rules out a request, if it does.
 type Rules = fn(&Value) -> Option<&'static str>;
@@ -907,15 +907,8 @@ async fn check(response: Response, stream: bool, choices: u64) -> Option<String>
         if !text.ends_with("data: [DONE]\n\n") {
             return Some(text);
         }
-        let mut seen: Vec<u64> = events(&text)
-            .into_iter()
-            .filter(|e| *e != "[DONE]")
-            .flat_map(|e| {
-                serde_json::from_str::<Value>(e).unwrap()["choices"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
+        let mut seen: Vec<u64> = (chunks(&text).iter())
+            .flat_map(|c| c["choices"].as_array().cloned().unwrap_or_default())
             .filter_map(|c| c["index"].as_u64())
             .collect();
         seen.sort_unstable();

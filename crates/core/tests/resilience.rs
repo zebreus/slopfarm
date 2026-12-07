@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, Method, Request, StatusCode, Uri, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
@@ -200,15 +200,6 @@ async fn setup(extra: &str) -> Setup<Mock> {
 }
 
 impl Setup<Mock> {
-    async fn call(&self, method: Method, path: &str, key: Option<&str>, body: Option<Value>) -> Response {
-        let mut request = Request::builder().method(method).uri(path);
-        if let Some(key) = key {
-            request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
-        }
-        let body = body.map_or(Body::empty(), |b| Body::from(b.to_string()));
-        self.send(request.body(body).unwrap()).await
-    }
-
     async fn chat(&self, key: Option<&str>, model: &str, stream: bool) -> Response {
         let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
         self.post(key, &body).await
@@ -375,13 +366,7 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
          [clients.carol]\nkey_file = \"$DIR/keys/carol\"\nexpires = 2000-01-01",
     )
     .await;
-    let key = |name: &str| {
-        std::fs::read_to_string(setup.dir.join("keys").join(name))
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    let (alice, bob) = (key("alice"), key("bob"));
+    let (alice, bob) = (setup.key("keys/alice"), setup.key("keys/bob"));
     assert!(
         alice.starts_with("sf-") && alice != bob,
         "the gateway created fresh keys"
@@ -392,7 +377,7 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
         setup.chat(Some("sf-guess"), "fast", false).await.status(),
         StatusCode::UNAUTHORIZED
     );
-    let response = setup.chat(Some(&key("carol")), "fast", false).await;
+    let response = setup.chat(Some(&setup.key("keys/carol")), "fast", false).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(json(response).await["error"]["message"], "the API key has expired");
 
@@ -430,16 +415,21 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
 #[tokio::test]
 async fn models_can_be_looked_up_one_by_one() {
     let setup = setup("\"m/*\" = \"mock/*\"").await;
-    let model = json(setup.call(Method::GET, "/v1/models/mock/ok", None, None).await).await;
+    let model = json(setup.call(Method::GET, "/v1/models/mock/ok", None, Body::empty()).await).await;
     assert_eq!(
         (model["id"].as_str(), model["owned_by"].as_str()),
         (Some("mock/ok"), Some("mock"))
     );
-    let model = json(setup.call(Method::GET, "/v1/models/fast", None, None).await).await;
+    let model = json(setup.call(Method::GET, "/v1/models/fast", None, Body::empty()).await).await;
     assert_eq!(model["owned_by"], "slopfarm");
     // As the list shows them under an alias with a `*`, and under `internal/`.
     for id in ["m/ok", "internal/mock/ok"] {
-        let model = json(setup.call(Method::GET, &format!("/v1/models/{id}"), None, None).await).await;
+        let model = json(
+            setup
+                .call(Method::GET, &format!("/v1/models/{id}"), None, Body::empty())
+                .await,
+        )
+        .await;
         assert_eq!(
             (model["id"].as_str(), model["owned_by"].as_str()),
             (Some(id), Some("mock"))
@@ -451,7 +441,7 @@ async fn models_can_be_looked_up_one_by_one() {
         "/v1/models/gpt-5",
         "/v1/models/m/nope",
     ] {
-        let response = setup.call(Method::GET, missing, None, None).await;
+        let response = setup.call(Method::GET, missing, None, Body::empty()).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
     }
 }
@@ -462,20 +452,19 @@ async fn stored_completions_go_to_the_provider_that_made_them() {
         "[clients.alice]\nkey_file = \"$DIR/alice\"\nmodels = [\"fast\"]\n[clients.bob]\nkey_file = \"$DIR/bob\"",
     )
     .await;
-    let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
-    let (alice, bob) = (key("alice"), key("bob"));
+    let (alice, bob) = (setup.key("alice"), setup.key("bob"));
     let completion = json(setup.chat(Some(&alice), "fast", false).await).await;
     let id = completion["id"].as_str().unwrap().to_owned();
 
     let path = format!("/v1/chat/completions/{id}/messages?limit=1");
-    let response = setup.call(Method::GET, &path, Some(&alice), None).await;
+    let response = setup.call(Method::GET, &path, Some(&alice), Body::empty()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let response = setup
         .call(
             Method::DELETE,
             &format!("/v1/chat/completions/{id}"),
             Some(&alice),
-            None,
+            Body::empty(),
         )
         .await;
     assert_eq!(json(response).await["id"], id.as_str());
@@ -490,16 +479,31 @@ async fn stored_completions_go_to_the_provider_that_made_them() {
 
     // Other clients cannot tell it exists; unknown IDs are unknown.
     let response = setup
-        .call(Method::GET, &format!("/v1/chat/completions/{id}"), Some(&bob), None)
+        .call(
+            Method::GET,
+            &format!("/v1/chat/completions/{id}"),
+            Some(&bob),
+            Body::empty(),
+        )
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let response = setup
-        .call(Method::GET, "/v1/chat/completions/chatcmpl-nope", Some(&alice), None)
+        .call(
+            Method::GET,
+            "/v1/chat/completions/chatcmpl-nope",
+            Some(&alice),
+            Body::empty(),
+        )
         .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     // The provider's list mixes all clients.
     let response = setup
-        .call(Method::GET, "/v1/chat/completions?model=fast", Some(&alice), None)
+        .call(
+            Method::GET,
+            "/v1/chat/completions?model=fast",
+            Some(&alice),
+            Body::empty(),
+        )
         .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
@@ -512,7 +516,7 @@ async fn stored_completions_can_be_listed_when_the_api_is_open() {
             Method::GET,
             "/v1/chat/completions?limit=3&model=fast&order=desc",
             None,
-            None,
+            Body::empty(),
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -520,7 +524,9 @@ async fn stored_completions_can_be_listed_when_the_api_is_open() {
         *setup.mock.stored.lock().unwrap(),
         ["/v1/chat/completions?limit=3&model=ok&order=desc"]
     );
-    let response = setup.call(Method::GET, "/v1/chat/completions", None, None).await;
+    let response = setup
+        .call(Method::GET, "/v1/chat/completions", None, Body::empty())
+        .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 

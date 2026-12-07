@@ -11,7 +11,7 @@ use axum::response::IntoResponse;
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Setup, events, serve, sse, temp_dir};
+use common::{Setup, chunks, serve, sse, streamed_text, temp_dir};
 
 /// The requests that the provider got, as JSON.
 type Seen = Arc<Mutex<Vec<String>>>;
@@ -60,17 +60,7 @@ impl Setup<Seen> {
             let answer: Value = serde_json::from_str(&body).unwrap();
             return answer["choices"][0]["message"]["content"].as_str().unwrap().to_owned();
         }
-        events(&body)
-            .into_iter()
-            .filter(|event| *event != "[DONE]")
-            .flat_map(|event| {
-                serde_json::from_str::<Value>(event).unwrap()["choices"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .filter_map(|choice| choice["delta"]["content"].as_str().map(str::to_owned))
-            .collect()
+        streamed_text(&chunks(&body), 0)
     }
 }
 

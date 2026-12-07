@@ -8,7 +8,6 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -16,17 +15,7 @@ use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
 use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape};
 use tokio::sync::mpsc;
 
-use common::{chunk, request, serve};
-
-/// A response that streams the given byte pieces, as a server sends them.
-fn sse<S: Into<String>>(pieces: impl IntoIterator<Item = S>) -> Response {
-    let pieces: Vec<_> = pieces
-        .into_iter()
-        .map(|p| Ok::<_, Infallible>(Bytes::from(p.into())))
-        .collect();
-    let stream = futures_util::stream::iter(pieces);
-    ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(stream)).into_response()
-}
+use common::{chunk, request, serve, sse};
 
 #[tokio::test]
 async fn send_posts_json_with_credentials() {

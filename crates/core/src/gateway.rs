@@ -1197,6 +1197,22 @@ mod tests {
             ("[budgets.downstream]\nsmart = { \"1w\" = 1 }", "no window"),
             ("[aliases]\n\"internal/x\" = \"nowhere/m\"", "slopfarm's own"),
             ("[aliases]\n\"slopfarm/x\" = \"nowhere/m\"", "slopfarm's own"),
+            ("[providers.x]\nbase_url = \"nope\"", "provider x"),
+            ("[aliases]\na = \"nope/x\"", "alias a"),
+            (
+                "[providers.x]\nbase_url = \"http://x\"\n[aliases]\na = \"x/*\"",
+                "has a `*`",
+            ),
+            (
+                "[providers.x]\nbase_url = \"http://x\"\n[aliases]\n\"a/*/*\" = \"x/*\"",
+                "has a `*`",
+            ),
+            ("[providers.\"a/b\"]\nbase_url = \"http://x\"", "contains '/'"),
+            ("[providers.internal]\nbase_url = \"http://x\"", "reserved"),
+            (
+                "[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }",
+                "cost multiplier",
+            ),
         ] {
             let error = check(wrong).unwrap_err();
             assert!(error.contains(reason), "{error}");

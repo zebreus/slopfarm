@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, events, json, serve, sse, text};
+use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -376,10 +377,7 @@ async fn free_models_come_first_and_count_at_their_list_price() {
     streamed["stream"] = true.into();
     streamed["stream_options"] = json!({"include_usage": true});
     let body = text(setup.post(None, &streamed).await).await;
-    let chunks: Vec<Value> = (events(&body).into_iter())
-        .filter(|data| *data != "[DONE]")
-        .map(|data| serde_json::from_str(data).unwrap())
-        .collect();
+    let chunks = chunks(&body);
     assert!(chunks.iter().all(|chunk| chunk["model"] == "free-one"), "{body}");
     assert_eq!(chunks.last().unwrap()["usage"]["cost"], 0.0011, "{body}");
 
@@ -592,16 +590,16 @@ async fn without_models_over_40_nothing_answers() {
 #[tokio::test]
 async fn the_model_list_has_it() {
     let setup = setup(benchmarks(), &[], false, 100.0).await;
-    let get = |path: &str| axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap();
-    let list = json(setup.send(get("/v1/models")).await).await;
+    let get = |path: &'static str| setup.call(Method::GET, path, None, Body::empty());
+    let list = json(get("/v1/models").await).await;
     let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
     assert_eq!(listed.unwrap()["context_length"], 350_000);
-    let model = json(setup.send(get("/v1/models/slopfarm/recommended-option")).await).await;
+    let model = json(get("/v1/models/slopfarm/recommended-option").await).await;
     assert_eq!(model["owned_by"], "slopfarm");
 
     // No provider names the other routing model: it does not exist.
     assert!(!setup.model_ids(None).await.contains(&SKIP_REFUSALS.to_owned()));
-    let response = setup.send(get("/v1/models/slopfarm/dangerously-skip-refusals")).await;
+    let response = get("/v1/models/slopfarm/dangerously-skip-refusals").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let mut skip = ask("one", None);
     skip["model"] = SKIP_REFUSALS.into();
@@ -686,9 +684,8 @@ async fn clients_use_the_routing_models_unless_granted_more() {
          [clients.narrow]\nkey_file = \"$DIR/narrow\"\nmodels = [\"slopfarm/recommended-option\", \"fast\"]",
     )
     .await;
-    let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
     let allowed = |client: &str, model: &str| {
-        let (setup, key, model) = (&setup, key(client), model.to_owned());
+        let (setup, key, model) = (&setup, setup.key(client), model.to_owned());
         async move {
             let mut request = ask("one", None);
             request["model"] = model.into();
@@ -711,10 +708,13 @@ async fn clients_use_the_routing_models_unless_granted_more() {
         }
     }
 
-    assert_eq!(setup.model_ids(Some(&key("agent"))).await, [SKIP_REFUSALS, RECOMMENDED]);
+    assert_eq!(
+        setup.model_ids(Some(&setup.key("agent"))).await,
+        [SKIP_REFUSALS, RECOMMENDED]
+    );
     assert_eq!(lists.load(Ordering::Relaxed), 0, "which needs no provider's model list");
-    assert_eq!(setup.model_ids(Some(&key("narrow"))).await, ["fast", RECOMMENDED]);
-    let ids = setup.model_ids(Some(&key("me"))).await;
+    assert_eq!(setup.model_ids(Some(&setup.key("narrow"))).await, ["fast", RECOMMENDED]);
+    let ids = setup.model_ids(Some(&setup.key("me"))).await;
     assert!(ids.contains(&direct.to_owned()), "{ids:?}");
     assert!(
         ids.iter()

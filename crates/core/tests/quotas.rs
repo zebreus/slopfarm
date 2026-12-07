@@ -67,10 +67,9 @@ async fn used_up_limits_skip_their_targets() {
         ("free models per day", Some("50 of 50 requests"), true)
     );
 
-    let ask = |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
-    assert_eq!(setup.post(None, &ask("free")).await.status(), StatusCode::OK);
-    assert_eq!(setup.post(None, &ask("paid")).await.status(), StatusCode::OK);
-    let refused = setup.post(None, &ask("router/x:free")).await;
+    assert_eq!(setup.complete("free", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("paid", false).await.status(), StatusCode::OK);
+    let refused = setup.complete("router/x:free", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let retry: u64 = refused.headers()[header::RETRY_AFTER]
         .to_str()
@@ -134,12 +133,11 @@ async fn failing_targets_cool_down() {
         "#
     );
     let setup = Setup::new((), temp_dir(), &config).await;
-    let ask = |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
     for model in ["free", "free", "old", "old"] {
-        assert_eq!(setup.post(None, &ask(model)).await.status(), StatusCode::OK, "{model}");
+        assert_eq!(setup.complete(model, false).await.status(), StatusCode::OK, "{model}");
     }
     assert_eq!(
-        setup.post(None, &ask("mock/dead:free")).await.status(),
+        setup.complete("mock/dead:free", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS,
         "the last target is tried anyway"
     );
@@ -266,9 +264,8 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
         ]
     );
 
-    let ask = |model: &str| json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
-    assert_eq!(setup.post(None, &ask("uncensored")).await.status(), StatusCode::OK);
-    let refused = setup.post(None, &ask("full/ablitron-pro")).await;
+    assert_eq!(setup.complete("uncensored", false).await.status(), StatusCode::OK);
+    let refused = setup.complete("full/ablitron-pro", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let retry: u64 = refused.headers()[header::RETRY_AFTER]
         .to_str()

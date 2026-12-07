@@ -353,8 +353,8 @@ and an empty `tools` list.
   Streams always end with a usage chunk, which slopfarm passes on only when asked.
   Caching is automatic, cached input at a tenth of the input price. Answers report cache
   writes as `prompt_tokens_details.created_cache_tokens`, which slopfarm reads as cache
-  writes (seen live on 2026-12-07). Answers report no cost; slopfarm estimates it from the published prices in
-  [`prices.toml`](../crates/core/src/prices.toml).
+  writes (seen live on 2026-12-07). Answers report no cost; slopfarm estimates it from
+  the published prices in [`prices.toml`](../crates/core/src/prices.toml).
 - Plans (Starter 20 USD a month, Pro 90, Max 180) count usage at those prices against a
   5-hour window, a week and a month, each starting with the first request. On Starter
   the limits are 2, 7 and 23 USD: seen live, a request moved each window's share by its
@@ -863,8 +863,8 @@ and an empty `tools` list.
     took 0.10 USD at list price, 5 % of Starter's 5 hours. A request shaped like
     opencode's, with three tools and a limit of 32,000, got a `bash` call at `max` in
     2 s. Ablitron reported the 576 tokens it wrote to the cache as
-    `prompt_tokens_details.created_cache_tokens`, which slopfarm does not count as cache
-    writes. The client without `models` got 403 on `openlux/…`, `internal/openlux/…`,
+    `prompt_tokens_details.created_cache_tokens`, which slopfarm did not count as cache
+    writes then; it does now. The client without `models` got 403 on `openlux/…`, `internal/openlux/…`,
     `minimax/…`, `go-1/…` and an alias; the internal one got
     `internal/openlux/gpt-6.1-terra` whole and streamed, and the key's spending grew by
     22 units of 1/500,000 USD where slopfarm counted 22.1. Through MiniMax-M4, a `.env`

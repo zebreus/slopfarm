@@ -13,22 +13,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use slopfarm_core::{Config, Gateway, Source, Store};
 
-use common::{Setup, json, serve, sse, temp_dir, text};
-
-/// What the mock provider received.
-#[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<(HeaderMap, Value)>>>);
-
-impl Seen {
-    fn last(&self) -> (HeaderMap, Value) {
-        self.0
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .expect("the provider got a request")
-    }
-}
+use common::{Seen, Setup, json, serve, sse, temp_dir, text};
 
 /// A provider that answers every model, streaming or not.
 fn provider(seen: Seen) -> Router {
@@ -36,7 +21,7 @@ fn provider(seen: Seen) -> Router {
         .route(
             "/v1/chat/completions",
             post(move |headers: HeaderMap, body: axum::Json<Value>| async move {
-                seen.0.lock().unwrap().push((headers, body.0.clone()));
+                seen.push(headers, body.0.clone());
                 let model = body["model"].as_str().unwrap().to_owned();
                 let usage = json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10,
                                    "prompt_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 1}});
@@ -182,12 +167,6 @@ async fn unreachable_providers_are_bad_gateways() {
     assert_eq!(setup.records().await[0].status, 502);
 }
 
-#[tokio::test]
-async fn models_of_all_providers() {
-    let setup = setup("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
-    assert_eq!(setup.model_ids(None).await, ["fast", "mock/big", "mock/small"]);
-}
-
 /// Several accounts of a provider, each configured as a provider of its own, behind an
 /// alias with a `*`: a model of the first account, else the same model of the next.
 #[tokio::test]
@@ -229,8 +208,7 @@ async fn internal_clients_reach_models_directly() {
          [clients.me]\nkey_file = \"$DIR/me\"\nmodels = [\"fast\"]\ninternal = true",
     )
     .await;
-    let key = |name: &str| std::fs::read_to_string(setup.dir.join(name)).unwrap().trim().to_owned();
-    let (agent, me) = (key("agent"), key("me"));
+    let (agent, me) = (setup.key("agent"), setup.key("me"));
     let status = |key: &str, model: &str| {
         let (setup, key, model) = (&setup, key.to_owned(), model.to_owned());
         async move { setup.post(Some(&key), &chat(&model)).await.status() }
@@ -260,7 +238,7 @@ async fn internal_names_take_the_common_path() {
          [budgets.downstream]\n\"mock/small\" = { \"1m\" = 0.005 }",
     )
     .await;
-    let me = std::fs::read_to_string(setup.dir.join("me")).unwrap().trim().to_owned();
+    let me = setup.key("me");
     let github = format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM");
     let body =
         json!({"model": "internal/mock/small", "messages": [{"role": "user", "content": format!("token {github}")}]});
@@ -293,31 +271,14 @@ async fn consumers_that_leave_are_recorded() {
     assert!(records[0].ttft.is_some());
 }
 
-#[test]
-fn configuration_errors() {
-    let invalid = |config: &str| {
-        let config = Config::parse(config, Source::Builtin).unwrap();
-        let store = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(Store::open(&temp_dir().join("db")))
-            .unwrap();
-        let (journal, _writer) = store.journal(config.retention()).unwrap();
-        Gateway::new(&config, journal, store).unwrap_err().to_string()
-    };
-    assert!(invalid("[providers.x]\nbase_url = \"nope\"").contains("provider x"));
-    assert!(
-        invalid("[providers.x]\nbase_url = \"http://x\"\napi_key_file = \"/nonexistent\"").contains("/nonexistent")
-    );
-    assert!(invalid("[aliases]\na = \"nope/x\"").contains("alias a"));
-    let provider = "[providers.x]\nbase_url = \"http://x\"\n";
-    assert!(invalid(&format!("{provider}[aliases]\na = \"x/*\"")).contains("has a `*`"));
-    assert!(invalid(&format!("{provider}[aliases]\n\"a/*/*\" = \"x/*\"")).contains("has a `*`"));
-    assert!(invalid("[providers.\"a/b\"]\nbase_url = \"http://x\"").contains("contains '/'"));
-    assert!(invalid("[providers.internal]\nbase_url = \"http://x\"").contains("reserved"));
-    assert!(
-        invalid("[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }")
-            .contains("cost multiplier")
-    );
+#[tokio::test]
+async fn a_missing_key_file_stops_the_start() {
+    let config = "[providers.x]\nbase_url = \"http://x\"\napi_key_file = \"/nonexistent\"";
+    let config = Config::parse(config, Source::Builtin).unwrap();
+    let store = Store::open(&temp_dir().join("db")).await.unwrap();
+    let (journal, _writer) = store.journal(config.retention()).unwrap();
+    let error = Gateway::new(&config, journal, store).unwrap_err().to_string();
+    assert!(error.contains("/nonexistent"), "{error}");
 }
 
 /// Over real TCP: the provider sends each chunk only after the consumer received the

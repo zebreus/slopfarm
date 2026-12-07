@@ -118,7 +118,8 @@ pub struct Budgets {
     /// limit, an alias tries its next target.
     #[serde(default)]
     pub upstream: BTreeMap<String, BTreeMap<String, f64>>,
-    /// For the models as consumers request them: aliases and `<provider>/<model>`.
+    /// For the models as consumers request them: aliases, routing models and
+    /// `<provider>/<model>`.
     #[serde(default)]
     pub downstream: BTreeMap<String, Budget>,
 }

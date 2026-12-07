@@ -2,20 +2,18 @@
 
 mod common;
 
-use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::body::Bytes;
+use axum::http::StatusCode;
 use axum::routing::{any, post};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{FinishReason, Role};
 use slopfarm_upstream::{Client, Error, Method};
 
-use common::{chunk, request};
+use common::{chunk, event_stream, request, sse};
 
 async fn serve(router: Router) -> Client {
     Client::new(&common::serve(router).await).unwrap()
@@ -23,10 +21,6 @@ async fn serve(router: Router) -> Client {
 
 fn chat(router_handler: axum::routing::MethodRouter) -> Router {
     Router::new().route("/v1/chat/completions", router_handler)
-}
-
-fn event_stream(body: impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static) -> Response {
-    ([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(body)).into_response()
 }
 
 #[tokio::test]
@@ -160,8 +154,7 @@ async fn error_object_in_a_successful_answer() {
     let reported = |result| matches!(result, Err(Error::Reported(body)) if body.message == "rate limited");
     assert!(reported(client.send(&mut request()).await.map(drop)));
     let client = serve(chat(post(|| async {
-        let frames = ["data: {\"error\": \"rate limited\"}\n\n"].map(|frame| Ok(Bytes::from(frame)));
-        event_stream(futures_util::stream::iter(frames))
+        sse(["data: {\"error\": \"rate limited\"}\n\n"])
     })))
     .await;
     let mut chunks = client.stream(&mut request()).await.unwrap();
@@ -174,8 +167,7 @@ async fn multibyte_characters_split_across_frames() {
     let client = serve(chat(post(move || async move {
         let body = format!("data: {}\n\ndata: [DONE]\n\n", chunk(text)).into_bytes();
         // One byte per frame splits every multibyte character.
-        let frames: Vec<_> = body.into_iter().map(|b| Ok(Bytes::from(vec![b]))).collect();
-        event_stream(futures_util::stream::iter(frames))
+        sse(body.into_iter().map(|b| vec![b]))
     })))
     .await;
     let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
@@ -190,10 +182,7 @@ async fn huge_events() {
     let big = "x".repeat(4 << 20);
     let expected = big.clone();
     let client = serve(chat(post(move || async move {
-        event_stream(futures_util::stream::iter([Ok(Bytes::from(format!(
-            "data: {}\n\ndata: [DONE]\n\n",
-            chunk(&big)
-        )))]))
+        sse([format!("data: {}\n\ndata: [DONE]\n\n", chunk(&big))])
     })))
     .await;
     let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
@@ -208,7 +197,7 @@ async fn done_markers_with_odd_spacing() {
     for done in ["data:[DONE]\n\n", "data: [DONE] \r\n\r\n", "data:  [DONE]\n\n"] {
         let client = serve(chat(post(move || async move {
             let body = format!("data: {}\n\n{done}data: {}\n\n", chunk("a"), chunk("after"));
-            event_stream(futures_util::stream::iter([Ok(Bytes::from(body))]))
+            sse([body])
         })))
         .await;
         let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
@@ -225,7 +214,7 @@ async fn refusals_stream_as_typed_deltas() {
             json!({"id": "r", "choices": [{"index": 0, "delta": {}, "finish_reason": "content_filter"}]}),
         ];
         let body = events.iter().fold(String::new(), |body, e| body + &format!("data: {e}\n\n")) + "data: [DONE]\n\n";
-        event_stream(futures_util::stream::iter([Ok(Bytes::from(body))]))
+        sse([body])
     })))
     .await;
     let chunks: Vec<_> = client
