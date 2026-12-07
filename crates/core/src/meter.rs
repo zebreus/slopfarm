@@ -13,7 +13,6 @@ use slopfarm_upstream::Tape;
 
 use crate::budget::{Budgets, Layer};
 use crate::emulate::{Piece, Upstream};
-
 use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::pricing::Pricing;

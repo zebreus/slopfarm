@@ -34,63 +34,51 @@ pub(crate) fn web() -> Web {
     Client::builder(TokioExecutor::new()).build(connector)
 }
 
-/// Fetches images to send them inline.
-#[derive(Debug)]
-pub(crate) struct Images {
-    http: Web,
+/// The image at an http(s) URL as a data URL.
+pub(crate) async fn inline(web: &Web, url: &str) -> Result<String, String> {
+    tokio::time::timeout(TIMEOUT, fetch(web, url))
+        .await
+        .unwrap_or_else(|_| Err(format!("fetching took more than {} seconds", TIMEOUT.as_secs())))
 }
 
-impl Images {
-    pub(crate) fn new() -> Self {
-        Self { http: web() }
-    }
-
-    /// The image at an http(s) URL as a data URL.
-    pub(crate) async fn inline(&self, url: &str) -> Result<String, String> {
-        tokio::time::timeout(TIMEOUT, self.fetch(url))
-            .await
-            .unwrap_or_else(|_| Err(format!("fetching took more than {} seconds", TIMEOUT.as_secs())))
-    }
-
-    async fn fetch(&self, url: &str) -> Result<String, String> {
-        let mut uri: Uri = url.parse().map_err(|e| format!("{e}"))?;
-        for _ in 0..=REDIRECTS {
-            if !matches!(uri.scheme_str(), Some("http" | "https")) {
-                return Err("only http and https URLs can be fetched".into());
-            }
-            // Many image hosts refuse requests without a user agent.
-            let request = Request::get(uri.clone())
-                .header(USER_AGENT, "slopfarm")
-                .body(Empty::new())
-                .map_err(|e| format!("{e}"))?;
-            let response = self.http.request(request).await.map_err(|e| format!("{e}"))?;
-            let status = response.status();
-            if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
-                let location = response.headers().get(LOCATION).and_then(|l| l.to_str().ok());
-                uri = redirect(&uri, location.ok_or("a redirect without location")?)?;
-                continue;
-            }
-            if !status.is_success() {
-                return Err(format!("the server answered {status}"));
-            }
-            let kind = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|t| t.to_str().ok())
-                .unwrap_or_default();
-            let kind = kind.split(';').next().unwrap_or_default().trim().to_owned();
-            if !kind.starts_with("image/") {
-                return Err(format!("the content is {kind:?}, not an image"));
-            }
-            let body = Limited::new(response.into_body(), MAX_BYTES)
-                .collect()
-                .await
-                .map_err(|e| format!("{e}"))?
-                .to_bytes();
-            return Ok(format!("data:{kind};base64,{}", STANDARD.encode(body)));
+async fn fetch(web: &Web, url: &str) -> Result<String, String> {
+    let mut uri: Uri = url.parse().map_err(|e| format!("{e}"))?;
+    for _ in 0..=REDIRECTS {
+        if !matches!(uri.scheme_str(), Some("http" | "https")) {
+            return Err("only http and https URLs can be fetched".into());
         }
-        Err(format!("more than {REDIRECTS} redirects"))
+        // Many image hosts refuse requests without a user agent.
+        let request = Request::get(uri.clone())
+            .header(USER_AGENT, "slopfarm")
+            .body(Empty::new())
+            .map_err(|e| format!("{e}"))?;
+        let response = web.request(request).await.map_err(|e| format!("{e}"))?;
+        let status = response.status();
+        if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
+            let location = response.headers().get(LOCATION).and_then(|l| l.to_str().ok());
+            uri = redirect(&uri, location.ok_or("a redirect without location")?)?;
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("the server answered {status}"));
+        }
+        let kind = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|t| t.to_str().ok())
+            .unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or_default().trim().to_owned();
+        if !kind.starts_with("image/") {
+            return Err(format!("the content is {kind:?}, not an image"));
+        }
+        let body = Limited::new(response.into_body(), MAX_BYTES)
+            .collect()
+            .await
+            .map_err(|e| format!("{e}"))?
+            .to_bytes();
+        return Ok(format!("data:{kind};base64,{}", STANDARD.encode(body)));
     }
+    Err(format!("more than {REDIRECTS} redirects"))
 }
 
 /// Where a redirect from `from` to `location` leads: an absolute URL, one without its

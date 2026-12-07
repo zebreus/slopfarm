@@ -83,7 +83,7 @@ pub struct Config {
 }
 
 /// Where the benchmarks of Artificial Analysis come from.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArtificialAnalysis {
     /// The file that holds an API key of its Insights Platform.
@@ -97,7 +97,7 @@ pub struct ArtificialAnalysis {
 
 /// A model rated like one that Artificial Analysis lists: at that model's settings, with
 /// its tokens per task, and with points added to its score.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rating {
     /// The model's name, such as `glm-5.3`.
@@ -110,7 +110,7 @@ pub struct Rating {
 }
 
 /// Rolling budgets, by patterns of model names.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budgets {
     /// For the `<provider>/<model>` that answers, such as to keep to a provider's own
@@ -125,7 +125,7 @@ pub struct Budgets {
 }
 
 /// The most the requests for some models may cost.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Budget {
     /// Past a limit, the models answer at this pace in characters per second, one
     /// request at a time, instead of refusing requests.
@@ -196,7 +196,7 @@ pub struct Provider {
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
 /// that costs a fifth of the API price.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CostMultiplier {
     /// For costs estimated from prices, when the answer reports none.

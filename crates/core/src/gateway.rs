@@ -18,7 +18,7 @@ use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture
 use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
-use crate::images::Images;
+use crate::images::{Web, inline, web};
 use crate::journal::{Journal, Record, Store};
 use crate::meter::{Metered, Ticket};
 use crate::pricing::{FetchedPrices, Prices, Pricing};
@@ -38,7 +38,8 @@ pub struct Gateway {
     clients: Option<Clients>,
     journal: Journal,
     store: Store,
-    images: Images,
+    /// Fetches images for providers that take them only inline.
+    web: Web,
     /// Loaded from the database on first use; `None` if secrets are not hidden.
     secrets: Option<tokio::sync::OnceCell<Secrets>>,
     budgets: Arc<Budgets>,
@@ -200,7 +201,7 @@ impl Gateway {
             clients: clients(config)?,
             journal,
             store,
-            images: Images::new(),
+            web: web(),
             secrets: config.hide_secrets.then(tokio::sync::OnceCell::new),
             budgets,
             quotas,
@@ -577,6 +578,18 @@ impl<E: Emulate> Generate<E> for Gateway {
         let mut targets = targets.into_iter().peekable();
         while let Some(next) = targets.next() {
             let target = next.name();
+            // A target that failed recently is skipped while another is left; the last
+            // one is tried, since things change upstream.
+            if targets.peek().is_some()
+                && let Some(cooldown) = self.cooldowns.of(&target, SystemTime::now())
+            {
+                tracing::info!(
+                    target,
+                    reason = cooldown.reason,
+                    "skipping a target that failed recently"
+                );
+                continue;
+            }
             self.prices.fetched().ready(&next.provider).await;
             let pricing = self.prices.pricing(&next.provider, &next.model);
             let uncounted = self.uncounted(&model, &next, &pricing);
@@ -606,18 +619,6 @@ impl<E: Emulate> Generate<E> for Gateway {
                     return Err(error);
                 }
                 tracing::info!(target, reason = error.body.message, "skipping a target");
-                continue;
-            }
-            // A target that failed recently is skipped while another is left; the last
-            // one is tried, since things change upstream.
-            if targets.peek().is_some()
-                && let Some(cooldown) = self.cooldowns.of(&target, SystemTime::now())
-            {
-                tracing::info!(
-                    target,
-                    reason = cooldown.reason,
-                    "skipping a target that failed recently"
-                );
                 continue;
             }
             let mut capabilities = provider.client.get().capabilities().clone();
@@ -841,9 +842,7 @@ impl Gateway {
     /// images only inline. Later attempts get them inline too.
     async fn inline_images<E: Emulate>(&self, request: &mut E) -> Result<(), Error> {
         let fetches = request.remote_images().into_iter().map(|url| async move {
-            *url = self
-                .images
-                .inline(url)
+            *url = inline(&self.web, url)
                 .await
                 .map_err(|reason| invalid_image(url, &reason))?;
             Ok::<_, Error>(())

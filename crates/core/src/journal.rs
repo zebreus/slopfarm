@@ -67,7 +67,7 @@ pub struct Record {
     pub upstream_model: String,
     pub stream: bool,
     /// The HTTP status of the answer; 499 if the consumer went away, 502 if the
-    /// provider failed in the middle of a stream.
+    /// provider failed in the middle of a stream, 504 if it stalled.
     pub status: u16,
     pub error: Option<String>,
     pub prompt_tokens: Option<u64>,
