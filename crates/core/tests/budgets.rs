@@ -95,6 +95,7 @@ async fn config() -> String {
         "mock/sl*" = {{ "1m" = 1.2 }}
         "mock/paced" = {{ "1m" = 0.5, chars_per_second = 100 }}
         "plan/MiniMax-M4" = {{ "1m" = 0.003 }}
+        "mock/blocked" = {{ "1m" = 0 }}
         "#
     );
     config
@@ -123,9 +124,11 @@ async fn budgets_refuse_requests_once_used_up() {
     let body = json(refused).await;
     assert_eq!(body["error"]["code"], "budget_exceeded");
     let message = body["error"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("mock/m") && message.contains("100% of 1 USD per 1m"),
-        "{message}"
+    assert!(message.starts_with("the budget of mock/m, 1 USD per 1m, is used up"), "{message}");
+    let blocked = json(setup.complete("mock/blocked", false).await).await;
+    assert_eq!(
+        blocked["error"]["message"],
+        "the budget of mock/blocked, 0 USD per 1m, is used up; it has money again in 60 s"
     );
     assert_eq!(
         setup.complete("mock/other", false).await.status(),

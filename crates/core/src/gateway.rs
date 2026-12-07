@@ -483,11 +483,8 @@ fn over_budget(exceeded: &Exceeded) -> Error {
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limit_error",
         format!(
-            "the budget of {} is used up: {:.0}% of {} USD per {} is spent; it has money again in {seconds} s",
-            exceeded.pattern,
-            100.0 * exceeded.spent / exceeded.limit,
-            exceeded.limit,
-            exceeded.window
+            "the budget of {}, {} USD per {}, is used up; it has money again in {seconds} s",
+            exceeded.pattern, exceeded.limit, exceeded.window
         ),
     )
     .with_code("budget_exceeded");

@@ -72,7 +72,6 @@ pub(crate) struct Exceeded {
     pub(crate) pattern: String,
     pub(crate) window: String,
     pub(crate) limit: f64,
-    pub(crate) spent: f64,
     /// How long until the spending in the window is below the limit again.
     pub(crate) retry: Duration,
     /// How to answer instead of refusing, if the budget says so.
@@ -306,7 +305,6 @@ impl Ledger {
                 pattern: self.pattern.clone(),
                 window: text.clone(),
                 limit: *limit,
-                spent: total,
                 retry,
                 throttle: self.throttle.clone(),
             });
@@ -550,7 +548,6 @@ mod tests {
         budgets.charge(Layer::Downstream, "smart", at(10), 0.5);
         let exceeded = admit("smart", at(20)).unwrap_err();
         assert_eq!((exceeded.window.as_str(), exceeded.limit), ("1m", 1.0));
-        assert!((exceeded.spent - 1.1).abs() < 1e-9);
         assert_eq!(
             exceeded.retry,
             Duration::from_secs(40),
