@@ -99,11 +99,16 @@ schema, such as descriptions and defaults, is searched.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays, and so does a
-marker inside it, such as `T3BlbkFJ` in OpenAI keys; the rest comes from the secret
-through HMAC-SHA256, so a secret gets the same placeholder in every
-request and context, and prompt caching keeps working. That includes JSON text, which
-spells a line break, quote or backslash with an escape, as for a PEM private key in the
-arguments of a tool call. The model works with the placeholder as with a real key.
+marker inside it, such as `T3BlbkFJ` in OpenAI keys. The rest comes from the secret
+through HMAC-SHA256, so a secret gets the same placeholder in every request and
+context, and prompt caching keeps working. That includes JSON text, which spells a line
+break, quote or backslash with an escape, as for a PEM private key in the arguments of
+a tool call. The characters come from the alphabet that the kind names, such as base64
+for OpenAI keys. Otherwise a digit stays a digit and a letter a letter of the same
+case, from those that every alphabet of keys the secret fits has: hex, base32, bech32,
+base58 and base62. So the placeholder of an age key has no `B`, `I`, `O` or `1`
+either. The secret's own letters are not used, since a short secret would give them
+away. The model works with the placeholder as with a real key.
 slopfarm puts the secret back into the answer: into text, tool call arguments and
 streams, in either spelling, also when a placeholder is split over chunks.
 The database keeps the replacements and the key of the hash, and only its owner can

@@ -27,8 +27,9 @@ use crate::journal::Store;
 enum Spelling {
     /// Characters of this alphabet.
     Of(&'static [u8]),
-    /// A digit for a digit and a letter for a letter of the same case, from the hex
-    /// digits if the secret is hex; everything else stays.
+    /// A digit for a digit and a letter for a letter of the same case, from those that
+    /// every alphabet of keys that the secret fits has, such as hex or bech32;
+    /// everything else stays.
     Shape,
 }
 
@@ -40,6 +41,19 @@ const B64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123
 const HEX: &[u8] = b"0123456789abcdef";
 const UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// The alphabets that keys are written in: hex, base32 and bech32 in either case,
+/// base58 and base62.
+const ALPHABETS: [&[u8]; 8] = [
+    HEX,
+    b"0123456789ABCDEF",
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+    b"abcdefghijklmnopqrstuvwxyz234567",
+    b"qpzry9x8gf2tvdw0s3jn54khce6mua7l",
+    b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L",
+    b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz",
+    B62,
+];
 
 /// The kinds of secrets; the file describes its format.
 const CATALOG: &str = include_str!("secrets.toml");
@@ -425,14 +439,23 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
         stream.extend_from_slice(mac.sign().as_ref());
     }
     let pick = |set: &[u8], byte: u8| char::from(set[usize::from(byte) % set.len()]);
-    let hex = secret
-        .bytes()
-        .all(|b| b.is_ascii_hexdigit() || !b.is_ascii_alphanumeric());
-    let (lower, upper): (&[u8], &[u8]) = if hex {
-        (b"abcdef", b"ABCDEF")
-    } else {
-        (b"abcdefghijklmnopqrstuvwxyz", b"ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    // The letters and digits that every alphabet the secret fits has, so that the
+    // placeholder fits the one it is written in. The secret's own letters would give
+    // away a short one.
+    let used: Vec<u8> = secret.bytes().filter(u8::is_ascii_alphanumeric).collect();
+    let fits: Vec<&[u8]> = (ALPHABETS.into_iter())
+        .filter(|alphabet| used.iter().all(|b| alphabet.contains(b)))
+        .collect();
+    let shared = |class: fn(&u8) -> bool| -> Vec<u8> {
+        (B62.iter().copied())
+            .filter(|c| class(c) && fits.iter().all(|alphabet| alphabet.contains(c)))
+            .collect()
     };
+    let (digits, lower, upper) = (
+        shared(u8::is_ascii_digit),
+        shared(u8::is_ascii_lowercase),
+        shared(u8::is_ascii_uppercase),
+    );
     // An escape, such as `\n` or `\u00fc` in JSON text, stays one: the characters of an
     // escape still to come.
     let mut escape = 0u8;
@@ -449,9 +472,9 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
             match kind.spelling {
                 Of(alphabet) => pick(alphabet, byte),
                 Shape if escaped => c,
-                Shape if c.is_ascii_digit() => pick(b"0123456789", byte),
-                Shape if c.is_ascii_lowercase() => pick(lower, byte),
-                Shape if c.is_ascii_uppercase() => pick(upper, byte),
+                Shape if c.is_ascii_digit() => pick(&digits, byte),
+                Shape if c.is_ascii_lowercase() => pick(&lower, byte),
+                Shape if c.is_ascii_uppercase() => pick(&upper, byte),
                 Shape => c,
             }
         })
@@ -1053,6 +1076,36 @@ mod tests {
             .filter(|p| RegexBuilder::new(p).unicode(false).build().is_err())
             .collect();
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[tokio::test]
+    async fn every_placeholder_fits_the_pattern_of_its_kind() {
+        let secrets = secrets().await;
+        for (kind, secret, _) in samples() {
+            let mut value = json!(format!("{secret}\n"));
+            secrets.hide_value(&mut value, &mut Hidden::default());
+            let placeholder = value.as_str().unwrap().to_owned();
+            let pattern = &secrets.kinds.iter().find(|k| k.name == kind).unwrap().pattern;
+            assert!(
+                pattern.is_match(placeholder.as_bytes()),
+                "{kind}: {secret} became {placeholder}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_placeholder_keeps_the_alphabet_of_its_secret() {
+        let secrets = secrets().await;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, b"key");
+        let shaped = secrets.kinds.iter().find(|k| matches!(k.spelling, Shape)).unwrap();
+        for alphabet in ALPHABETS {
+            let secret: String = alphabet.iter().cycle().take(64).map(|&b| char::from(b)).collect();
+            let placeholder = derive(&key, shaped, &secret);
+            assert!(
+                placeholder.bytes().all(|b| alphabet.contains(&b)),
+                "{secret} became {placeholder}"
+            );
+        }
     }
 
     #[tokio::test]
