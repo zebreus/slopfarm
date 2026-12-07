@@ -848,6 +848,31 @@ and an empty `tools` list.
     routing models and got 403 on other names; an internal one also saw 521 `internal/`
     names. Ablitron Pro answered at `medium`, whole and streamed, at its own list price
     (3.9 / 6.5 USD); `low` went to Kimi K3.1 Pro on Go at `low`.
+  - The final check on 2026-12-07 through `dx serve` and the dashboard, with both Go
+    accounts, MiniMax (`plan = true`), OpenRouter's free key, Ablitron (`plan = true`,
+    `estimated = 0.87`, only in `slopfarm/dangerously-skip-refusals`, Pro rated like
+    GLM-5.3 less 2 points), OpenLux in no routing model with a daily budget of 1 USD, and
+    Artificial Analysis (778 models). The recommended option answered with Kimi K3.1 Pro
+    on Go, whole and streamed. Asked without an effort or a limit for the domino tilings
+    of a 3×8 board, Ablitron Pro got `max` and 16,384 tokens and answered 153 with `stop`
+    after 84 s: 15,383 completion tokens, 14,574 of them reasoning. That leaves 6 % of
+    the limit, so a harder task at `max` may end at the limit before its content, and it
+    took 0.10 USD at list price, 5 % of Starter's 5 hours. A request shaped like
+    opencode's, with three tools and a limit of 32,000, got a `bash` call at `max` in
+    2 s. Ablitron reported the 576 tokens it wrote to the cache as
+    `prompt_tokens_details.created_cache_tokens`, which slopfarm does not count as cache
+    writes. The client without `models` got 403 on `openlux/…`, `internal/openlux/…`,
+    `minimax/…`, `go-1/…` and an alias; the internal one got
+    `internal/openlux/gpt-6.1-terra` whole and streamed, and the key's spending grew by
+    22 units of 1/500,000 USD where slopfarm counted 22.1. Through MiniMax-M4, a `.env`
+    file in a tool result with an `owm_` key and a `DB_PASSWORD`, repeated in a later
+    user message, reached MiniMax as placeholders, the password with the same one in both
+    places; the answer had the real values. The dashboard showed the token shares, first
+    token and Out/s, both routing models, the limits and OpenLux's 30 prices, and did not
+    scroll sideways at 390 px. The run took 0.103 USD of Ablitron's list price (5.1 % of
+    the 5-hour window, no credit), 0.000044 USD at OpenLux, 0.00026 USD of Go's
+    allowance, 0.00092 USD of MiniMax at API prices and 5 requests of Artificial
+    Analysis.
   - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
     answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
     forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245
