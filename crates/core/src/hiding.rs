@@ -82,7 +82,10 @@ const STREAMED: &[&str] = &[
     "reasoning",
     "reasoning_content",
     "arguments",
+    "input",
     "text",
+    "summary",
+    "transcript",
 ];
 
 #[derive(Debug)]
@@ -438,17 +441,22 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
     } else {
         (b"abcdefghijklmnopqrstuvwxyz", b"ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     };
-    let mut escaped = false;
+    // An escape, such as `\n` or `\u00fc` in JSON text, stays one: the characters of an
+    // escape still to come.
+    let mut escape = 0u8;
     secret
         .chars()
         .zip(stream)
         .map(|(c, byte)| {
-            let after_backslash = escaped;
-            escaped = c == '\\' && !escaped;
+            let escaped = escape > 0;
+            escape = match (escape, c) {
+                (0, '\\') => 1,
+                (1, 'u') => 4,
+                (rest, _) => rest.saturating_sub(1),
+            };
             match kind.spelling {
                 Of(alphabet) => pick(alphabet, byte),
-                // An escape, such as `\n` in JSON text, stays one.
-                Shape if after_backslash => c,
+                Shape if escaped => c,
                 Shape if c.is_ascii_digit() => pick(b"0123456789", byte),
                 Shape if c.is_ascii_lowercase() => pick(lower, byte),
                 Shape if c.is_ascii_uppercase() => pick(upper, byte),
@@ -1136,17 +1144,41 @@ mod tests {
             "escapes in JSON text stay escapes: {sent_arguments}"
         );
 
-        let content = sent_text
-            .chars()
-            .map(|c| json!({"index": 0, "delta": {"content": c.to_string()}}));
-        let calls = sent_arguments.chars().map(
-            |c| json!({"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": c.to_string()}}]}}),
-        );
-        let finish = json!({"index": 0, "delta": {}, "finish_reason": "tool_calls"});
-        let out = revealed(content.chain(calls).chain([finish]).map(chunk).collect(), &hidden).await;
-        assert_eq!(joined(&out, |d| d["content"].as_str().map(str::to_owned)), text);
-        let arguments_of = |d: &Value| d["tool_calls"][0]["function"]["arguments"].as_str().map(str::to_owned);
-        assert_eq!(joined(&out, arguments_of), arguments);
+        // Each streamed field with a delta that holds one piece of it.
+        type Delta = fn(&str) -> Value;
+        let fields: [(&str, Delta); 5] = [
+            ("/content", |c| json!({"content": c})),
+            (
+                "/tool_calls/0/function/arguments",
+                |c| json!({"tool_calls": [{"index": 0, "function": {"arguments": c}}]}),
+            ),
+            (
+                "/tool_calls/0/custom/input",
+                |c| json!({"tool_calls": [{"index": 1, "type": "custom", "custom": {"input": c}}]}),
+            ),
+            (
+                "/reasoning_details/0/summary",
+                |c| json!({"reasoning_details": [{"index": 0, "type": "reasoning.summary", "summary": c}]}),
+            ),
+            ("/audio/transcript", |c| json!({"audio": {"transcript": c}})),
+        ];
+        for (field, delta) in fields {
+            let (sent, expected) = if field.ends_with("arguments") {
+                (sent_arguments, &arguments)
+            } else {
+                (sent_text, &text)
+            };
+            let pieces = sent
+                .chars()
+                .map(|c| json!({"index": 0, "delta": delta(&c.to_string())}));
+            let finish = json!({"index": 0, "delta": {}, "finish_reason": "stop"});
+            let out = revealed(pieces.chain([finish]).map(chunk).collect(), &hidden).await;
+            assert_eq!(
+                &joined(&out, |d| d.pointer(field).and_then(Value::as_str).map(str::to_owned)),
+                expected,
+                "{field}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1471,6 +1503,22 @@ mod tests {
         assert!(!secrets.hide_value(&mut json!("a dev server"), &mut Hidden::default()));
         let body = Bytes::from(json!({"content": "for you"}).to_string());
         assert_eq!(secrets.reveal_body(body.clone()), body);
+    }
+
+    #[tokio::test]
+    async fn unicode_escapes_in_json_text_stay_valid() {
+        let secrets = secrets().await;
+        for arguments in [
+            r#"{"command": "psql postgres://app:Gr\u00fcnPassw0rd@db/app"}"#,
+            r#"{"content": "X=1\nDB_PASSWORD=Bl\u00e4ttchen2024\n"}"#,
+        ] {
+            let mut hidden = Hidden::default();
+            let mut sent = json!(arguments);
+            assert!(secrets.hide_value(&mut sent, &mut hidden), "{arguments}");
+            let sent = sent.as_str().unwrap();
+            assert!(serde_json::from_str::<Value>(sent).is_ok(), "{sent}");
+            assert_eq!(hidden.reveal_text(sent).as_deref(), Some(arguments));
+        }
     }
 
     fn chunk(choice: Value) -> ChatCompletionChunk {
