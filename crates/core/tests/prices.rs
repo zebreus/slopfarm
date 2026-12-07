@@ -22,8 +22,8 @@ const COST: f64 = (123.0 + 3968.0 * 0.05 + 8.0 * 5.0) * 0.05883 / 1e6;
 
 /// OpenLux, whose price list fails with 503 if it is `down`: a key of two groups that
 /// spent 649 units, and answers that take 4091 prompt tokens, 3968 of them cached, and
-/// 8 completion tokens, as "Say hi" did live on 2026-12-06. Counts the fetches of the
-/// price list.
+/// 8 completion tokens, as "Say hi" did live on 2026-12-06. Their usage carries a cost of
+/// 0, as a relay may pass on from its own provider. Counts the fetches of the price list.
 fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
     let pricing = move || async move {
         fetches.fetch_add(1, Ordering::Relaxed);
@@ -49,7 +49,7 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
     };
     let answer = |axum::Json(body): axum::Json<Value>| async move {
         let usage = json!({"prompt_tokens": 4091, "completion_tokens": 8, "total_tokens": 4099,
-                           "prompt_tokens_details": {"cached_tokens": 3968}});
+                           "prompt_tokens_details": {"cached_tokens": 3968}, "cost": 0});
         let model = body["model"].clone();
         if body["stream"] == true {
             let chunk = |choices: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": choices});

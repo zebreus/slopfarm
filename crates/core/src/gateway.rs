@@ -581,7 +581,8 @@ impl<E: Emulate> Generate<E> for Gateway {
         while let Some(next) = targets.next() {
             let target = next.name();
             self.prices.fetched().ready(&next.provider).await;
-            let uncounted = self.uncounted(&model, &next);
+            let pricing = self.pricing(&next.provider, &next.model);
+            let uncounted = self.uncounted(&model, &next, &pricing);
             let Target {
                 provider,
                 model: upstream_model,
@@ -622,7 +623,6 @@ impl<E: Emulate> Generate<E> for Gateway {
                 );
                 continue;
             }
-            let pricing = self.pricing(provider, &upstream_model);
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
             let tape = ticket.attempt(&provider.name, &upstream_model, pricing, routed);
             *request.model_mut() = upstream_model;
@@ -738,6 +738,7 @@ impl Gateway {
     fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
         Pricing {
             price: self.prices.of(&provider.name, provider.dialect, model),
+            reports: provider.dialect.reports_costs(),
             multiplier: provider.multiplier,
         }
     }
@@ -745,9 +746,8 @@ impl Gateway {
     /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
     /// budget counts a target at its price, or at the cost its provider reports; one of
     /// the routing model at the list price of the routing model's pick.
-    fn uncounted(&self, model: &str, target: &Target) -> bool {
-        let costless =
-            self.pricing(&target.provider, &target.model).price.is_none() && !target.provider.dialect.reports_costs();
+    fn uncounted(&self, model: &str, target: &Target, pricing: &Pricing) -> bool {
+        let costless = pricing.price.is_none() && !pricing.reports;
         let uncharged = (target.routed.as_ref()).map_or(costless, |routed| routed.price.is_none());
         (self.budgets.limit(Layer::Downstream, model) && uncharged)
             || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
@@ -764,7 +764,9 @@ impl Gateway {
         if !limited && !targets.iter().any(upstream) {
             return Ok(None);
         }
-        let unknown = |t: &&Target| !t.provider.dialect.publishes_prices() && self.uncounted(model, t);
+        let unknown = |t: &&Target| {
+            !t.provider.dialect.publishes_prices() && self.uncounted(model, t, &self.pricing(&t.provider, &t.model))
+        };
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }

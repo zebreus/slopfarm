@@ -183,17 +183,20 @@ impl FetchedPrices {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Pricing {
     pub(crate) price: Option<Price>,
+    /// Whether the provider's answers report what they cost.
+    pub(crate) reports: bool,
     pub(crate) multiplier: CostMultiplier,
 }
 
 impl Pricing {
-    /// What a request cost in USD, times its multiplier: as the provider reports it,
-    /// else estimated from the price.
+    /// What a request cost in USD, times its multiplier: as a provider that reports costs
+    /// reports it, else estimated from the price. A relay may pass on the cost of its own
+    /// provider, which is not what it bills.
     pub(crate) fn cost(&self, usage: &Usage) -> Option<f64> {
-        if let Some(cost) = usage.cost {
-            return Some(cost * self.multiplier.reported);
+        match usage.cost.filter(|_| self.reports) {
+            Some(cost) => Some(cost * self.multiplier.reported),
+            None => Some(self.price?.estimate(usage) * self.multiplier.estimated),
         }
-        Some(self.price?.estimate(usage) * self.multiplier.estimated)
     }
 }
 
@@ -388,6 +391,7 @@ mod tests {
         };
         let pricing = Pricing {
             price: Some(price),
+            reports: true,
             multiplier: CostMultiplier::default(),
         };
         let estimated = 0.6 * 3.0 + 0.4 * 0.3 + 0.1 * 15.0;
@@ -401,6 +405,16 @@ mod tests {
         reported.cost = Some(0.42);
         assert_eq!(pricing.cost(&reported), Some(0.42), "the provider knows best");
         assert_eq!(Pricing { multiplier, ..pricing }.cost(&reported), Some(0.84));
+        let usd = Pricing {
+            reports: false,
+            ..pricing
+        }
+        .cost(&reported)
+        .unwrap();
+        assert!(
+            (usd - estimated).abs() < 1e-9,
+            "a provider that reports no costs: {usd}"
+        );
     }
 
     #[test]

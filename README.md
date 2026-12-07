@@ -194,8 +194,9 @@ clients take the same patterns.
 
 Every budget that matches a request counts. A request goes ahead while each window
 (`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
-answered, against both layers: the cost the provider reports, else its tokens at the
-model's price. A request that OpenCode Go's subscription covers costs its share of the
+answered, against both layers: the cost that OpenRouter, Requesty or OpenCode report,
+else its tokens at the model's price. A cost in the answers of other providers, such as
+one that a relay passes on from its own provider, does not count. A request that OpenCode Go's subscription covers costs its share of the
 10 USD a month, so the upstream budgets above keep each account to Go's limits of a
 fifth of the month's allowance per 5 hours and half of it per week, also for aliases
 that end up at Go.
