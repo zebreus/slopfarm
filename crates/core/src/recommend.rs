@@ -731,8 +731,9 @@ impl Recommender {
     }
 
     /// Works out the candidates from the model lists of its providers stored last, if any
-    /// are, so that the routing model answers at start before the lists are fetched again.
-    /// They count as built when the oldest was fetched.
+    /// are, so that the routing model answers at start before the lists are fetched again,
+    /// and from the prices that providers publish. They count as built when the oldest list
+    /// was fetched.
     async fn restore(&self) -> bool {
         let _building = self.0.building.lock().await;
         if self.0.lock().built.is_some() {
@@ -743,6 +744,8 @@ impl Recommender {
         let Some(oldest) = lists.iter().flatten().map(|(fetched, _)| *fetched).min() else {
             return false;
         };
+        let fetched = self.0.shared.prices.fetched();
+        join_all(self.0.providers.iter().map(|p| fetched.ready(p))).await;
         let models = (lists.into_iter())
             .map(|list| list.map(|(_, models)| models).unwrap_or_default())
             .collect();

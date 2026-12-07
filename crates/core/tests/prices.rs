@@ -181,7 +181,8 @@ async fn openlux_requests_cost_what_its_price_list_says() {
 }
 
 /// A routing model waits for the price list of a provider it routes to, so that the
-/// model counts at its price from the first request on, while a budget counts it.
+/// model counts at its price from the first request on, also after a restart, while a
+/// budget counts it.
 #[tokio::test]
 async fn a_routing_model_waits_for_the_price_list() {
     let fetches = Arc::new(AtomicU32::new(0));
@@ -197,7 +198,7 @@ async fn a_routing_model_waits_for_the_price_list() {
         "lux/*" = {{ "1d" = 1 }}
         "#
     );
-    let setup = Setup::new((), dir, &config).await;
+    let setup = Setup::new((), dir.clone(), &config).await;
 
     let answer = setup.complete("slopfarm/recommended-option", false).await;
     assert_eq!(answer.status(), StatusCode::OK);
@@ -206,4 +207,11 @@ async fn a_routing_model_waits_for_the_price_list() {
     let recorded = setup.records().await.pop().unwrap();
     assert_eq!(recorded.provider.to_string(), "lux");
     assert!((recorded.cost.unwrap() - COST).abs() < 1e-12, "{:?}", recorded.cost);
+
+    // Started again, it works out its candidates from the model lists stored last, and
+    // waits for the price list for them too.
+    let again = Setup::new((), dir, &config).await;
+    let answer = again.complete("slopfarm/recommended-option", false).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(fetches.load(Ordering::Relaxed), 2);
 }
