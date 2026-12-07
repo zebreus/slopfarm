@@ -112,22 +112,20 @@ impl Endpoint for ChatRequest {
         whole.moderation = chunk.moderation.or(whole.moderation.take());
         crate::merge_extra(&mut whole.extra, chunk.extra);
         for piece in chunk.choices {
-            let choice = match whole.choices.iter_mut().position(|c| c.index == piece.index) {
-                Some(at) => &mut whole.choices[at],
-                None => {
-                    whole.choices.push(Choice {
-                        index: piece.index,
-                        message: Message {
-                            content: None,
-                            ..Message::new(Role::Assistant, "")
-                        },
-                        finish_reason: None,
-                        logprobs: None,
-                        extra: Extra::new(),
-                    });
-                    whole.choices.last_mut().expect("just pushed")
-                }
-            };
+            let at = (whole.choices.iter().position(|c| c.index == piece.index)).unwrap_or_else(|| {
+                whole.choices.push(Choice {
+                    index: piece.index,
+                    message: Message {
+                        content: None,
+                        ..Message::new(Role::Assistant, "")
+                    },
+                    finish_reason: None,
+                    logprobs: None,
+                    extra: Extra::new(),
+                });
+                whole.choices.len() - 1
+            });
+            let choice = &mut whole.choices[at];
             choice.finish_reason = piece.finish_reason.or(choice.finish_reason.take());
             crate::merge_extra(&mut choice.extra, piece.extra);
             if let Some(more) = piece.logprobs {

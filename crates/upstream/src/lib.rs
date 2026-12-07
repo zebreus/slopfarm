@@ -31,7 +31,7 @@ pub use dialect::{Dialect, flatten_text};
 pub use error::Error;
 pub use features::{Capabilities, Feature, Wire};
 pub use http::Method;
-pub use normalize::{Choices, Normalize};
+pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
 pub use quota::{ModelLeft, Quota, Window};

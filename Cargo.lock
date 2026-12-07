@@ -3951,12 +3951,10 @@ name = "slopfarm-downstream"
 version = "0.1.0"
 dependencies = [
  "axum",
- "bytes",
  "futures-core",
  "futures-util",
  "http-body",
  "http-body-util",
- "pin-project-lite",
  "serde",
  "serde_json",
  "slopfarm-types",

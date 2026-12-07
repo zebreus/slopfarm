@@ -60,18 +60,14 @@ impl Dialect {
                 // A model whose every API takes only some tool choices, or names none,
                 // cannot be made to call a tool. Seen live: glm-5.4, longcat-2.5 and step-5
                 // ignored a required call, and Muse Spark Contributor refused it.
-                let apis = extra.get("api").and_then(Value::as_object);
-                let choices = apis
-                    .into_iter()
-                    .flatten()
-                    .map(|(_, api)| &api["capabilities"]["tools"]["choice"]);
-                let forced = |choice: &Value| {
-                    let list = choice
-                        .as_array()
-                        .map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-                    list.is_some_and(|l| l.contains(&"required") && l.contains(&"tool"))
+                let forced = |api: &Value| {
+                    let choices = api["capabilities"]["tools"]["choice"].as_array();
+                    choices.is_some_and(|l| ["required", "tool"].iter().all(|c| l.iter().any(|v| v == c)))
                 };
-                if apis.is_some_and(|apis| !apis.is_empty()) && !choices.clone().any(forced) {
+                if let Some(apis) = extra.get("api").and_then(Value::as_object)
+                    && !apis.is_empty()
+                    && !apis.values().any(forced)
+                {
                     offer.lacks.push(Feature::ToolChoice);
                 }
             }

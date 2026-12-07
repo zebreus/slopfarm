@@ -11,8 +11,9 @@ use hyper::body::Incoming;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use slopfarm_types::{ErrorBody, ModelList};
+use slopfarm_types::ModelList;
 
+use crate::error::error_body;
 use crate::quota::Api;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
@@ -319,7 +320,7 @@ impl Client {
         let retry_after = response.headers().get(RETRY_AFTER).cloned();
         let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
         track.record(&bytes);
-        let mut body = ErrorBody::from_bytes(&bytes);
+        let mut body = error_body(&bytes);
         if body.message.is_empty() {
             body.message = status.to_string();
         }

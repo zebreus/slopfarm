@@ -231,7 +231,7 @@ fn legacy_completions() {
 }
 
 #[test]
-fn models_and_errors() {
+fn models() {
     let models: ModelList = roundtrip(json!({
         "object": "list",
         "data": [{"id": "gpt-5", "object": "model", "created": 1, "owned_by": "openai"},
@@ -241,39 +241,6 @@ fn models_and_errors() {
     // Required members that a provider leaves out are filled in.
     let model: Model = serde_json::from_value(json!({"id": "local"})).unwrap();
     assert_eq!(model.object, "model");
-
-    let wrapped = ErrorBody::from_bytes(
-        br#"{"error":{"message":"bad","type":"invalid_request_error","param":"model","code":"model_not_found"}}"#,
-    );
-    assert_eq!(wrapped.message, "bad");
-    assert_eq!(wrapped.kind.as_deref(), Some("invalid_request_error"));
-    let numeric = ErrorBody::from_bytes(br#"{"error":{"message":"No auth","code":401}}"#);
-    assert_eq!(numeric.code, Some(json!(401)));
-    let text = ErrorBody::from_bytes(br#"{"error":"rate limited"}"#);
-    assert_eq!(text.message, "rate limited");
-    let bare =
-        ErrorBody::from_bytes(br#"{"object":"error","message":"vllm says no","type":"BadRequestError","code":400}"#);
-    assert_eq!(bare.message, "vllm says no");
-    let requesty = ErrorBody::from_bytes(br#"{"error": {"origin": "provider", "message": "upstream overloaded"}}"#);
-    assert_eq!(
-        (requesty.message.as_str(), &requesty.extra["origin"]),
-        ("upstream overloaded", &json!("provider"))
-    );
-    let portkey = ErrorBody::from_bytes(br#"{"status": "failure", "message": "Invalid config"}"#);
-    assert_eq!(portkey.message, "Invalid config");
-    let gemini = ErrorBody::from_bytes(
-        br#"[{"error": {"code": 400, "message": "API key not valid", "status": "INVALID_ARGUMENT"}}]"#,
-    );
-    assert_eq!(gemini.message, "API key not valid");
-    assert_eq!(gemini.extra["status"], "INVALID_ARGUMENT");
-    let fastapi = ErrorBody::from_bytes(br#"{"detail": "Not Found"}"#);
-    assert_eq!(fastapi.message, "Not Found");
-    let validation = ErrorBody::from_bytes(
-        br#"{"detail": [{"loc": ["body", "model"], "msg": "field required", "type": "missing"}]}"#,
-    );
-    assert_eq!(validation.message, "field required");
-    let html = ErrorBody::from_bytes(b"<html>502 Bad Gateway</html>\n");
-    assert_eq!(html.message, "<html>502 Bad Gateway</html>");
 }
 
 #[test]

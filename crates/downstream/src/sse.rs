@@ -33,14 +33,11 @@ pub(crate) fn response<T: Serialize + Send + 'static>(chunks: Chunks<T>) -> Resp
     (headers, Body::new(Events::new(chunks))).into_response()
 }
 
-pin_project_lite::pin_project! {
-    /// A response body that encodes each chunk as one event as soon as it is ready.
-    struct Events<T> {
-        chunks: Chunks<T>,
-        #[pin]
-        idle: Sleep,
-        state: State,
-    }
+/// A response body that encodes each chunk as one event as soon as it is ready.
+struct Events<T> {
+    chunks: Chunks<T>,
+    idle: Pin<Box<Sleep>>,
+    state: State,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +50,7 @@ impl<T> Events<T> {
     fn new(chunks: Chunks<T>) -> Self {
         Self {
             chunks,
-            idle: tokio::time::sleep(KEEP_ALIVE),
+            idle: Box::pin(tokio::time::sleep(KEEP_ALIVE)),
             state: State::Streaming,
         }
     }
@@ -64,18 +61,18 @@ impl<T: Serialize> http_body::Body for Events<T> {
     type Error = Infallible;
 
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        let mut this = self.project();
-        if *this.state == State::Ended {
+        let this = self.get_mut();
+        if this.state == State::Ended {
             return Poll::Ready(None);
         }
         let event = match this.chunks.as_mut().poll_next(cx) {
             Poll::Ready(Some(Ok(chunk))) => event(&chunk),
             Poll::Ready(Some(Err(Error { body, .. }))) => {
-                *this.state = State::Ended;
+                this.state = State::Ended;
                 event(&ErrorResponse { error: *body })
             }
             Poll::Ready(None) => {
-                *this.state = State::Ended;
+                this.state = State::Ended;
                 Bytes::from_static(DONE)
             }
             Poll::Pending => {
@@ -85,7 +82,7 @@ impl<T: Serialize> http_body::Body for Events<T> {
                 Bytes::from_static(PING)
             }
         };
-        this.idle.reset(Instant::now() + KEEP_ALIVE);
+        this.idle.as_mut().reset(Instant::now() + KEEP_ALIVE);
         Poll::Ready(Some(Ok(Frame::data(event))))
     }
 

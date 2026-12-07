@@ -7,9 +7,9 @@ use futures_core::Stream;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Incoming};
 use serde::de::DeserializeOwned;
-use slopfarm_types::ErrorBody;
 use tokio::time::{Instant, Sleep};
 
+use crate::error::error_body;
 use crate::sse::{Decoder, Event};
 use crate::tape::Track;
 use crate::{Error, Normalize};
@@ -162,7 +162,7 @@ fn decode<T: DeserializeOwned>(event: &Event<'_>) -> Next<T> {
         return Next::Skip;
     }
     if event.event == b"error" {
-        return Next::Item(Err(Error::Reported(Box::new(ErrorBody::from_bytes(data)))));
+        return Next::Item(Err(Error::Reported(Box::new(error_body(data)))));
     }
     Next::Item(parse(data))
 }
@@ -175,7 +175,7 @@ pub(crate) fn parse<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
     if data.windows(7).any(|w| w == b"\"error\"")
         && serde_json::from_slice::<serde_json::Value>(data).is_ok_and(|v| !v["error"].is_null())
     {
-        return Err(Error::Reported(Box::new(ErrorBody::from_bytes(data))));
+        return Err(Error::Reported(Box::new(error_body(data))));
     }
     serde_json::from_slice(data).map_err(Error::Decode)
 }
