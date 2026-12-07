@@ -30,7 +30,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
-  models of every provider that the client may use.
+  models of every provider that the client may use. For a client of the routing models
+  alone, the list does not wait for the providers' lists.
 - `GET /`: the dashboard.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a

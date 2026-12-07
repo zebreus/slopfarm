@@ -956,7 +956,13 @@ impl Service for Gateway {
     }
 
     async fn models(&self, caller: Self::Caller) -> Result<ModelList, Error> {
-        let listed = join_all(self.providers.values().map(|provider| async move {
+        // A client that may use only the routing models sees no name from the providers'
+        // lists.
+        let routing_only = caller.as_ref().is_some_and(|c| {
+            !c.internal && (c.models.iter().flat_map(|p| p.split('|'))).all(|p| p.starts_with("slopfarm/"))
+        });
+        let providers = self.providers.values().filter(|_| !routing_only);
+        let listed = join_all(providers.map(|provider| async move {
             list_models(provider)
                 .await
                 .unwrap_or_else(|error| {
@@ -1088,8 +1094,14 @@ pub(crate) async fn list_models(provider: &Provider) -> Result<Vec<Model>, Error
 }
 
 fn model_not_found(model: &str) -> Error {
-    Error::not_found(format!("unknown model {model:?}; use <provider>/<model> or an alias"))
-        .with_code("model_not_found")
+    let message = match model.starts_with("slopfarm/") {
+        true => format!(
+            "no routing model {model:?}; one exists if a provider names it in routing_models and \
+             [artificial_analysis] is configured"
+        ),
+        false => format!("unknown model {model:?}; use a routing model, an alias or <provider>/<model>"),
+    };
+    Error::not_found(message).with_code("model_not_found")
 }
 
 /// The error that consumers see for a failed upstream request.

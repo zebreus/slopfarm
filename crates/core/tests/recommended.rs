@@ -605,7 +605,10 @@ async fn the_model_list_has_it() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let mut skip = ask("one", None);
     skip["model"] = SKIP_REFUSALS.into();
-    assert_eq!(setup.post(None, &skip).await.status(), StatusCode::NOT_FOUND);
+    let response = setup.post(None, &skip).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let message = json(response).await["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("routing_models"), "{message}");
 }
 
 #[tokio::test]
@@ -675,7 +678,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
 /// internal client also every `internal/` name.
 #[tokio::test]
 async fn clients_use_the_routing_models_unless_granted_more() {
-    let (setup, _) = routing_models(
+    let (setup, lists) = routing_models(
         "[aliases]\nfast = \"go-1/minimax-m4\"\n\
          [clients.agent]\nkey_file = \"$DIR/agent\"\n\
          [clients.me]\nkey_file = \"$DIR/me\"\ninternal = true\n\
@@ -708,6 +711,7 @@ async fn clients_use_the_routing_models_unless_granted_more() {
     }
 
     assert_eq!(setup.model_ids(Some(&key("agent"))).await, [SKIP_REFUSALS, RECOMMENDED]);
+    assert_eq!(lists.load(Ordering::Relaxed), 0, "which needs no provider's model list");
     assert_eq!(setup.model_ids(Some(&key("narrow"))).await, ["fast", RECOMMENDED]);
     let ids = setup.model_ids(Some(&key("me"))).await;
     assert!(ids.contains(&direct.to_owned()), "{ids:?}");
