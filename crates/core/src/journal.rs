@@ -287,10 +287,12 @@ impl Store {
         Ok(kinds)
     }
 
-    /// Every placeholder made so far, with its secret.
+    /// Every placeholder made so far, with its secret, oldest first.
     pub(crate) async fn placeholders(&self) -> Result<Vec<(String, String)>, turso::Error> {
         let conn = self.connect()?;
-        let mut rows = conn.query("SELECT placeholder, secret FROM secrets", ()).await?;
+        let mut rows = conn
+            .query("SELECT placeholder, secret FROM secrets ORDER BY at", ())
+            .await?;
         let mut placeholders = Vec::new();
         while let Some(row) = rows.next().await? {
             placeholders.push((row.get(0)?, row.get(1)?));

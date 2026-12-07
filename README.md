@@ -98,8 +98,9 @@ images and data, which the provider must find or fetch as they are. The rest of 
 schema, such as descriptions and defaults, is searched.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
-identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays; the rest comes
-from the secret through HMAC-SHA256, so a secret gets the same placeholder in every
+identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays, and so does a
+marker inside it, such as `T3BlbkFJ` in OpenAI keys; the rest comes from the secret
+through HMAC-SHA256, so a secret gets the same placeholder in every
 request and context, and prompt caching keeps working. That includes JSON text, which
 spells a line break, quote or backslash with an escape, as for a PEM private key in the
 arguments of a tool call. The model works with the placeholder as with a real key.

@@ -88,6 +88,10 @@ const STREAMED: &[&str] = &[
     "transcript",
 ];
 
+/// A secret in a text: where it is, the kind that found it, and its pieces in it
+/// unescaped. The text between the pieces, such as the marker of OpenAI keys, stays.
+type Part<'a> = (Range<usize>, Option<&'a Kind>, Vec<Range<usize>>);
+
 #[derive(Debug)]
 struct Kind {
     name: String,
@@ -296,22 +300,22 @@ impl Secrets {
         }
         let placeholders = parts
             .into_iter()
-            .map(|(range, kind)| {
+            .map(|(range, kind, pieces)| {
                 let spelled = &text[range.clone()];
-                let placeholder = self.placeholder(kind, &unescaped(spelled), hidden);
+                let placeholder = self.placeholder(kind, &unescaped(spelled), &pieces, hidden);
                 (range, respell(spelled, &placeholder))
             })
             .collect();
         Some(splice(text, placeholders))
     }
 
-    /// The secret parts of a text, without overlaps, each with the kind that found it.
+    /// The secrets of a text, without overlaps, each with the kind that found it.
     /// Of overlapping secrets the earlier kind wins, unless the later secret holds the
     /// earlier one and has letters or digits outside its match: then the earlier kind
     /// found only a piece of it, as `prefixed_key` finds the start of
     /// `DB_PASSWORD=pw_…!…`. Secrets known before come last, without a kind. A
     /// placeholder that comes back is never a piece.
-    fn parts(&self, text: &str, known: &Known) -> Vec<(Range<usize>, Option<&Kind>)> {
+    fn parts(&self, text: &str, known: &Known) -> Vec<Part<'_>> {
         let lower = text.to_ascii_lowercase();
         let read = &Unescaped::new(text);
         let alphanumeric = |range: Range<usize>| {
@@ -320,57 +324,58 @@ impl Secrets {
                 .filter(|b| b.is_ascii_alphanumeric())
                 .count()
         };
-        // Each secret with its kind and the match it comes from.
+        // Each secret with its kind, its pieces in the unescaped text and the match it
+        // comes from.
         let found = self.kinds.iter().filter(|kind| kind.looks_at(&lower)).flat_map(|kind| {
             kind.pattern.captures_iter(&read.bytes).map(move |captures| {
-                let found: Vec<Range<usize>> = (kind.groups.iter())
+                let pieces: Vec<Range<usize>> = (kind.groups.iter())
                     .filter_map(|&group| captures.get(group))
-                    .map(|m| read.in_text(m.range()))
+                    .map(|m| m.range())
                     .collect();
-                (Some(kind), found, read.in_text(captures.get_match().range()))
+                (Some(kind), pieces, captures.get_match().range())
             })
         });
-        let known_before = (known.finder().automaton).find_iter(&read.bytes).map(|m| {
-            let range = read.in_text(m.range());
-            (None, vec![range.clone()], range)
-        });
-        let mut parts: Vec<(Range<usize>, Option<&Kind>, Range<usize>)> = Vec::new();
-        for (kind, found, matched) in found.chain(known_before) {
-            let whole = |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
-            if found.is_empty() || !found.iter().all(whole) {
+        let known_before = (known.finder().automaton)
+            .find_iter(&read.bytes)
+            .map(|m| (None, vec![m.range()], m.range()));
+        let mut parts: Vec<(Part, Range<usize>)> = Vec::new();
+        for (kind, pieces, matched) in found.chain(known_before) {
+            let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+                continue;
+            };
+            let span = first.start..last.end;
+            let range = read.in_text(span.clone());
+            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
                 continue;
             }
-            let overlaps = |other: &Range<usize>| {
-                found
-                    .iter()
-                    .any(|range| range.start < other.end && other.start < range.end)
-            };
+            let overlaps = |other: &Range<usize>| range.start < other.end && other.start < range.end;
+            let matched = read.in_text(matched);
             let free = parts
                 .iter()
-                .filter(|(other, ..)| overlaps(other))
-                .all(|(other, _, of)| {
+                .filter(|((other, ..), _)| overlaps(other))
+                .all(|((other, ..), of)| {
                     !known.secrets.contains_key(&unescaped(&text[other.clone()]))
-                        && found.iter().any(|range| {
-                            range.start <= other.start
-                                && other.end <= range.end
-                                && alphanumeric(range.clone())
-                                    > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
-                        })
+                        && range.start <= other.start
+                        && other.end <= range.end
+                        && alphanumeric(range.clone()) > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
                 });
             // Placeholders that come back count whatever they look like.
-            let placeholder = found
-                .iter()
-                .all(|range| known.secrets.contains_key(&unescaped(&text[range.clone()])));
-            let secret: String = found.iter().map(|range| unescaped(&text[range.clone()])).collect();
+            let placeholder = known.secrets.contains_key(&unescaped(&text[range.clone()]));
+            let secret: String = (pieces.iter())
+                .map(|piece| String::from_utf8_lossy(&read.bytes[piece.clone()]))
+                .collect();
             let counts =
                 kind.is_none_or(|kind| secret.len() >= LEAST && (placeholder || self.is_secret(kind, &secret)));
             if free && counts {
-                parts.retain(|(other, ..)| !overlaps(other));
-                parts.extend(found.into_iter().map(|range| (range, kind, matched.clone())));
+                parts.retain(|((other, ..), _)| !overlaps(other));
+                let pieces = (pieces.iter())
+                    .map(|piece| piece.start - span.start..piece.end - span.start)
+                    .collect();
+                parts.push(((range, kind, pieces), matched));
             }
         }
-        parts.sort_by_key(|(range, ..)| range.start);
-        parts.into_iter().map(|(range, kind, _)| (range, kind)).collect()
+        parts.sort_by_key(|((range, ..), _)| range.start);
+        parts.into_iter().map(|(part, _)| part).collect()
     }
 
     /// Whether a value that a kind found is a secret rather than, say, a number or the
@@ -387,9 +392,10 @@ impl Secrets {
             && !self.stopwords.iter().any(|word| lower.contains(word.as_str()))
     }
 
-    /// The placeholder of a secret, which the database remembers. A secret known before
-    /// keeps its placeholder, whatever kind finds it now; only such a secret has no kind.
-    fn placeholder(&self, kind: Option<&Kind>, secret: &str, hidden: &mut Hidden) -> String {
+    /// The placeholder of a secret, which the database remembers: its pieces replaced,
+    /// the text between them kept. A secret known before keeps its placeholder, whatever
+    /// kind finds it now; only such a secret has no kind.
+    fn placeholder(&self, kind: Option<&Kind>, secret: &str, pieces: &[Range<usize>], hidden: &mut Hidden) -> String {
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
         // A placeholder that comes back, as in the history of a conversation, stays.
         if let Some(original) = known.secrets.get(secret) {
@@ -400,7 +406,10 @@ impl Secrets {
             Some(placeholder) => placeholder.clone(),
             None => {
                 let kind = kind.expect("a secret without a kind is known");
-                let placeholder = derive(&self.key, kind, secret);
+                let derived = (pieces.iter())
+                    .map(|piece| (piece.clone(), derive(&self.key, kind, &secret[piece.clone()])))
+                    .collect();
+                let placeholder = splice(secret, derived);
                 known.insert(placeholder.clone(), secret.to_owned());
                 tracing::debug!(kind = kind.name, "hiding a new secret");
                 let stored = (
@@ -1043,7 +1052,7 @@ mod tests {
         let parts = secrets.parts(text, &Known::default());
         parts
             .into_iter()
-            .filter_map(|(_, kind)| Some(kind?.name.clone()))
+            .filter_map(|(_, kind, _)| Some(kind?.name.clone()))
             .collect()
     }
 
@@ -1078,7 +1087,10 @@ mod tests {
             assert!(found.iter().all(|k| k == kind), "{kind} found as {found:?}");
             let mut hidden = Hidden::default();
             let mut value = json!(text);
+            let known = || secrets.known.read().unwrap().len();
+            let before = known();
             assert!(secrets.hide_value(&mut value, &mut hidden), "{kind} found");
+            assert_eq!(known(), before + 1, "{kind} is one secret, with one placeholder");
             let replaced = value.as_str().unwrap().to_owned();
             let placeholder = &replaced[..replaced.len() - 1];
             assert_ne!(placeholder, secret, "{kind}");
@@ -1375,7 +1387,7 @@ mod tests {
             (format!("gh auth login --to{}={key}", "ken"), &key),
         ] {
             let parts = secrets.parts(&text, &Known::default());
-            let found: Vec<_> = parts.iter().map(|(range, _)| &text[range.clone()]).collect();
+            let found: Vec<_> = parts.iter().map(|(range, ..)| &text[range.clone()]).collect();
             assert_eq!(found, [secret], "{text}");
         }
     }
