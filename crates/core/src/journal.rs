@@ -401,8 +401,8 @@ impl Store {
             errors: count(&row, 1)?,
             prompt_tokens: count(&row, 2)?,
             completion_tokens: count(&row, 3)?,
-            mean_ttft: mean_millis(&row, 4)?,
-            mean_duration: mean_millis(&row, 5)?,
+            mean_ttft: millis_of(&row, 4)?,
+            mean_duration: millis_of(&row, 5)?,
             cost: usd(&row, 6)?,
         })
     }
@@ -526,7 +526,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
         ))
         .await?;
     for (r, trail) in batch {
-        let tokens = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        let stored = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
         let values: Vec<turso::Value> = vec![
             millis(r.at).into(),
             r.client.as_deref().into(),
@@ -537,10 +537,10 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
             r.stream.into(),
             r.status.into(),
             r.error.as_deref().into(),
-            tokens(r.prompt_tokens).into(),
-            tokens(r.completion_tokens).into(),
-            tokens(r.cached_tokens).into(),
-            tokens(r.reasoning_tokens).into(),
+            stored(r.prompt_tokens).into(),
+            stored(r.completion_tokens).into(),
+            stored(r.cached_tokens).into(),
+            stored(r.reasoning_tokens).into(),
             r.ttft.map(|d| d.as_millis() as i64).into(),
             (r.duration.as_millis() as i64).into(),
             r.attempts.into(),
@@ -548,7 +548,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
             r.cost.into(),
             r.charged.into(),
             r.throttled.into(),
-            tokens(r.cache_write_tokens).into(),
+            stored(r.cache_write_tokens).into(),
         ];
         insert.execute(values).await?;
         let request = tx.last_insert_rowid();
@@ -639,7 +639,7 @@ async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso:
             cached_tokens: tokens(&row, 4)?,
             cache_write_tokens: tokens(&row, 5)?,
             completion_tokens: count(&row, 6)?,
-            median_ttft: mean_millis(&row, 7)?,
+            median_ttft: millis_of(&row, 7)?,
             output_per_second: row.get(8)?,
             cost: usd(&row, 9)?,
             charged: usd(&row, 10)?,
@@ -659,7 +659,7 @@ fn tokens(row: &Row, idx: usize) -> Result<Option<u64>, turso::Error> {
 }
 
 /// An average or median of milliseconds as a duration; NULL when there is none.
-fn mean_millis(row: &Row, idx: usize) -> Result<Option<Duration>, turso::Error> {
+fn millis_of(row: &Row, idx: usize) -> Result<Option<Duration>, turso::Error> {
     Ok(row
         .get::<Option<f64>>(idx)?
         .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)))

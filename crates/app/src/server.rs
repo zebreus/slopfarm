@@ -379,9 +379,7 @@ impl State {
             Err(_) => String::from_utf8_lossy(&body).into_owned(),
         })
     }
-}
 
-impl State {
     /// A routing model for the dashboard: its usage and its candidates.
     async fn recommended_view(
         &self,

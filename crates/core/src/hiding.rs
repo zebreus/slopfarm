@@ -177,7 +177,7 @@ struct Known {
     /// Each secret with its placeholder.
     placeholders: HashMap<String, String>,
     /// Finds the secrets in a text; made again after a change.
-    finder: OnceLock<Finder>,
+    finder: OnceLock<AhoCorasick>,
 }
 
 impl Known {
@@ -194,38 +194,14 @@ impl Known {
         self.secrets.len()
     }
 
-    fn finder(&self) -> &Finder {
-        self.finder.get_or_init(|| Finder::new(&self.placeholders))
-    }
-}
-
-/// Finds strings of `LEAST` or more bytes in texts, each with its replacement.
-#[derive(Debug)]
-struct Finder {
-    automaton: AhoCorasick,
-    replacements: Vec<String>,
-}
-
-impl Finder {
-    fn new(replacements: &HashMap<String, String>) -> Self {
-        let (strings, replacements): (Vec<_>, Vec<_>) = replacements
-            .iter()
-            .filter(|(string, _)| string.len() >= LEAST)
-            .map(|(string, replacement)| (string, replacement.clone()))
-            .unzip();
-        let automaton = AhoCorasick::builder()
-            .match_kind(MatchKind::LeftmostLongest)
-            .build(strings)
-            .expect("the strings fit an automaton");
-        Self {
-            automaton,
-            replacements,
-        }
-    }
-
-    /// The text with the strings replaced, if it has any.
-    fn replace(&self, text: &str) -> Option<String> {
-        (self.automaton.is_match(text)).then(|| self.automaton.replace_all(text, &self.replacements))
+    /// Finds the secrets known before in a text.
+    fn finder(&self) -> &AhoCorasick {
+        self.finder.get_or_init(|| {
+            AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostLongest)
+                .build(self.placeholders.keys().filter(|secret| secret.len() >= LEAST))
+                .expect("the secrets fit an automaton")
+        })
     }
 }
 
@@ -268,14 +244,15 @@ impl Secrets {
     }
 
     /// Puts back the secret of every placeholder ever made, for answers that are not
-    /// to one request, such as stored completions.
+    /// to one request, such as stored completions. Short placeholders of earlier
+    /// versions stay, as they would be in ordinary words.
     pub(crate) fn reveal_body(&self, body: Bytes) -> Bytes {
         let mut every = Hidden::default();
-        for (placeholder, secret) in &self.known.read().unwrap_or_else(PoisonError::into_inner).secrets {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        for (placeholder, secret) in known.secrets.iter().filter(|(p, _)| p.len() >= LEAST) {
             every.insert(placeholder, secret);
         }
-        let finder = Finder::new(&every.0);
-        rewrite_body(body, |value| rewrite(value, |text| finder.replace(text)))
+        rewrite_body(body, |value| rewrite(value, |text| every.reveal_text(text)))
     }
 
     /// Hides the secrets of a value. A secret is hidden in every text, so when one is
@@ -335,7 +312,7 @@ impl Secrets {
                 (Some(kind), pieces, captures.get_match().range())
             })
         });
-        let known_before = (known.finder().automaton)
+        let known_before = (known.finder())
             .find_iter(&read.bytes)
             .map(|m| (None, vec![m.range()], m.range()));
         let mut parts: Vec<(Part, Range<usize>)> = Vec::new();
