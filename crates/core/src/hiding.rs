@@ -1259,6 +1259,11 @@ mod tests {
             "target/debug/deps/slopfarm_core-1a2b3c4d5e6f7a8b",
             "request 123e4567-e89b-42d3-a456-426614174000",
             "anthropic-beta: interleaved-thinking-2025-05-14",
+            "def test_authentication_v2_handler():",
+            "my-component-implementation2-details",
+            "user-550e8400-e29b-41d4-a716-446655440000",
+            "backup-20261207-1234567890",
+            "see docs/how-to-use-hooks-in-2024-guide",
         ]
         .map(str::to_owned)
         .into_iter()
@@ -1267,6 +1272,20 @@ mod tests {
             let mut value = json!(text);
             assert!(!secrets.hide_value(&mut value, &mut Hidden::default()), "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_key_whose_random_part_has_dashes_is_found() {
+        let secrets = secrets().await;
+        let missed: Vec<_> = (0..1000)
+            .map(|seed| format!("xk-{}", fill(B64URL, [32, 43, 48, 64][seed % 4], seed as u64)))
+            .filter(|key| {
+                let mut value = json!(format!("use {key} here"));
+                secrets.hide_value(&mut value, &mut Hidden::default());
+                value.as_str().unwrap().contains(&key[key.len() - 16..])
+            })
+            .collect();
+        assert!(missed.len() <= 1, "{} of 1000 missed: {missed:?}", missed.len());
     }
 
     #[tokio::test]

@@ -81,9 +81,11 @@ Shorter values, such as `dev` in `postgres://app:dev@db`, stay, since their
 placeholders would be in ordinary words.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
-lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then at least
-20 letters and digits in a row. API ids such as `call_…` and some names of hashes look
-the same. In text they are hidden too and put back like keys, and the dashboard counts
+lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random
+letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
+runs between them, of at least 12 and 6 letters and digits, or three of 6. Names, their
+words maybe numbered, and UUIDs are no keys. API ids such as `call_…` and some names of
+hashes look the same. In text they are hidden too and put back like keys, and the dashboard counts
 them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
 is not found there, since it looks like base64 data. A password or token that holds such a
 key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
@@ -106,7 +108,8 @@ read it. Turn hiding off with `hide_secrets = false`.
 Some secrets still reach a provider: those that no kind finds and that were not found
 before. Such are unquoted YAML values (`password: …`), headers and flags in commands
 (`-H "X-API-Key: …"`, `mysql -p…`), and keys of unnamed providers whose random part
-`-` or `_` splits into runs of fewer than 20 letters and digits. A secret with a line
+`-` or `_` splits into short runs: about one in a thousand of base64url keys of 32 to
+64 characters. A secret with a line
 break, quote or backslash, such as a PEM private key, is spelled differently in JSON
 text, and each spelling counts as a secret of its own: it has its own placeholder, it is
 hidden anywhere only once found in that spelling, and a placeholder that the model
