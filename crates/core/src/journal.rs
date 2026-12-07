@@ -74,7 +74,7 @@ pub struct Record {
     pub cached_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
-    /// Time to the first chunk of a stream.
+    /// Time to the first chunk of a stream, from the start of the attempt that answered.
     pub ttft: Option<Duration>,
     pub duration: Duration,
     /// How many providers were tried; more than one if fallbacks were needed.
@@ -156,7 +156,8 @@ pub struct ModelTotals {
     pub cache_write_tokens: Option<u64>,
     pub completion_tokens: u64,
     /// The medians of the time to the first token and of the output tokens per second after
-    /// it, of the streams that succeeded at their first provider and were not throttled.
+    /// it, of the streams that succeeded and were not throttled, at the provider that
+    /// answered.
     pub median_ttft: Option<Duration>,
     pub output_per_second: Option<f64>,
     /// In USD, of the requests whose cost is known.
@@ -587,17 +588,21 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
 /// The query of the records since ?1 that match `filter`, totalled by `key`, most used
 /// first.
 fn grouped(key: &str, filter: &str) -> String {
-    // Neither the wait for a throttled turn nor failed attempts are the provider's speed.
-    // Medians, so that a few odd streams do not move them: an answer sent whole as one
-    // chunk has no time after its first token, and a stream without usage has no tokens.
-    let fast = "status < 400 AND ttft_ms IS NOT NULL AND attempts = 1 AND NOT throttled";
+    // The speed is that of the attempt that answered, which the time to its first token
+    // counts from; the wait for a throttled turn is not the provider's. Medians, so that a
+    // few odd streams do not move them: an answer sent whole as one chunk has no time
+    // after its first token, and a stream without usage has no tokens.
+    let fast = "status < 400 AND ttft_ms IS NOT NULL AND NOT throttled";
     format!(
         "SELECT {key} AS grouped, count(*) AS n, sum({FAILED}), sum(prompt_tokens), sum(cached_tokens), \
          sum(cache_write_tokens), sum(completion_tokens), \
          percentile_cont(0.5) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE {fast}), \
-         percentile_cont(0.5) WITHIN GROUP (ORDER BY completion_tokens * 1000.0 / (duration_ms - ttft_ms)) \
+         percentile_cont(0.5) WITHIN GROUP (ORDER BY completion_tokens * 1000.0 / (answered_ms - ttft_ms)) \
          FILTER (WHERE {fast}), \
-         sum(cost), sum(charged) FROM requests WHERE at >= ?1{filter} GROUP BY grouped ORDER BY n DESC"
+         sum(cost), sum(charged) FROM requests \
+         LEFT JOIN (SELECT request, n AS tried, duration_ms AS answered_ms FROM attempts) \
+         ON request = id AND tried = attempts \
+         WHERE at >= ?1{filter} GROUP BY grouped ORDER BY n DESC"
     )
 }
 
@@ -807,17 +812,10 @@ mod tests {
                 completion_tokens: None,
                 ..stream(100, 10_100, 0)
             },
-            // Slow for reasons that are not the provider's: a throttled turn, and a first
-            // provider that failed.
+            // Slow for reasons that are not the provider's.
             Record {
                 throttled: true,
                 ..stream(30_000, 31_000, 10)
-            },
-            Record {
-                attempts: 2,
-                provider: "q".into(),
-                upstream_model: "y".into(),
-                ..stream(20_000, 20_500, 10)
             },
             answered.clone(),
             // A consumer that left counts as neither failed nor fast.
@@ -842,7 +840,32 @@ mod tests {
                 ..answered.clone()
             },
         ];
-        let batch: Vec<_> = records.into_iter().map(|r| (r, Trail::default())).collect();
+        let attempt = |duration: Duration| Attempt {
+            provider: "p".into(),
+            model: "x".into(),
+            effort: None,
+            status: 200,
+            error: None,
+            duration,
+            exchanges: Vec::new(),
+        };
+        let trail = |attempts: Vec<Attempt>| Trail {
+            attempts,
+            ..Trail::default()
+        };
+        let mut batch: Vec<_> = (records.into_iter())
+            .map(|r| (r.clone(), trail(vec![attempt(r.duration); r.attempts as usize])))
+            .collect();
+        // A first provider failed after 20 seconds; the second answered within 500 ms, its
+        // first token after 100, at 25 tokens per second.
+        let fallback = Record {
+            attempts: 2,
+            provider: "q".into(),
+            upstream_model: "y".into(),
+            ..stream(100, 20_500, 10)
+        };
+        let durations = [20_000, 500].map(Duration::from_millis);
+        batch.push((fallback, trail(durations.map(attempt).into())));
         insert(&store.connect().unwrap(), &batch).await.unwrap();
 
         let since = SystemTime::now() - Duration::from_secs(60);
@@ -868,7 +891,7 @@ mod tests {
                     11,
                     2,
                     (1900, Some(600), Some(200), 1882),
-                    (Some(300), Some(100.0))
+                    (Some(200), Some(75.0))
                 ),
                 ("n".into(), 1, 0, (100, None, None, 10), (None, None)),
             ]
@@ -883,7 +906,7 @@ mod tests {
                     (1800, Some(600), Some(200), 1872),
                     (Some(300), Some(100.0))
                 ),
-                ("q/y".into(), 1, 0, (100, None, None, 10), (None, None)),
+                ("q/y".into(), 1, 0, (100, None, None, 10), (Some(100), Some(25.0))),
             ]
         );
         assert_eq!(store.totals(since).await.unwrap().errors, 2);

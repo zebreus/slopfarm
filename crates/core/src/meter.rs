@@ -116,8 +116,11 @@ impl Ticket {
             if record.response_id.is_none() && !answer.id().is_empty() {
                 record.response_id = Some(answer.id().to_owned());
             }
-            if record.stream && record.ttft.is_none() {
-                record.ttft = Some(self.started.elapsed());
+            if record.stream
+                && record.ttft.is_none()
+                && let Some((started, _)) = &self.trying
+            {
+                record.ttft = Some(started.elapsed());
             }
         }
         if let Some(routed) = &self.routed {

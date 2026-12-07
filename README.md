@@ -442,9 +442,9 @@ requested,
 it totals the last 24 hours: the requests, those that failed, the shares of new input,
 cache reads, cache writes and output in the tokens, and the cost. A consumer that went
 away does not count as a failure. The medians of the time to the first token and of the
-output tokens per second after it count only streams that succeeded at their first
-provider and were not throttled, so that neither a wait for a turn nor a failed provider
-counts.
+output tokens per second after it count streams that succeeded and were not throttled,
+from the start of the attempt that answered. So neither a wait for a turn, for a price
+list or for a provider that failed counts.
 With `keep_days`, slopfarm deletes older records with their attempts at start and every
 hour.
 
