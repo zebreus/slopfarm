@@ -10,6 +10,7 @@ publish.workspace = true
 slopfarm-downstream.workspace = true
 slopfarm-types.workspace = true
 slopfarm-upstream.workspace = true
+aho-corasick = "1"
 base64 = "0.22"
 bytes.workspace = true
 fastcdc = "3"

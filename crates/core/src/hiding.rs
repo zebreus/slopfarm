@@ -1,14 +1,16 @@
 //! Secrets hidden from providers. Each secret in a request is replaced by a placeholder
 //! of the same format: the part that identifies the kind of secret stays, and the rest
-//! is derived from the secret with a keyed hash. The answers get the secrets back, also
+//! is derived from the secret with a keyed hash. Once found, a secret is hidden wherever
+//! it appears, in this request and in later ones. The answers get the secrets back, also
 //! when a placeholder is split over the chunks of a stream.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 use std::task::{Context, Poll, ready};
 
+use aho_corasick::{AhoCorasick, MatchKind};
 use bytes::Bytes;
 use futures_core::Stream;
 use regex::bytes::{Regex, RegexBuilder};
@@ -68,6 +70,10 @@ struct KindSpec {
     #[serde(default)]
     allowlist: Vec<String>,
 }
+
+/// The least length of a secret, in bytes. Shorter ones, and their placeholders, are in
+/// ordinary words.
+const LEAST: usize = 8;
 
 /// Fields whose text is streamed in pieces, which may split a placeholder.
 const STREAMED: &[&str] = &[
@@ -152,9 +158,68 @@ pub(crate) struct Secrets {
     /// Values that are no secrets, whatever kind finds them.
     allowlist: Vec<Regex>,
     stopwords: Vec<String>,
-    /// Every placeholder with its secret.
-    known: RwLock<HashMap<String, String>>,
+    known: RwLock<Known>,
     store: Store,
+}
+
+/// Every secret hidden so far, with its placeholder.
+#[derive(Debug, Default)]
+struct Known {
+    /// Each placeholder with its secret.
+    secrets: HashMap<String, String>,
+    /// Each secret with its placeholder.
+    placeholders: HashMap<String, String>,
+    /// Finds the secrets in a text; made again after a change.
+    finder: OnceLock<Finder>,
+}
+
+impl Known {
+    /// Adds a placeholder. A secret keeps the first placeholder it got.
+    fn insert(&mut self, placeholder: String, secret: String) {
+        self.placeholders
+            .entry(secret.clone())
+            .or_insert_with(|| placeholder.clone());
+        self.secrets.insert(placeholder, secret);
+        self.finder = OnceLock::new();
+    }
+
+    fn len(&self) -> usize {
+        self.secrets.len()
+    }
+
+    fn finder(&self) -> &Finder {
+        self.finder.get_or_init(|| Finder::new(&self.placeholders))
+    }
+}
+
+/// Finds strings of `LEAST` or more bytes in texts, each with its replacement.
+#[derive(Debug)]
+struct Finder {
+    automaton: AhoCorasick,
+    replacements: Vec<String>,
+}
+
+impl Finder {
+    fn new(replacements: &HashMap<String, String>) -> Self {
+        let (strings, replacements): (Vec<_>, Vec<_>) = replacements
+            .iter()
+            .filter(|(string, _)| string.len() >= LEAST)
+            .map(|(string, replacement)| (string, replacement.clone()))
+            .unzip();
+        let automaton = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(strings)
+            .expect("the strings fit an automaton");
+        Self {
+            automaton,
+            replacements,
+        }
+    }
+
+    /// The text with the strings replaced, if it has any.
+    fn replace(&self, text: &str) -> Option<String> {
+        (self.automaton.is_match(text)).then(|| self.automaton.replace_all(text, &self.replacements))
+    }
 }
 
 /// The placeholders of one request, with their secrets.
@@ -165,7 +230,10 @@ impl Secrets {
     /// The key and the placeholders made so far, from the database.
     pub(crate) async fn load(store: Store) -> Result<Self, turso::Error> {
         let key = store.hiding_key().await?;
-        let known = store.placeholders().await?.into_iter().collect();
+        let mut known = Known::default();
+        for (placeholder, secret) in store.placeholders().await? {
+            known.insert(placeholder, secret);
+        }
         let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
         Ok(Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()),
@@ -189,25 +257,27 @@ impl Secrets {
 
     /// Replaces the secrets in a JSON body, such as an update of a stored completion.
     pub(crate) fn hide_body(&self, body: Bytes) -> Bytes {
-        let mut hidden = Hidden::default();
-        rewrite_body(body, |text| self.hide_text(text, &mut hidden))
+        rewrite_body(body, |value| self.hide_value(value, &mut Hidden::default()))
     }
 
     /// Puts back the secret of every placeholder ever made, for answers that are not
     /// to one request, such as stored completions.
     pub(crate) fn reveal_body(&self, body: Bytes) -> Bytes {
-        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
-        rewrite_body(body, |text| {
-            let found: Vec<_> = self
-                .parts(text, &known)
-                .into_iter()
-                .filter_map(|(range, _)| known.get(&text[range.clone()]).map(|secret| (range, secret.clone())))
-                .collect();
-            (!found.is_empty()).then(|| splice(text, found))
-        })
+        let finder = Finder::new(&self.known.read().unwrap_or_else(PoisonError::into_inner).secrets);
+        rewrite_body(body, |value| rewrite(value, |text| finder.replace(text)))
     }
 
+    /// Hides the secrets of a value. A secret is hidden in every text, so when one is
+    /// new, the value is hidden again from the start, as the next request will be.
     fn hide_value(&self, value: &mut Value, hidden: &mut Hidden) -> bool {
+        let original = value.clone();
+        let known = || self.known.read().unwrap_or_else(PoisonError::into_inner).len();
+        let before = known();
+        let changed = rewrite(value, |text| self.hide_text(text, hidden));
+        if known() == before {
+            return changed;
+        }
+        *value = original;
         rewrite(value, |text| self.hide_text(text, hidden))
     }
 
@@ -227,60 +297,67 @@ impl Secrets {
         Some(splice(text, placeholders))
     }
 
-    /// The secret parts of a text, without overlaps. Of overlapping secrets the earlier
-    /// kind wins, unless the later secret holds the earlier one and has letters or digits
-    /// outside its match: then the earlier kind found only a piece of it, as
-    /// `prefixed_key` finds the start of `DB_PASSWORD=pw_…!…`. A placeholder that comes
-    /// back is never a piece.
-    fn parts(&self, text: &str, known: &HashMap<String, String>) -> Vec<(Range<usize>, &Kind)> {
+    /// The secret parts of a text, without overlaps, each with the kind that found it.
+    /// Of overlapping secrets the earlier kind wins, unless the later secret holds the
+    /// earlier one and has letters or digits outside its match: then the earlier kind
+    /// found only a piece of it, as `prefixed_key` finds the start of
+    /// `DB_PASSWORD=pw_…!…`. Secrets known before come last, without a kind. A
+    /// placeholder that comes back is never a piece.
+    fn parts(&self, text: &str, known: &Known) -> Vec<(Range<usize>, Option<&Kind>)> {
         let lower = text.to_ascii_lowercase();
-        let read = Unescaped::new(text);
+        let read = &Unescaped::new(text);
         let alphanumeric = |range: Range<usize>| {
             text.as_bytes()[range]
                 .iter()
                 .filter(|b| b.is_ascii_alphanumeric())
                 .count()
         };
-        // Each part with the match it comes from.
-        let mut parts: Vec<(Range<usize>, &Kind, Range<usize>)> = Vec::new();
-        for kind in self.kinds.iter().filter(|kind| kind.looks_at(&lower)) {
-            for captures in kind.pattern.captures_iter(&read.bytes) {
-                let matched = read.in_text(captures.get_match().range());
-                let found: Vec<Range<usize>> = kind
-                    .groups
-                    .iter()
+        // Each secret with its kind and the match it comes from.
+        let found = self.kinds.iter().filter(|kind| kind.looks_at(&lower)).flat_map(|kind| {
+            kind.pattern.captures_iter(&read.bytes).map(move |captures| {
+                let found: Vec<Range<usize>> = (kind.groups.iter())
                     .filter_map(|&group| captures.get(group))
                     .map(|m| read.in_text(m.range()))
                     .collect();
-                let whole =
-                    |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
-                if found.is_empty() || !found.iter().all(whole) {
-                    continue;
-                }
-                let overlaps = |other: &Range<usize>| {
-                    found
-                        .iter()
-                        .any(|range| range.start < other.end && other.start < range.end)
-                };
-                let free = parts
+                (Some(kind), found, read.in_text(captures.get_match().range()))
+            })
+        });
+        let known_before = (known.finder().automaton)
+            .find_iter(text)
+            .map(|m| (None, vec![m.range()], m.range()));
+        let mut parts: Vec<(Range<usize>, Option<&Kind>, Range<usize>)> = Vec::new();
+        for (kind, found, matched) in found.chain(known_before) {
+            let whole = |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
+            if found.is_empty() || !found.iter().all(whole) {
+                continue;
+            }
+            let overlaps = |other: &Range<usize>| {
+                found
                     .iter()
-                    .filter(|(other, ..)| overlaps(other))
-                    .all(|(other, _, of)| {
-                        !known.contains_key(&text[other.clone()])
-                            && found.iter().any(|range| {
-                                range.start <= other.start
-                                    && other.end <= range.end
-                                    && alphanumeric(range.clone())
-                                        > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
-                            })
-                    });
-                // Placeholders that come back count whatever they look like.
-                let placeholder = found.iter().all(|range| known.contains_key(&text[range.clone()]));
-                let secret: String = found.iter().map(|range| &text[range.clone()]).collect();
-                if free && (placeholder || self.is_secret(kind, &secret)) {
-                    parts.retain(|(other, ..)| !overlaps(other));
-                    parts.extend(found.into_iter().map(|range| (range, kind, matched.clone())));
-                }
+                    .any(|range| range.start < other.end && other.start < range.end)
+            };
+            let free = parts
+                .iter()
+                .filter(|(other, ..)| overlaps(other))
+                .all(|(other, _, of)| {
+                    !known.secrets.contains_key(&text[other.clone()])
+                        && found.iter().any(|range| {
+                            range.start <= other.start
+                                && other.end <= range.end
+                                && alphanumeric(range.clone())
+                                    > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
+                        })
+                });
+            // Placeholders that come back count whatever they look like.
+            let placeholder = found
+                .iter()
+                .all(|range| known.secrets.contains_key(&text[range.clone()]));
+            let secret: String = found.iter().map(|range| &text[range.clone()]).collect();
+            let counts =
+                kind.is_none_or(|kind| secret.len() >= LEAST && (placeholder || self.is_secret(kind, &secret)));
+            if free && counts {
+                parts.retain(|(other, ..)| !overlaps(other));
+                parts.extend(found.into_iter().map(|range| (range, kind, matched.clone())));
             }
         }
         parts.sort_by_key(|(range, ..)| range.start);
@@ -301,30 +378,38 @@ impl Secrets {
             && !self.stopwords.iter().any(|word| lower.contains(word.as_str()))
     }
 
-    /// The placeholder of a secret, which the database remembers.
-    fn placeholder(&self, kind: &Kind, secret: &str, hidden: &mut Hidden) -> String {
+    /// The placeholder of a secret, which the database remembers. A secret known before
+    /// keeps its placeholder, whatever kind finds it now; only such a secret has no kind.
+    fn placeholder(&self, kind: Option<&Kind>, secret: &str, hidden: &mut Hidden) -> String {
+        let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
         // A placeholder that comes back, as in the history of a conversation, stays.
-        if let Some(original) = self.known.read().unwrap_or_else(PoisonError::into_inner).get(secret) {
+        if let Some(original) = known.secrets.get(secret) {
             hidden.0.insert(secret.to_owned(), original.clone());
             return secret.to_owned();
         }
-        let placeholder = derive(&self.key, kind, secret);
+        let placeholder = match known.placeholders.get(secret) {
+            Some(placeholder) => placeholder.clone(),
+            None => {
+                let kind = kind.expect("a secret without a kind is known");
+                let placeholder = derive(&self.key, kind, secret);
+                known.insert(placeholder.clone(), secret.to_owned());
+                tracing::debug!(kind = kind.name, "hiding a new secret");
+                let stored = (
+                    self.store.clone(),
+                    kind.name.clone(),
+                    placeholder.clone(),
+                    secret.to_owned(),
+                );
+                tokio::spawn(async move {
+                    let (store, kind, placeholder, secret) = stored;
+                    if let Err(error) = store.remember(&kind, &placeholder, &secret).await {
+                        tracing::error!(%error, kind, "cannot store a hidden secret");
+                    }
+                });
+                placeholder
+            }
+        };
         hidden.0.insert(placeholder.clone(), secret.to_owned());
-        let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
-        if known.insert(placeholder.clone(), secret.to_owned()).is_none() {
-            tracing::debug!(kind = kind.name, "hiding a new secret");
-            let (store, kind, placeholder, secret) = (
-                self.store.clone(),
-                kind.name.clone(),
-                placeholder.clone(),
-                secret.to_owned(),
-            );
-            tokio::spawn(async move {
-                if let Err(error) = store.remember(&kind, &placeholder, &secret).await {
-                    tracing::error!(%error, kind, "cannot store a hidden secret");
-                }
-            });
-        }
         placeholder
     }
 }
@@ -464,12 +549,12 @@ fn rewrite(value: &mut Value, mut f: impl FnMut(&str) -> Option<String>) -> bool
     changed
 }
 
-/// A JSON body with its strings rewritten; the body as it was if nothing changed.
-fn rewrite_body(body: Bytes, f: impl FnMut(&str) -> Option<String>) -> Bytes {
+/// A JSON body rewritten by `f`, which tells if it changed it; the body as it was if not.
+fn rewrite_body(body: Bytes, f: impl FnOnce(&mut Value) -> bool) -> Bytes {
     let Ok(mut value) = serde_json::from_slice::<Value>(&body) else {
         return body;
     };
-    if !rewrite(&mut value, f) {
+    if !f(&mut value) {
         return body;
     }
     serde_json::to_vec(&value).map_or(body, Bytes::from)
@@ -885,8 +970,11 @@ mod tests {
 
     /// The kinds that find secrets in a text, in order.
     fn kinds(secrets: &Secrets, text: &str) -> Vec<String> {
-        let parts = secrets.parts(text, &HashMap::new());
-        parts.into_iter().map(|(_, kind)| kind.name.clone()).collect()
+        let parts = secrets.parts(text, &Known::default());
+        parts
+            .into_iter()
+            .filter_map(|(_, kind)| Some(kind?.name.clone()))
+            .collect()
     }
 
     async fn secrets() -> Secrets {
@@ -1048,21 +1136,31 @@ mod tests {
     #[tokio::test]
     async fn placeholders_are_remembered_for_stored_completions() {
         let secrets = secrets().await;
-        let (_, key, _) = samples().into_iter().find(|(kind, ..)| *kind == "stripe").unwrap();
-        let mut value = json!(format!("pay with {key}"));
+        let text = samples()
+            .into_iter()
+            .map(|(_, secret, _)| secret)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut value = json!(text);
         secrets.hide_value(&mut value, &mut Hidden::default());
         let stored = Bytes::from(serde_json::to_vec(&json!({"choices": [{"message": {"content": value}}]})).unwrap());
         // The database learns of new placeholders in the background.
         let store = secrets.store.clone();
-        for _ in 0..100 {
-            if !store.placeholders().await.unwrap().is_empty() {
+        let made = secrets.known.read().unwrap().len();
+        for _ in 0..500 {
+            if store.placeholders().await.unwrap().len() == made {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let reloaded = Secrets::load(store).await.unwrap();
         let revealed: Value = serde_json::from_slice(&reloaded.reveal_body(stored)).unwrap();
-        assert_eq!(revealed["choices"][0]["message"]["content"], format!("pay with {key}"));
+        assert_eq!(revealed["choices"][0]["message"]["content"], text);
+        let mut prose = json!("log in with hunter2hunter2");
+        assert!(
+            reloaded.hide_value(&mut prose, &mut Hidden::default()),
+            "a secret of an earlier request is hidden anywhere"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1272,6 +1370,67 @@ mod tests {
         let before = value.clone();
         assert!(!secrets.hide_value(&mut value, &mut Hidden::default()));
         assert_eq!(value, before);
+    }
+
+    #[tokio::test]
+    async fn a_secret_found_once_is_hidden_everywhere() {
+        let secrets = secrets().await;
+        let password = "hunter2hunter2";
+        let request = json!({"messages": [
+            {"role": "user", "content": format!("log in with {password} please")},
+            {"role": "tool", "content": format!("DB_PASS{}={password}\n", "WORD")},
+            {"role": "assistant", "content": format!("psql postgres://app:{password}@db/app")},
+        ]});
+        let mut sent = request.clone();
+        let mut hidden = Hidden::default();
+        secrets.hide_value(&mut sent, &mut hidden);
+        let found = sent["messages"][1]["content"].as_str().unwrap();
+        let placeholder = found.trim_end().rsplit('=').next().unwrap().to_owned();
+        assert_ne!(placeholder, password);
+        assert_eq!(
+            sent["messages"][0]["content"],
+            format!("log in with {placeholder} please"),
+            "in an earlier text, with the same placeholder"
+        );
+        assert_eq!(
+            sent["messages"][2]["content"],
+            format!("psql postgres://app:{placeholder}@db/app"),
+            "the same placeholder, whatever kind finds it"
+        );
+        let mut again = request;
+        secrets.hide_value(&mut again, &mut Hidden::default());
+        assert_eq!(again, sent, "a request is hidden the same way every time");
+
+        // The model repeats the secret, and the next request has it in clear.
+        for answer in [
+            format!("Your database password is {placeholder}."),
+            json!({"command": format!("psql -h db -W {placeholder}")}).to_string(),
+        ] {
+            let revealed = hidden.reveal_text(&answer).unwrap();
+            assert!(revealed.contains(password), "{revealed}");
+            let mut next = json!(revealed);
+            secrets.hide_value(&mut next, &mut Hidden::default());
+            assert_eq!(next, json!(answer));
+        }
+    }
+
+    #[tokio::test]
+    async fn short_values_are_no_secrets() {
+        let secrets = secrets().await;
+        for text in [
+            "postgres://app:dev@db/app",
+            "curl -u admin:root https://example.com",
+            "machine example.com login me password pass\n",
+        ] {
+            let mut hidden = Hidden::default();
+            assert!(!secrets.hide_value(&mut json!(text), &mut hidden), "{text}");
+            assert!(hidden.is_empty(), "an answer of ordinary words stays: {text}");
+        }
+        // Short ones that earlier versions made are neither hidden nor put back anywhere.
+        secrets.known.write().unwrap().insert("for".into(), "dev".into());
+        assert!(!secrets.hide_value(&mut json!("a dev server"), &mut Hidden::default()));
+        let body = Bytes::from(json!({"content": "for you"}).to_string());
+        assert_eq!(secrets.reveal_body(body.clone()), body);
     }
 
     fn chunk(choice: Value) -> ChatCompletionChunk {

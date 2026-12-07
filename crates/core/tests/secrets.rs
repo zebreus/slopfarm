@@ -100,7 +100,7 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
         "streamed in pieces that split placeholders"
     );
 
-    let seen = setup.mock.lock().unwrap();
+    let seen = setup.mock.lock().unwrap().clone();
     for sent in seen.iter() {
         for secret in [&aws, &github, &anthropic, &weather, &"hunter2hunter2".to_owned()] {
             assert!(!sent.contains(secret.as_str()), "{secret} reached the provider: {sent}");
@@ -120,6 +120,14 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
         content(&seen[0]),
         content(&seen[1]),
         "the same secret gets the same placeholder"
+    );
+
+    let prose = "Log in with hunter2hunter2.";
+    assert_eq!(setup.ask(prose, true).await, prose);
+    let sent = setup.mock.lock().unwrap()[2].clone();
+    assert!(
+        !sent.contains("hunter2hunter2"),
+        "a secret found once is hidden anywhere: {sent}"
     );
 }
 
