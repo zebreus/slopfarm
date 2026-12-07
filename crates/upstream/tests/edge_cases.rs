@@ -21,6 +21,23 @@ async fn provider_that_never_answers_times_out() {
     let client = client.timeout(Duration::from_millis(200));
     assert!(matches!(client.send(&mut request()).await, Err(Error::Timeout)));
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Timeout)));
+
+    // A whole answer to a stream request, its headers and its body each within the
+    // timeout, but not both.
+    let client = connect(chat(post(|| async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let body = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            Ok::<_, std::convert::Infallible>(Bytes::from("{}"))
+        });
+        (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            axum::body::Body::from_stream(body),
+        )
+    })))
+    .await;
+    let client = client.timeout(Duration::from_millis(200));
+    assert!(matches!(client.stream(&mut request()).await, Err(Error::Timeout)));
 }
 
 #[tokio::test]

@@ -63,14 +63,11 @@ impl Normalize for ChatCompletionChunk {
                         call.id = None;
                         at
                     }
-                    // A new call: a new ID, or a name without ID or known index.
-                    (Some(None), _) => new_call(ids, call.id.clone()),
+                    // A new call with a new ID.
+                    (Some(None), _) => new_call(ids, call.id.clone().unwrap_or_default()),
                     (None, Some(index)) if (index as usize) < ids.len() => index as usize,
-                    (None, _) if named || ids.is_empty() => {
-                        let id = generated_id();
-                        call.id = Some(id.clone());
-                        new_call(ids, Some(id))
-                    }
+                    // A new call without ID: a name without a known index, or the first.
+                    (None, _) if named || ids.is_empty() => new_call(ids, call.id.insert(generated_id()).clone()),
                     // A piece of the latest call from a provider that leaves out the index.
                     (None, _) => ids.len() - 1,
                 };
@@ -91,8 +88,8 @@ impl Normalize for ChatCompletionChunk {
     }
 }
 
-fn new_call(ids: &mut Vec<String>, id: Option<String>) -> usize {
-    ids.push(id.unwrap_or_default());
+fn new_call(ids: &mut Vec<String>, id: String) -> usize {
+    ids.push(id);
     ids.len() - 1
 }
 

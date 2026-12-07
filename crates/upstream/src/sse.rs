@@ -17,6 +17,8 @@ pub struct Event<'a> {
 pub struct Decoder {
     buf: BytesMut,
     fields: Fields,
+    /// How much of `buf` has no line ending, so a long line is searched once.
+    scanned: usize,
     /// The last line ended with CR, so a leading LF belongs to that line ending.
     after_cr: bool,
     /// The byte order mark at the start of the stream was handled.
@@ -59,7 +61,12 @@ impl Decoder {
                 }
                 self.after_cr = false;
             }
-            let end = self.buf.iter().position(|&b| b == b'\n' || b == b'\r')?;
+            let Some(at) = self.buf[self.scanned..].iter().position(|&b| b == b'\n' || b == b'\r') else {
+                self.scanned = self.buf.len();
+                return None;
+            };
+            let end = self.scanned + at;
+            self.scanned = 0;
             let dispatch = self.fields.line(&self.buf[..end]);
             self.after_cr = self.buf[end] == b'\r';
             self.buf.advance(end + 1);

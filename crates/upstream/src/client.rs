@@ -15,9 +15,10 @@ use slopfarm_types::ModelList;
 
 use crate::error::error_body;
 use crate::quota::Api;
+use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
-use crate::{Capabilities, Dialect, Error, EventStream, Normalize, Price, Quota, Tape, Wire, price};
+use crate::{Capabilities, Chunks, Dialect, Error, Price, Quota, Tape, Wire, price};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -39,8 +40,9 @@ pub struct Client {
     idle_timeout: Duration,
     dialect: Dialect,
     capabilities: Arc<Capabilities>,
-    /// The API key, which each request carries as the dialect wants it.
-    key: Option<Arc<str>>,
+    /// The API key, which each request carries as the dialect wants it; sensitive, so
+    /// that `Debug` leaves it out.
+    key: Option<HeaderValue>,
     /// Where requests and their answers are recorded, if anywhere.
     tape: Option<Tape>,
 }
@@ -94,10 +96,6 @@ impl Client {
         self
     }
 
-    pub fn dialect(&self) -> Dialect {
-        self.dialect
-    }
-
     /// Records the bodies of the requests that the client posts, and the bytes of their
     /// answers, on the tape if there is one.
     pub fn with_tape(mut self, tape: Option<Tape>) -> Self {
@@ -139,8 +137,10 @@ impl Client {
     /// Authenticates requests with the key: as `Authorization: Bearer <key>`, or as the
     /// dialect wants it.
     pub fn api_key(mut self, key: &str) -> Result<Self, Error> {
-        HeaderValue::try_from(key).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
-        self.key = Some(key.into());
+        let mut key =
+            HeaderValue::try_from(key).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
+        key.set_sensitive(true);
+        self.key = Some(key);
         Ok(self)
     }
 
@@ -167,11 +167,7 @@ impl Client {
 
     /// Sends a request and reads the whole response. It turns streaming off in the
     /// request; the request stays with the caller, who may send it again.
-    pub async fn send<E>(&self, request: &mut E) -> Result<E::Response, Error>
-    where
-        E: Wire,
-        E::Response: Normalize,
-    {
+    pub async fn send<E: Wire>(&self, request: &mut E) -> Result<E::Response, Error> {
         *request.stream_mut() = None;
         *request.stream_options_mut() = None;
         self.check(request, false)?;
@@ -184,25 +180,23 @@ impl Client {
 
     /// Sends a request and streams the response. It turns streaming on in the request;
     /// the request stays with the caller, who may send it again.
-    pub async fn stream<E>(&self, request: &mut E) -> Result<EventStream<E::Chunk>, Error>
-    where
-        E: Wire,
-        E::Response: Normalize,
-        E::Chunk: Normalize,
-    {
+    pub async fn stream<E: Wire>(&self, request: &mut E) -> Result<Chunks<E::Chunk>, Error> {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
-        let (response, track) = self.timed(self.post(request)).await?;
-        let json = response
-            .headers()
-            .get(CONTENT_TYPE)
-            .is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
-        if json {
-            // The provider ignored the stream flag and answered in one piece.
-            let whole: E::Response = self.timed(read_json(response.into_body(), &track)).await?;
-            return Ok(EventStream::whole(E::into_chunk(whole)));
-        }
-        Ok(EventStream::new(response.into_body(), self.idle_timeout, track))
+        self.timed(async {
+            let (response, track) = self.post(request).await?;
+            let json = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
+            if json {
+                // The provider ignored the stream flag and answered in one piece.
+                let whole: E::Response = read_json(response.into_body(), &track).await?;
+                return Ok(Box::pin(futures_util::stream::iter([Ok(E::into_chunk(whole))])) as Chunks<_>);
+            }
+            Ok(Box::pin(EventStream::new(response.into_body(), self.idle_timeout, track)) as Chunks<_>)
+        })
+        .await
     }
 
     /// Lists the models of the API.
@@ -298,14 +292,12 @@ impl Client {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         if let Some(key) = &self.key {
             let (name, bearer) = self.dialect.auth_header();
-            let value = if bearer {
-                format!("Bearer {key}")
-            } else {
-                key.to_string()
-            };
-            let mut value = HeaderValue::try_from(value)
-                .map_err(|_| Error::Config("API key is not a valid header value".into()))?;
-            value.set_sensitive(true);
+            let mut value = key.clone();
+            if bearer {
+                value = HeaderValue::from_bytes(&[b"Bearer ", key.as_bytes()].concat())
+                    .expect("a valid key after a prefix");
+                value.set_sensitive(true);
+            }
             headers.insert(name, value);
         }
         if let (Some(name), Some(conversation)) = (self.dialect.session_header(), conversation) {

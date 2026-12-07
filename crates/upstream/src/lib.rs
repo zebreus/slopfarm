@@ -9,7 +9,9 @@
 //! let mut request = ChatRequest::new("openai/gpt-5-mini", vec![Message::user("Hi!")]);
 //! let mut chunks = client.stream(&mut request).await?;
 //! while let Some(chunk) = chunks.next().await {
-//!     print!("{:?}", chunk?.choices[0].delta.content);
+//!     for choice in chunk?.choices {
+//!         print!("{}", choice.delta.content.unwrap_or_default());
+//!     }
 //! }
 //! # Ok(()) }
 //! ```
@@ -35,5 +37,5 @@ pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
 pub use quota::{ModelLeft, Quota, Window};
-pub use stream::EventStream;
+pub use stream::Chunks;
 pub use tape::{Exchange, Tape};

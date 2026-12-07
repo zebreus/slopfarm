@@ -16,15 +16,13 @@ use slopfarm_types::{
     Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, FunctionCallDelta, NamedToolChoice,
     ReasoningEffort, Reported, ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
 };
-use slopfarm_upstream::{Capabilities, Feature, Normalize, Wire};
+use slopfarm_upstream::{Capabilities, Feature, Wire};
 
 /// A stream of upstream chunks.
-pub(crate) type Upstream<T> = Pin<Box<dyn Stream<Item = Result<T, slopfarm_upstream::Error>> + Send>>;
+pub(crate) type Upstream<T> = slopfarm_upstream::Chunks<T>;
 
 /// A request that the gateway can adapt to providers.
-pub(crate) trait Emulate:
-    Wire + Clone + Sync + Endpoint<Response: Whole + Normalize, Chunk: Piece + Normalize + Unpin>
-{
+pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> {
     /// Rewrites the request for the provider as far as possible, and notes in the plan
     /// what the answer needs.
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan);

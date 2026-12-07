@@ -43,6 +43,7 @@ async fn send_posts_json_with_credentials() {
         .unwrap()
         .header("x-title", "slopfarm")
         .unwrap();
+    assert!(!format!("{client:?}").contains("sk-test"), "Debug leaves out the key");
     let mut request = request();
     request.stream = Some(true);
     request.stream_options = Some(StreamOptions {

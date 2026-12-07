@@ -19,23 +19,18 @@ use crate::{Error, Normalize};
 /// The stream ends after `data: [DONE]` or the end of the body, and after the first
 /// error. It fails with [`Error::Stalled`] when the provider sends nothing for the
 /// idle timeout. Dropping it cancels the upstream request.
-pub struct EventStream<T: Normalize> {
-    inner: Inner<T>,
-}
+pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 
-enum Inner<T: Normalize> {
-    Events {
-        body: Incoming,
-        decoder: Decoder,
-        silence: Pin<Box<Sleep>>,
-        idle_timeout: Duration,
-        state: State,
-        /// What normalization remembers across chunks.
-        normal: T::State,
-        track: Track,
-    },
-    /// A provider that ignored the stream flag and answered in one piece.
-    Whole(Option<T>),
+/// The chunks of a response that streams server-sent events.
+pub(crate) struct EventStream<T: Normalize> {
+    body: Incoming,
+    decoder: Decoder,
+    silence: Pin<Box<Sleep>>,
+    idle_timeout: Duration,
+    state: State,
+    /// What normalization remembers across chunks.
+    normal: T::State,
+    track: Track,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,15 +40,9 @@ enum State {
     Done,
 }
 
-impl<T: Normalize> std::fmt::Debug for EventStream<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EventStream").finish_non_exhaustive()
-    }
-}
-
 impl<T: Normalize> EventStream<T> {
     pub(crate) fn new(body: Incoming, idle_timeout: Duration, track: Track) -> Self {
-        let inner = Inner::Events {
+        Self {
             body,
             decoder: Decoder::default(),
             silence: Box::pin(tokio::time::sleep(idle_timeout)),
@@ -61,13 +50,6 @@ impl<T: Normalize> EventStream<T> {
             state: State::Open,
             normal: T::State::default(),
             track,
-        };
-        Self { inner }
-    }
-
-    pub(crate) fn whole(chunk: T) -> Self {
-        Self {
-            inner: Inner::Whole(Some(chunk)),
         }
     }
 }
@@ -76,18 +58,15 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
     type Item = Result<T, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let (body, decoder, silence, idle_timeout, state, normal, track) = match &mut self.inner {
-            Inner::Whole(chunk) => return Poll::Ready(chunk.take().map(Ok)),
-            Inner::Events {
-                body,
-                decoder,
-                silence,
-                idle_timeout,
-                state,
-                normal,
-                track,
-            } => (body, decoder, silence, *idle_timeout, state, normal, &*track),
-        };
+        let Self {
+            body,
+            decoder,
+            silence,
+            idle_timeout,
+            state,
+            normal,
+            track,
+        } = &mut *self;
         loop {
             let event = match state {
                 State::Open => decoder.next_event(),
@@ -126,7 +105,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
             }
             match Pin::new(&mut *body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
-                    silence.as_mut().reset(Instant::now() + idle_timeout);
+                    silence.as_mut().reset(Instant::now() + *idle_timeout);
                     if let Some(data) = frame.data_ref() {
                         track.record(data);
                         decoder.feed(data);

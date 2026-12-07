@@ -137,7 +137,7 @@ impl Gateway {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
             let base = base_client(name, provider)?;
-            tracing::debug!(provider = name, dialect = ?base.dialect(), lacks = ?base.capabilities().lacks().collect::<Vec<_>>(), "provider");
+            tracing::debug!(provider = name, dialect = ?provider.dialect(), lacks = ?base.capabilities().lacks().collect::<Vec<_>>(), "provider");
             // The key file first, then the files of the secret headers, in this order.
             let has_key = provider.api_key_file.is_some();
             let secret_names: Vec<String> = provider.secret_headers.keys().cloned().collect();
@@ -419,10 +419,7 @@ async fn call<E: Emulate>(
     loop {
         let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
-            true => client
-                .stream(request)
-                .await
-                .map(|chunks| Produced::Stream(Box::pin(chunks) as Upstream<_>)),
+            true => client.stream(request).await.map(Produced::Stream),
             false => client.send(request).await.map(Produced::Whole),
         };
         match produced {

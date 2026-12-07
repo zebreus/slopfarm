@@ -9,8 +9,8 @@ use slopfarm_types::{
     Tool, ToolChoice, ToolChoiceMode,
 };
 
-use crate::Dialect;
 use crate::dialect::stable_hash;
+use crate::{Dialect, Normalize};
 
 /// A part of the OpenAI API that an endpoint may lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -147,7 +147,7 @@ impl Capabilities {
 }
 
 /// A request body as it goes over the wire.
-pub trait Wire: Endpoint + Sized {
+pub trait Wire: Endpoint<Response: Normalize, Chunk: Normalize> {
     /// The features the request uses, apart from streaming, which depends on how it is sent.
     fn features(&self) -> BTreeSet<Feature>;
 
