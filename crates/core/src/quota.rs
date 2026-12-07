@@ -32,7 +32,8 @@ struct Known {
 }
 
 impl Known {
-    /// Marks the limits as being fetched if they need to be.
+    /// Marks the limits as being fetched if they need to be. A refusal during the fetch
+    /// outdates its answer.
     fn begin_fetch(&mut self, now: SystemTime) -> bool {
         let old = self
             .latest
@@ -40,6 +41,7 @@ impl Known {
             .is_none_or(|(at, _)| now.duration_since(*at).unwrap_or_default() >= CURRENT);
         let fetch = !self.fetching && (self.outdated || old);
         self.fetching |= fetch;
+        self.outdated &= !fetch;
         fetch
     }
 }
@@ -94,10 +96,8 @@ impl Quotas {
     fn store(&self, provider: &Arc<str>, latest: Result<Option<Quota>, String>) {
         let mut known = self.lock();
         let entry = known.entry(provider.clone()).or_default();
-        *entry = Known {
-            latest: Some((SystemTime::now(), latest)),
-            ..Known::default()
-        };
+        entry.latest = Some((SystemTime::now(), latest));
+        entry.fetching = false;
     }
 
     /// The limits of every provider that reports them, fetched first where they are
@@ -166,5 +166,24 @@ impl Limits {
     /// older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
         self.quotas.all(&self.providers).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_during_a_fetch_fetches_again() {
+        let quotas = Quotas::default();
+        let name: Arc<str> = "p".into();
+        let begin = || quotas.lock().get_mut(&name).unwrap().begin_fetch(SystemTime::now());
+        quotas.store(&name, Ok(None));
+        assert!(!begin(), "current");
+        quotas.outdate(&name);
+        assert!(begin());
+        quotas.outdate(&name);
+        quotas.store(&name, Ok(None));
+        assert!(begin(), "refused after the fetch began");
     }
 }
