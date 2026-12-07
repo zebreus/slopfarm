@@ -406,16 +406,17 @@ enum Produced<E: Endpoint> {
 }
 
 /// Sends a request to a provider. If the provider rejects the key and the key file
-/// changed in the meantime, it sends the request again with the new key.
+/// has another one now, also one that another request read, it sends the request
+/// again with that key.
 async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
     stream: bool,
     tape: Option<&Tape>,
 ) -> Result<Produced<E>, slopfarm_upstream::Error> {
-    let mut reauthenticated = false;
+    let mut used = provider.client.get();
     loop {
-        let client = Client::clone(&provider.client.get()).with_tape(tape.cloned());
+        let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
             true => client
                 .stream(request)
@@ -427,12 +428,12 @@ async fn call<E: Emulate>(
             Err(slopfarm_upstream::Error::Api {
                 status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
                 ..
-            }) if !reauthenticated && provider.client.reload() => {
+            }) if !Arc::ptr_eq(&used, &provider.client.reload()) => {
                 tracing::info!(
                     provider = &*provider.name,
                     "the provider rejected the key; trying the new one"
                 );
-                reauthenticated = true;
+                used = provider.client.get();
             }
             produced => return produced,
         }

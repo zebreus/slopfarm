@@ -54,37 +54,33 @@ impl<T> Watched<T> {
 
     /// The current value.
     pub(crate) fn get(&self) -> Arc<T> {
-        self.refresh(false).0
+        self.refresh(false)
     }
 
-    /// Checks the files now; true if the value changed.
-    pub(crate) fn reload(&self) -> bool {
-        self.refresh(true).1
+    /// The current value, with the files checked now.
+    pub(crate) fn reload(&self) -> Arc<T> {
+        self.refresh(true)
     }
 
-    fn refresh(&self, now: bool) -> (Arc<T>, bool) {
+    fn refresh(&self, now: bool) -> Arc<T> {
         let mut state = crate::lock(&self.state);
         if !now && state.checked.elapsed() < CHECK_INTERVAL {
-            return (state.value.clone(), false);
+            return state.value.clone();
         }
         state.checked = Instant::now();
         let stamps: Vec<_> = self.files.iter().map(|path| stamp(path)).collect();
-        if stamps == state.stamps {
-            return (state.value.clone(), false);
-        }
-        match read_all(&self.files).and_then(|texts| (self.make)(&texts)) {
-            Ok(value) => {
-                tracing::info!(files = ?self.files, "secrets changed");
-                state.value = Arc::new(value);
-                state.stamps = stamps;
-                (state.value.clone(), true)
-            }
-            Err(error) => {
+        if stamps != state.stamps {
+            match read_all(&self.files).and_then(|texts| (self.make)(&texts)) {
+                Ok(value) => {
+                    tracing::info!(files = ?self.files, "secrets changed");
+                    state.value = Arc::new(value);
+                    state.stamps = stamps;
+                }
                 // A writer may be in the middle of replacing the file; try again later.
-                tracing::warn!(%error, "keeping the previous secrets");
-                (state.value.clone(), false)
+                Err(error) => tracing::warn!(%error, "keeping the previous secrets"),
             }
         }
+        state.value.clone()
     }
 }
 
@@ -167,19 +163,17 @@ mod tests {
         assert_eq!(*watched.get(), "one");
 
         fs::write(&file, "second").unwrap();
-        assert!(watched.reload());
-        assert_eq!(*watched.get(), "second");
-        assert!(!watched.reload(), "nothing changed");
+        let second = watched.reload();
+        assert_eq!(*second, "second");
+        assert!(Arc::ptr_eq(&watched.reload(), &second), "nothing changed");
 
         fs::write(&file, "  \n").unwrap();
-        assert!(!watched.reload());
-        assert_eq!(*watched.get(), "second");
+        assert!(Arc::ptr_eq(&watched.reload(), &second));
         fs::remove_file(&file).unwrap();
-        assert!(!watched.reload());
-        assert_eq!(*watched.get(), "second");
+        assert!(Arc::ptr_eq(&watched.reload(), &second));
 
         fs::write(&file, "third").unwrap();
-        assert!(watched.reload());
+        assert_eq!(*watched.reload(), "third");
         assert_eq!(*watched.get(), "third");
     }
 

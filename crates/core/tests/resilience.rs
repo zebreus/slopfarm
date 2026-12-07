@@ -342,10 +342,12 @@ async fn rotated_provider_keys_are_picked_up() {
     assert_eq!(setup.chat(None, "mock/ok", false).await.status(), StatusCode::OK);
 
     // The provider now only takes k2, and the key file has it; the gateway has not
-    // looked yet, so the first try fails and the gateway reads the file again.
+    // looked yet, so the first tries fail and the gateway reads the file again. Both
+    // requests were sent with the old key, and only one of them finds the file changed.
     *setup.mock.key.lock().unwrap() = "k2".into();
     std::fs::write(setup.dir.join("upstream.key"), "k2\n").unwrap();
-    assert_eq!(setup.chat(None, "mock/ok", true).await.status(), StatusCode::OK);
+    let (streamed, whole) = tokio::join!(setup.chat(None, "mock/ok", true), setup.chat(None, "mock/ok", false));
+    assert_eq!((streamed.status(), whole.status()), (StatusCode::OK, StatusCode::OK));
 
     // A key the provider revoked without a new one in the file.
     *setup.mock.key.lock().unwrap() = "k3".into();

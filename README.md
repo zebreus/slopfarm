@@ -421,7 +421,7 @@ without a restart; other changes need one.
 | A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
-| A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request once. |
+| A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |
 | A provider does not answer within `timeout` | 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
