@@ -266,7 +266,11 @@ impl Secrets {
     /// Puts back the secret of every placeholder ever made, for answers that are not
     /// to one request, such as stored completions.
     pub(crate) fn reveal_body(&self, body: Bytes) -> Bytes {
-        let finder = Finder::new(&self.known.read().unwrap_or_else(PoisonError::into_inner).secrets);
+        let mut every = Hidden::default();
+        for (placeholder, secret) in &self.known.read().unwrap_or_else(PoisonError::into_inner).secrets {
+            every.insert(placeholder, secret);
+        }
+        let finder = Finder::new(&every.0);
         rewrite_body(body, |value| rewrite(value, |text| finder.replace(text)))
     }
 
@@ -293,8 +297,9 @@ impl Secrets {
         let placeholders = parts
             .into_iter()
             .map(|(range, kind)| {
-                let placeholder = self.placeholder(kind, &text[range.clone()], hidden);
-                (range, placeholder)
+                let spelled = &text[range.clone()];
+                let placeholder = self.placeholder(kind, &unescaped(spelled), hidden);
+                (range, respell(spelled, &placeholder))
             })
             .collect();
         Some(splice(text, placeholders))
@@ -325,9 +330,10 @@ impl Secrets {
                 (Some(kind), found, read.in_text(captures.get_match().range()))
             })
         });
-        let known_before = (known.finder().automaton)
-            .find_iter(text)
-            .map(|m| (None, vec![m.range()], m.range()));
+        let known_before = (known.finder().automaton).find_iter(&read.bytes).map(|m| {
+            let range = read.in_text(m.range());
+            (None, vec![range.clone()], range)
+        });
         let mut parts: Vec<(Range<usize>, Option<&Kind>, Range<usize>)> = Vec::new();
         for (kind, found, matched) in found.chain(known_before) {
             let whole = |range: &Range<usize>| text.is_char_boundary(range.start) && text.is_char_boundary(range.end);
@@ -343,7 +349,7 @@ impl Secrets {
                 .iter()
                 .filter(|(other, ..)| overlaps(other))
                 .all(|(other, _, of)| {
-                    !known.secrets.contains_key(&text[other.clone()])
+                    !known.secrets.contains_key(&unescaped(&text[other.clone()]))
                         && found.iter().any(|range| {
                             range.start <= other.start
                                 && other.end <= range.end
@@ -354,8 +360,8 @@ impl Secrets {
             // Placeholders that come back count whatever they look like.
             let placeholder = found
                 .iter()
-                .all(|range| known.secrets.contains_key(&text[range.clone()]));
-            let secret: String = found.iter().map(|range| &text[range.clone()]).collect();
+                .all(|range| known.secrets.contains_key(&unescaped(&text[range.clone()])));
+            let secret: String = found.iter().map(|range| unescaped(&text[range.clone()])).collect();
             let counts =
                 kind.is_none_or(|kind| secret.len() >= LEAST && (placeholder || self.is_secret(kind, &secret)));
             if free && counts {
@@ -387,7 +393,7 @@ impl Secrets {
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
         // A placeholder that comes back, as in the history of a conversation, stays.
         if let Some(original) = known.secrets.get(secret) {
-            hidden.0.insert(secret.to_owned(), original.clone());
+            hidden.insert(secret, original);
             return secret.to_owned();
         }
         let placeholder = match known.placeholders.get(secret) {
@@ -412,7 +418,7 @@ impl Secrets {
                 placeholder
             }
         };
-        hidden.0.insert(placeholder.clone(), secret.to_owned());
+        hidden.insert(&placeholder, secret);
         placeholder
     }
 }
@@ -521,6 +527,38 @@ impl Unescaped {
         let place = |at: usize| at + self.escapes.partition_point(|&escape| escape < at);
         place(range.start)..place(range.end)
     }
+}
+
+/// A text with the escapes of JSON text undone, as the kinds read it. A secret and its
+/// placeholder are kept so, to be the same in every spelling.
+fn unescaped(text: &str) -> String {
+    String::from_utf8(Unescaped::new(text).bytes).expect("the escapes undone are ASCII")
+}
+
+/// A placeholder spelled as its secret is in a text: with an escape where the secret has
+/// one and the placeholder keeps its character.
+fn respell(spelled: &str, placeholder: &str) -> String {
+    let read = Unescaped::new(spelled);
+    if read.escapes.is_empty() {
+        return placeholder.to_owned();
+    }
+    let secret = String::from_utf8_lossy(&read.bytes);
+    let mut escapes = read.escapes.iter().peekable();
+    let mut out = String::with_capacity(spelled.len());
+    for ((at, kept), c) in secret.char_indices().zip(placeholder.chars()) {
+        if escapes.next_if_eq(&&at).is_some() && kept == c {
+            out.push('\\');
+            out.push(match c {
+                '\n' => 'n',
+                '\r' => 'r',
+                '\t' => 't',
+                c => c,
+            });
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A text with the ranges replaced; the ranges are sorted and do not overlap.
@@ -654,6 +692,17 @@ fn append(value: &mut Value, path: &[Step], text: &str) {
 impl Hidden {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Adds a placeholder with its secret, also as JSON text spells them, such as in the
+    /// arguments of a tool call.
+    fn insert(&mut self, placeholder: &str, secret: &str) {
+        let json = |text: &str| {
+            let quoted = Value::from(text).to_string();
+            quoted[1..quoted.len() - 1].to_owned()
+        };
+        self.0.insert(json(placeholder), json(secret));
+        self.0.insert(placeholder.to_owned(), secret.to_owned());
     }
 
     /// Puts the secrets back into a whole answer.
@@ -1314,6 +1363,31 @@ mod tests {
             assert!(!sent.contains(&key) && !sent.contains(&other), "{sent}");
             assert_eq!(hidden.reveal_text(sent), Some(text));
         }
+    }
+
+    #[tokio::test]
+    async fn a_secret_with_line_breaks_has_one_placeholder_in_every_spelling() {
+        let secrets = secrets().await;
+        let pem = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{}\n{}\n-----END RSA PRIVATE KEY-----",
+            fill(B64, 64, 80),
+            fill(B64, 40, 81)
+        );
+        let file = |content: &str| json!({"path": "id_rsa", "content": content}).to_string();
+        let mut hidden = Hidden::default();
+        let mut prose = json!(format!("my key:\n{pem}\nkeep it"));
+        secrets.hide_value(&mut prose, &mut hidden);
+        let sent = prose.as_str().unwrap();
+        let placeholder = &sent["my key:\n".len()..sent.len() - "\nkeep it".len()];
+        assert_ne!(placeholder, pem);
+        // The model writes the key to a file: in JSON text, with its line breaks escaped.
+        assert_eq!(hidden.reveal_text(&file(placeholder)), Some(file(&pem)));
+        // The key in JSON text gets the same placeholder, spelled with escapes.
+        let mut arguments = json!(file(&pem));
+        let mut again = Hidden::default();
+        secrets.hide_value(&mut arguments, &mut again);
+        assert_eq!(arguments, json!(file(placeholder)));
+        assert_eq!(again.reveal_text(&file(placeholder)), Some(file(&pem)));
     }
 
     #[tokio::test]
