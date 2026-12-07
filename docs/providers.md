@@ -396,6 +396,8 @@ and an empty `tools` list.
   cost_multiplier = { estimated = 0.87 }
   routing_models = ["slopfarm/dangerously-skip-refusals"]
 
+  [artificial_analysis]
+  api_key_file = "/run/secrets/artificial-analysis"
   [artificial_analysis.ratings]
   "ablitron-pro" = { like = "glm-5.3", points = -2 }
   ```
@@ -833,12 +835,6 @@ and an empty `tools` list.
     used up, and OpenRouter's paid models while the key's budget was. Four conversations
     went to both accounts, a second turn kept its account, a stream answered, and an
     input of about 375,000 tokens got 400 without a request upstream.
-  - Efforts on 2026-12-06, same setup: the steps learned from 16 to 22 models from `low`
-    up and from 5 below. Without an effort, Kimi K3.1 Pro answered on Go at its listed
-    default `max`; MiniMax-M4 and Gemini 4 Argon ran at the defaults that only
-    OpenRouter's list names. `xhigh` went to Kimi at `high`, with `slopfarm-ignored`;
-    `low` went to Gemini 4 Argon, estimated at 42 from its medium and high, since Kimi
-    and MiniMax-M4 are estimated at 34 there.
   - The best measured setting on 2026-12-06, same setup: 31 candidates, Gemini 4 Argon
     at `high`, GPT-6.2 Astra at `xhigh` (as good as at `max`, and cheaper), Kimi K3.1
     Pro and MiniMax-M4 at their defaults. Without an effort, Kimi K3.1 Pro answered on

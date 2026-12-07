@@ -153,6 +153,7 @@ smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
 
 # Without clients, the API is open. With clients, each request needs a client's key.
 [clients.alice]                             # key created in <state>/keys/alice
+# alice may use the routing models alone, which need [artificial_analysis] (below).
 [clients.bob]
 key_file = "/run/secrets/slopfarm-bob"      # created if it does not exist
 models = ["fast", "ollama/*"]               # default: the routing models, slopfarm/*
@@ -171,7 +172,8 @@ smart = { "1m" = 1, "10m" = 5 }
 "openrouter/*" = { "1d" = 20 }              # shared by all models that match
 fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of refusing
 
-[budgets.upstream]                          # OpenCode Go's own limits, for each account
+[budgets.upstream]
+# OpenCode Go's own limits, for each account.
 "go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 "go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 "openlux/*" = { "1d" = 1 }                  # at most 1 USD a day
