@@ -318,7 +318,8 @@ its model. Models past a limit their provider reports, past an upstream budget o
 cooling down come last, and are skipped like the targets of an alias.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
-and the provider takes, the one with the highest score, the cheaper of two. Artificial
+and the provider takes, the one with the highest score, the cheaper of two. Settings
+that the latest list dropped count only for a model that it no longer lists. Artificial
 Analysis names the effort of a setting, such as `Gemini 4 Argon (High)`; a name without
 one is the model's default, `Non-reasoning` is the effort `none`, and a setting no
 request can ask for, such as `Reasoning`, does not count. A provider takes the efforts

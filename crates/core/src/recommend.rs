@@ -158,12 +158,18 @@ fn score(benchmark: &Benchmark) -> f64 {
     benchmark.intelligence.unwrap_or(f64::NEG_INFINITY)
 }
 
-/// The benchmarks by model key, with the effort of the setting each measured.
+/// The benchmarks by model key, with the effort of the setting each measured: those of
+/// the latest list, else those listed before.
 fn by_model(benchmarks: &[Benchmark]) -> HashMap<String, Vec<(&Benchmark, Option<ReasoningEffort>)>> {
     let mut models: HashMap<_, Vec<_>> = HashMap::new();
     for b in benchmarks {
         if let Some((key, effort)) = measured(&b.name, &b.slug) {
             models.entry(key).or_default().push((b, effort));
+        }
+    }
+    for measured in models.values_mut() {
+        if measured.iter().any(|(b, _)| b.current) {
+            measured.retain(|(b, _)| b.current);
         }
     }
     models
@@ -1078,14 +1084,21 @@ mod tests {
             // As good at xhigh as at max, and cheaper.
             benchmark("GPT-6.2 Astra (Xhigh)", "gpt-6-2-astra-xhigh", 62.0, 2.52, (2.0, 16.0)),
             benchmark("GPT-6.2 Astra (Max)", "gpt-6-2-astra", 62.0, 4.0, (2.0, 16.0)),
-            benchmark("Gemini 4 Argon (High)", "gemini-4-argon", 51.0, 7.06, (4.0, 20.0)),
-            benchmark(
-                "Gemini 4 Argon (Medium)",
-                "gemini-4-argon-medium",
-                48.0,
-                8.63,
-                (4.0, 20.0),
-            ),
+            // A model no longer listed counts as it was.
+            Benchmark {
+                current: false,
+                ..benchmark("Gemini 4 Argon (High)", "gemini-4-argon", 51.0, 7.06, (4.0, 20.0))
+            },
+            Benchmark {
+                current: false,
+                ..benchmark(
+                    "Gemini 4 Argon (Medium)",
+                    "gemini-4-argon-medium",
+                    48.0,
+                    8.63,
+                    (4.0, 20.0),
+                )
+            },
             benchmark(
                 "GPT-6.1 Terra (Non-reasoning)",
                 "gpt-6-1-terra-non-reasoning",
@@ -1095,6 +1108,12 @@ mod tests {
             ),
             benchmark("GPT-6.1 Terra (High)", "gpt-6-1-terra-high", 40.0, 0.26, (0.4, 1.6)),
             benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
+            // No longer listed: the setting that is counts.
+            Benchmark {
+                id: "kimi-k3-1-pro-max".into(),
+                current: false,
+                ..benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 48.0, 3.0, (2.0, 10.0))
+            },
         ];
         let seller = |provider: &str, offers| Seller {
             provider: provider.into(),
