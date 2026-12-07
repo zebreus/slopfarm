@@ -11,8 +11,9 @@
 # else to stdout.
 # log = "info"
 
-# Secrets in requests, such as API keys, reach providers only as placeholders of the
-# same format, and answers get them back. The database keeps the replacements.
+# Secrets that slopfarm finds in requests, such as API keys, reach providers only as
+# placeholders of the same format, and answers get them back. The database keeps the
+# replacements.
 # hide_secrets = true
 
 # The database: one record per request, with each provider it went to, and for a while

@@ -60,36 +60,55 @@ the provider lacks and names them in the `slopfarm-ignored` header. It refuses t
 with `unsupported_feature`, or tries the next provider of an alias.
 [docs/providers.md](docs/providers.md) has the details and the sources.
 
-Secrets in requests never reach a provider. slopfarm finds API keys, tokens, private
-keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI, OpenRouter,
-GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana, Sentry, npm,
-PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files, `.netrc`, JSON or YAML
-settings, bearer tokens and more. The list is
-[crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the rules
-of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). JSON text, such as
-the arguments of a tool call, is read with its escapes undone, so the secrets of a
+slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
+private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,
+OpenRouter, GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana,
+Sentry, npm, PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files and shell
+variables, `.netrc`, `curl -u`, quoted JSON or YAML settings, bearer tokens and more. The
+list is [crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the
+rules of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). JSON text, such
+as the arguments of a tool call, is read with its escapes undone, so the secrets of a
 `.env` or settings file that a tool call writes are found as in the file.
+
+Most kinds find a secret by its shape, such as `ghp_` and 36 letters and digits. Others
+find it by the words around it, such as `DB_PASSWORD=` or `postgres://app:…@`. Once
+found, a secret is hidden wherever it appears, in the same request and in later ones,
+also where nothing around it tells that it is one: the model often repeats a secret
+that it read, in its answer or in a command. A secret has at least 8 characters.
+Shorter values, such as `dev` in `postgres://app:dev@db`, stay, since their
+placeholders would be in ordinary words.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then at least
 20 letters and digits in a row. API ids such as `call_…` and some names of hashes look
 the same. In text they are hidden too and put back like keys, and the dashboard counts
 them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
-stays visible, since it looks like base64 data. A password or token that holds such a
+is not found there, since it looks like base64 data. A password or token that holds such a
 key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
 just a key after lowercase words, which may hold digits, the words stay visible, such as
-`my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named `name`, `id`, `parameters`
-or `schema`, or ending in `_id`, are not searched: they hold names, ids and the JSON
-schemas of tools and answers, which the provider must find as they are.
+`my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named `name`, `id`, `url`, `data`
+or `file_data`, or ending in `_id`, are not searched, nor data URLs, the property names
+that a JSON schema requires, its `$ref` and its `pattern`. They hold names, ids, URLs of
+images and data, which the provider must find or fetch as they are. The rest of a
+schema, such as descriptions and defaults, is searched.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays; the rest comes
-from the secret through HMAC-SHA256, so a secret always gets the same placeholder. The
-model works with the placeholder as with a real key. slopfarm puts the secret back into
-the answer: into text, tool call arguments and streams, also when a placeholder is split
-over chunks. The database keeps the replacements and the key of the hash, and only its
-owner can read it. Image URLs pass as they are, since they must be fetched. Turn hiding
-off with `hide_secrets = false`.
+from the secret through HMAC-SHA256, so a secret gets the same placeholder in every
+request and context, and prompt caching keeps working. The model works with the
+placeholder as with a real key. slopfarm puts the secret back into the answer: into
+text, tool call arguments and streams, also when a placeholder is split over chunks.
+The database keeps the replacements and the key of the hash, and only its owner can
+read it. Turn hiding off with `hide_secrets = false`.
+
+Some secrets still reach a provider: those that no kind finds and that were not found
+before. Such are unquoted YAML values (`password: …`), headers and flags in commands
+(`-H "X-API-Key: …"`, `mysql -p…`), and keys of unnamed providers whose random part
+`-` or `_` splits into runs of fewer than 20 letters and digits. A secret with a line
+break, quote or backslash, such as a PEM private key, is spelled differently in JSON
+text, and each spelling counts as a secret of its own: it has its own placeholder, it is
+hidden anywhere only once found in that spelling, and a placeholder that the model
+writes in the other spelling is not put back.
 
 The [types](crates/types) cover every property of OpenAI's
 [OpenAPI description](https://github.com/openai/openai-openapi). A test parses samples
@@ -436,7 +455,7 @@ Past `body_limit_mb` of chunks, 2000 if not set, slopfarm deletes the bodies of 
 oldest tenth of the requests until the rest fits, and then the chunks that no body needs
 any more, at start and every hour. The dashboard shows how much room the bodies take;
 a click on a request shows its attempts and bodies. The bodies on the consumer's side
-hold the secrets that providers never see.
+hold the secrets that slopfarm hides from providers.
 
 The database's schema grows by migrations, SQL files in
 [`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.
