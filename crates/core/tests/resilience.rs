@@ -468,6 +468,9 @@ async fn stored_completions_go_to_the_provider_that_made_them() {
         )
         .await;
     assert_eq!(json(response).await["id"], id.as_str());
+    let beyond = format!("/v1/chat/completions/{id}/../../responses");
+    let response = setup.call(Method::POST, &beyond, Some(&alice), Body::empty()).await;
+    assert!(text(response).await.contains("unknown endpoint"), "no other endpoint");
     let seen = setup.mock.stored.lock().unwrap().clone();
     assert_eq!(
         seen,

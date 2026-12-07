@@ -89,10 +89,13 @@ pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S
             "/v1/chat/completions",
             post(generate::<S, ChatRequest>).get(stored::<S>),
         )
+        // Only a stored completion and its messages, so that no path through an ID
+        // reaches other endpoints of the provider.
         .route(
-            "/v1/chat/completions/{*path}",
+            "/v1/chat/completions/{id}",
             get(stored::<S>).post(stored::<S>).delete(stored::<S>),
         )
+        .route("/v1/chat/completions/{id}/messages", get(stored::<S>))
         .route("/v1/completions", post(generate::<S, CompletionRequest>))
         .route("/v1/models", get(models::<S>))
         .route("/v1/models/{*model}", get(model::<S>))
