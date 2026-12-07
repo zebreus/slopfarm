@@ -148,7 +148,8 @@ impl Normalize for Completion {
 }
 
 /// Puts cached prompt tokens where OpenAI reports them: Together has sent them flat as
-/// `cached_tokens`, DeepSeek as `prompt_cache_hit_tokens`. A request that OpenCode Go's
+/// `cached_tokens`, DeepSeek as `prompt_cache_hit_tokens`. Ablitron reports cache writes
+/// as `created_cache_tokens` (seen live on 2026-12-07). A request that OpenCode Go's
 /// subscription covers costs its share of the subscription, which OpenCode reports as
 /// `opencode.allowance`, with a `cost` of 0.
 fn normalize_usage(usage: &mut Usage) {
@@ -163,6 +164,9 @@ fn normalize_usage(usage: &mut Usage) {
         details.cached_tokens = ["cached_tokens", "prompt_cache_hit_tokens"]
             .iter()
             .find_map(|key| usage.extra.get(*key).and_then(Value::as_u64));
+    }
+    if let Some(written) = details.extra.remove("created_cache_tokens") {
+        details.cache_write_tokens = details.cache_write_tokens.or(written.as_u64());
     }
     if *details == Default::default() {
         usage.prompt_tokens_details = None;
@@ -338,6 +342,12 @@ mod tests {
                 Some(4)
             );
         }
+        let usage = json!({"prompt_tokens": 9, "prompt_tokens_details": {"created_cache_tokens": 5}});
+        let mut written: ChatCompletion =
+            serde_json::from_value(json!({"id": "x", "choices": [], "usage": usage})).unwrap();
+        written.normalize(&mut ());
+        let details = written.usage.unwrap().prompt_tokens_details.unwrap();
+        assert_eq!((details.cache_write_tokens, details.extra.len()), (Some(5), 0));
         let mut plain: ChatCompletion =
             serde_json::from_value(json!({"id": "x", "choices": [], "usage": {"prompt_tokens": 1}})).unwrap();
         plain.normalize(&mut ());

@@ -351,8 +351,9 @@ and an empty `tools` list.
   may still reason, hidden but charged; with small limits (80 and 600 tokens seen) that
   reasoning can use up the whole limit and leave no content.
   Streams always end with a usage chunk, which slopfarm passes on only when asked.
-  Caching is automatic, cached input at a tenth of the input price. Answers report no
-  cost; slopfarm estimates it from the published prices in
+  Caching is automatic, cached input at a tenth of the input price. Answers report cache
+  writes as `prompt_tokens_details.created_cache_tokens`, which slopfarm reads as cache
+  writes (seen live on 2026-12-07). Answers report no cost; slopfarm estimates it from the published prices in
   [`prices.toml`](../crates/core/src/prices.toml).
 - Plans (Starter 20 USD a month, Pro 90, Max 180) count usage at those prices against a
   5-hour window, a week and a month, each starting with the first request. On Starter
