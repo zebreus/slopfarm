@@ -213,7 +213,7 @@ impl Known {
         self.finder.get_or_init(|| {
             AhoCorasick::builder()
                 .match_kind(MatchKind::LeftmostLongest)
-                .build(self.placeholders.keys().filter(|secret| secret.len() >= LEAST))
+                .build(self.placeholders.keys())
                 .expect("the secrets fit an automaton")
         })
     }
@@ -258,12 +258,10 @@ impl Secrets {
     }
 
     /// Puts back the secret of every placeholder ever made, for answers that are not
-    /// to one request, such as stored completions. Short placeholders of earlier
-    /// versions stay, as they would be in ordinary words.
+    /// to one request, such as stored completions.
     pub(crate) fn reveal_body(&self, body: Bytes) -> Bytes {
         let mut every = Hidden::default();
-        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
-        for (placeholder, secret) in known.secrets.iter().filter(|(p, _)| p.len() >= LEAST) {
+        for (placeholder, secret) in &self.known.read().unwrap_or_else(PoisonError::into_inner).secrets {
             every.insert(placeholder, secret);
         }
         rewrite_body(body, |value| rewrite(value, |text| every.reveal_text(text)))
@@ -1676,11 +1674,6 @@ mod tests {
             assert!(!secrets.hide_value(&mut json!(text), &mut hidden), "{text}");
             assert!(hidden.is_empty(), "an answer of ordinary words stays: {text}");
         }
-        // Short ones that earlier versions made are neither hidden nor put back anywhere.
-        secrets.known.write().unwrap().insert("for".into(), "dev".into());
-        assert!(!secrets.hide_value(&mut json!("a dev server"), &mut Hidden::default()));
-        let body = Bytes::from(json!({"content": "for you"}).to_string());
-        assert_eq!(secrets.reveal_body(body.clone()), body);
     }
 
     #[tokio::test]

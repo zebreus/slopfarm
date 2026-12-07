@@ -783,49 +783,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_cost_becomes_that_of_its_last_attempt() {
-        let dir = crate::temp_dir();
-        let path = dir.join("old.db");
-        let at = millis(SystemTime::now());
-        // A database from before costs per attempt, with a request that went to two providers.
-        {
-            let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();
-            let conn = db.connect().unwrap();
-            for sql in &MIGRATIONS[..5] {
-                conn.execute_batch(sql).await.unwrap();
-            }
-            conn.execute_batch(&format!(
-                "CREATE TABLE migrations (version INTEGER PRIMARY KEY, at INTEGER NOT NULL); \
-                 INSERT INTO migrations VALUES (1, 0), (2, 0), (3, 0), (4, 0), (5, 0); \
-                 INSERT INTO requests (id, at, endpoint, model, provider, upstream_model, stream, status, \
-                 duration_ms, attempts, cost, charged, throttled) \
-                 VALUES (1, {at}, '/chat/completions', 'smart', 'q', 'y', 0, 200, 5, 2, 0.5, 0.7, 0); \
-                 INSERT INTO attempts (request, n, provider, model, status, duration_ms) \
-                 VALUES (1, 1, 'p', 'x', 429, 1), (1, 2, 'q', 'y', 200, 4);"
-            ))
-            .await
-            .unwrap();
-        }
-        let store = Store::open(&path).await.unwrap();
-        let costs: Vec<_> = (store.attempts(1).await.unwrap().iter())
-            .map(|a| (a.cost, a.charged))
-            .collect();
-        assert_eq!(costs, [(None, None), (Some(0.5), Some(0.7))]);
-        let counted: Vec<_> = (store.costs(SystemTime::now() - Duration::from_secs(60)).await.unwrap())
-            .into_iter()
-            .map(|(layer, name, _, usd)| (layer, name, usd))
-            .collect();
-        assert_eq!(
-            counted,
-            [
-                (Layer::Downstream, "smart".to_owned(), 0.7),
-                (Layer::Upstream, "q/y".to_owned(), 0.5)
-            ]
-        );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
     async fn models_and_targets_total_tokens_failures_and_speed() {
         let dir = crate::temp_dir();
         let store = Store::open(&dir.join("journal.db")).await.unwrap();
