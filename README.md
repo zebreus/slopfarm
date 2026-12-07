@@ -104,8 +104,8 @@ marker inside it, such as `T3BlbkFJ` in OpenAI keys. The rest comes from the sec
 through HMAC-SHA256, so a secret gets the same placeholder in every request and
 context, and prompt caching keeps working. That includes JSON text, which spells a line
 break, quote or backslash with an escape, as for a PEM private key in the arguments of
-a tool call. The characters come from the alphabet that the kind names, such as base64
-for OpenAI keys. Otherwise a digit stays a digit and a letter a letter of the same
+a tool call. The characters come from the alphabet that the kind names, such as URL-safe
+base64 for OpenAI keys. Otherwise a digit stays a digit and a letter a letter of the same
 case, from those that every alphabet of keys the secret fits has: hex, base32, bech32,
 base58 and base62. So the placeholder of an age key has no `B`, `I`, `O` or `1`
 either. The secret's own letters are not used, since a short secret would give them

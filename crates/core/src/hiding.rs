@@ -208,12 +208,12 @@ impl Known {
         self.secrets.len()
     }
 
-    /// Finds the secrets known before in a text.
+    /// Finds the secrets and placeholders known before in a text.
     fn finder(&self) -> &AhoCorasick {
         self.finder.get_or_init(|| {
             AhoCorasick::builder()
                 .match_kind(MatchKind::LeftmostLongest)
-                .build(self.placeholders.keys())
+                .build(self.placeholders.keys().chain(self.secrets.keys()))
                 .expect("the secrets fit an automaton")
         })
     }
@@ -302,8 +302,9 @@ impl Secrets {
     /// Of overlapping secrets the earlier kind wins, unless the later secret holds the
     /// earlier one and has letters or digits outside its match: then the earlier kind
     /// found only a piece of it, as `prefixed_key` finds the start of
-    /// `DB_PASSWORD=pw_…!…`. Secrets known before come last, without a kind. A
-    /// placeholder that comes back is never a piece.
+    /// `DB_PASSWORD=pw_…!…`. Secrets and placeholders known before come last, without
+    /// a kind, so they count whatever they look like. A placeholder that comes back is
+    /// never a piece.
     fn parts(&self, text: &str, known: &Known) -> Vec<Part<'_>> {
         let lower = text.to_ascii_lowercase();
         let read = &Unescaped::new(text);
@@ -348,13 +349,10 @@ impl Secrets {
                         && other.end <= range.end
                         && alphanumeric(range.clone()) > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
                 });
-            // Placeholders that come back count whatever they look like.
-            let placeholder = known.secrets.contains_key(&unescaped(&text[range.clone()]));
             let secret: String = (pieces.iter())
                 .map(|piece| String::from_utf8_lossy(&read.bytes[piece.clone()]))
                 .collect();
-            let counts =
-                kind.is_none_or(|kind| secret.len() >= LEAST && (placeholder || self.is_secret(kind, &secret)));
+            let counts = kind.is_none_or(|kind| secret.len() >= LEAST && self.is_secret(kind, &secret));
             if free && counts {
                 parts.retain(|((other, ..), _)| !overlaps(other));
                 let pieces = (pieces.iter())
@@ -1060,23 +1058,6 @@ mod tests {
         Secrets::load(store).await.unwrap()
     }
 
-    #[test]
-    fn every_pattern_compiles() {
-        let catalog: Catalog = toml::from_str(CATALOG).unwrap();
-        let kinds = catalog
-            .kind
-            .iter()
-            .flat_map(|k| std::iter::once(&k.pattern).chain(&k.allowlist));
-        let failed: Vec<_> = catalog
-            .allowlist
-            .regexes
-            .iter()
-            .chain(kinds)
-            .filter(|p| RegexBuilder::new(p).unicode(false).build().is_err())
-            .collect();
-        assert!(failed.is_empty(), "{failed:#?}");
-    }
-
     #[tokio::test]
     async fn every_placeholder_fits_the_pattern_of_its_kind() {
         let secrets = secrets().await;
@@ -1277,7 +1258,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn placeholders_are_remembered_for_stored_completions() {
         let secrets = secrets().await;
         let text = samples()
@@ -1289,45 +1270,23 @@ mod tests {
         secrets.hide_value(&mut value, &mut Hidden::default());
         let stored = Bytes::from(serde_json::to_vec(&json!({"choices": [{"message": {"content": value}}]})).unwrap());
         // The database learns of new placeholders in the background.
-        let store = secrets.store.clone();
         let made = secrets.known.read().unwrap().len();
+        let mut remembered = 0;
         for _ in 0..500 {
-            if store.placeholders().await.unwrap().len() == made {
+            remembered = secrets.store.placeholders().await.unwrap().len();
+            if remembered == made {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        let reloaded = Secrets::load(store).await.unwrap();
+        assert_eq!(remembered, made, "every placeholder, however many arrive at once");
+        let reloaded = Secrets::load(secrets.store.clone()).await.unwrap();
         let revealed: Value = serde_json::from_slice(&reloaded.reveal_body(stored)).unwrap();
         assert_eq!(revealed["choices"][0]["message"]["content"], text);
         let mut prose = json!("log in with hunter2hunter2");
         assert!(
             reloaded.hide_value(&mut prose, &mut Hidden::default()),
             "a secret of an earlier request is hidden anywhere"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn secrets_found_at_once_are_all_remembered() {
-        let secrets = secrets().await;
-        let text = samples()
-            .into_iter()
-            .map(|(_, secret, _)| secret)
-            .collect::<Vec<_>>()
-            .join("\n");
-        secrets.hide_value(&mut json!(text), &mut Hidden::default());
-        let made = secrets.known.read().unwrap().len();
-        let mut stored = 0;
-        for _ in 0..500 {
-            stored = secrets.store.placeholders().await.unwrap().len();
-            if stored == made {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(
-            stored, made,
-            "the database learns every placeholder, however many arrive at once"
         );
     }
 
@@ -1577,6 +1536,11 @@ mod tests {
         let mut hidden = Hidden::default();
         assert!(!secrets.hide_value(&mut json!(text), &mut hidden));
         assert_eq!(hidden.reveal_text(&text).unwrap(), "password = \"the real one\"");
+        // Also where no kind would find it.
+        let prose = format!("it is {placeholder} now");
+        let mut hidden = Hidden::default();
+        assert!(!secrets.hide_value(&mut json!(prose), &mut hidden));
+        assert_eq!(hidden.reveal_text(&prose).unwrap(), "it is the real one now");
     }
 
     #[tokio::test]

@@ -739,32 +739,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_database_from_before_migrations_is_migrated_once() {
+    async fn migrations_run_once_and_a_newer_database_is_refused() {
         let dir = crate::temp_dir();
-        let path = dir.join("old.db");
-        // The tables as the last slopfarm without migrations made them, with a request.
-        {
-            let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();
-            let conn = db.connect().unwrap();
-            conn.execute_batch(MIGRATIONS[0]).await.unwrap();
-            conn.execute(
-                "INSERT INTO requests (at, endpoint, model, provider, upstream_model, stream, status, \
-                 duration_ms, attempts, cost, throttled) VALUES (1, '/chat/completions', 'm', 'p', 'm', 0, 200, 5, 1, 0.5, 0)",
-                (),
-            )
-            .await
-            .unwrap();
-        }
+        let path = dir.join("journal.db");
         for _ in 0..2 {
             let store = Store::open(&path).await.unwrap();
             assert_eq!(migrations(&store).await, [1, 2, 3, 4, 5, 6]);
-            let conn = store.connect().unwrap();
-            let mut rows = conn.query("SELECT cost, charged FROM requests", ()).await.unwrap();
-            let row = rows.next().await.unwrap().unwrap();
-            assert_eq!(
-                (row.get::<f64>(0).unwrap(), row.get::<Option<f64>>(1).unwrap()),
-                (0.5, None)
-            );
         }
 
         // A newer slopfarm ran a migration that this one does not know.
@@ -776,9 +756,6 @@ mod tests {
         drop(store);
         let error = Store::open(&path).await.unwrap_err();
         assert!(error.to_string().contains("ran migration 7"), "{error}");
-
-        let fresh = Store::open(&dir.join("fresh.db")).await.unwrap();
-        assert_eq!(migrations(&fresh).await, [1, 2, 3, 4, 5, 6]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

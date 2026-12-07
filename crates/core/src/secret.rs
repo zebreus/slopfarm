@@ -63,7 +63,7 @@ impl<T> Watched<T> {
     }
 
     fn refresh(&self, now: bool) -> (Arc<T>, bool) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = crate::lock(&self.state);
         if !now && state.checked.elapsed() < CHECK_INTERVAL {
             return (state.value.clone(), false);
         }
