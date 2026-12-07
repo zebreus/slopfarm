@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, events, json, serve, sse, temp_dir, text};
+use common::{Setup, artificial_analysis, benchmark, events, json, serve, sse, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -145,16 +145,13 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let mut benchmarks = benchmarks();
     let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
     benchmarks.as_array_mut().unwrap().push(glm);
-    let aa = serve(artificial_analysis(benchmarks)).await;
+    let (dir, aa) = artificial_analysis(benchmarks).await;
     let go = serve(go("go-1", false, seen.clone())).await;
     let models = ["ablitron-pro", "ablitron-core"];
     let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
     let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
     let config = format!(
-        r#"
-        [artificial_analysis]
-        api_key_file = "$DIR/aa.key"
-        base_url = "{}/api/v2"
+        r#"{aa}
         [artificial_analysis.ratings]
         "ablitron-pro" = {{ like = "glm-5.3", points = -2 }}
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
@@ -172,11 +169,8 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         "ablitron/*" = {{ input = 3.9, output = 6.5 }}
         {more}
         "#,
-        aa.trim_end_matches("/v1"),
         go.trim_end_matches("/v1"),
     );
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     (Setup::new(seen, dir, &config).await, lists)
 }
 
@@ -187,16 +181,12 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
 async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Seen> {
     let seen = Seen::default();
     let base = |url: String| url.trim_end_matches("/v1").to_owned();
-    let aa = base(serve(artificial_analysis(aa)).await);
+    let (dir, aa) = artificial_analysis(aa).await;
     let go1 = base(serve(go("go-1", used_up.contains(&"go-1"), seen.clone())).await);
     let go2 = base(serve(go("go-2", used_up.contains(&"go-2"), seen.clone())).await);
     let router = serve(openrouter(free, seen.clone())).await;
     let config = format!(
-        r#"
-        [artificial_analysis]
-        api_key_file = "$DIR/aa.key"
-        base_url = "{aa}/api/v2"
-
+        r#"{aa}
         [providers.go-1]
         base_url = "{go1}/inference/go/openai/v1"
         dialect = "opencode"
@@ -217,8 +207,6 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Se
         "slopfarm/recommended-option" = {{ "1d" = {budget} }}
         "#
     );
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     let setup = Setup::new(seen, dir, &config).await;
     // What the providers report about their limits, as a running gateway would know it.
     setup.limits.status().await;
@@ -394,13 +382,10 @@ async fn plain(settings: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
-    let aa = serve(artificial_analysis(json!([minimax, kimi]))).await;
+    let (dir, aa) = artificial_analysis(json!([minimax, kimi])).await;
     let go = serve(go("go-1", false, seen.clone())).await;
     let config = format!(
-        r#"
-        [artificial_analysis]
-        api_key_file = "$DIR/aa.key"
-        base_url = "{}/api/v2"
+        r#"{aa}
         [providers.plain]
         base_url = "{}/inference/go/openai/v1"
         plan = true
@@ -408,11 +393,8 @@ async fn plain(settings: &str) -> Setup<Seen> {
         [budgets.downstream]
         "slopfarm/recommended-option" = {{ "1d" = 1 }}
         "#,
-        aa.trim_end_matches("/v1"),
         go.trim_end_matches("/v1"),
     );
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     Setup::new(seen, dir, &config).await
 }
 
@@ -451,7 +433,7 @@ async fn the_next_target_runs_at_its_own_best_setting() {
     // On a plan, Kimi at max costs the least per task, then MiniMax-M4 at its default.
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
-    let aa = serve(artificial_analysis(json!([kimi, minimax]))).await;
+    let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
     let mock = seen.clone();
     // Kimi fails.
@@ -467,19 +449,13 @@ async fn the_next_target_runs_at_its_own_best_setting() {
         .route("/v1/models", get(move || async move { axum::Json(models) }))
         .route("/v1/chat/completions", post(chat));
     let config = format!(
-        r#"
-        [artificial_analysis]
-        api_key_file = "$DIR/aa.key"
-        base_url = "{}/api/v2"
+        r#"{aa}
         [providers.plain]
         base_url = "{}"
         plan = true
         "#,
-        aa.trim_end_matches("/v1"),
         serve(provider).await,
     );
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     let setup = Setup::new(seen, dir, &config).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -495,24 +471,18 @@ async fn the_next_target_runs_at_its_own_best_setting() {
 #[tokio::test]
 async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();
-    let aa = serve(artificial_analysis(benchmarks())).await;
+    let (dir, aa) = artificial_analysis(benchmarks()).await;
     let go = serve(go("go-1", false, seen.clone())).await;
     let config = |go: &str| {
         format!(
-            r#"
-            [artificial_analysis]
-            api_key_file = "$DIR/aa.key"
-            base_url = "{}/api/v2"
+            r#"{aa}
             [providers.go-1]
             base_url = "{}/inference/go/openai/v1"
             dialect = "opencode"
             "#,
-            aa.trim_end_matches("/v1"),
             go.trim_end_matches("/v1"),
         )
     };
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     let candidates = |setup: &Setup<Seen>| {
         let recommended = setup.router(RECOMMENDED).clone();
         async move {

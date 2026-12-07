@@ -8,9 +8,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
 use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -97,27 +96,19 @@ async fn config() -> String {
     config
 }
 
-async fn ask(setup: &Setup<()>, model: &str, stream: bool) -> Response {
-    let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
-    let (parts, body) = setup.post(None, &body).await.into_parts();
-    // Reading the whole answer finishes the request, which charges its cost.
-    let bytes = body.collect().await.unwrap().to_bytes();
-    Response::from_parts(parts, Body::from(bytes))
-}
-
 #[tokio::test]
 async fn budgets_refuse_requests_once_used_up() {
     let config = config().await;
     let setup = Setup::new((), temp_dir(), &config).await;
 
     // 1000 tokens at 100 and 1000 at 400 USD per million: 0.50 USD a request.
-    assert_eq!(ask(&setup, "mock/m", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("mock/m", false).await.status(), StatusCode::OK);
     assert_eq!(
-        ask(&setup, "mock/m", true).await.status(),
+        setup.complete("mock/m", true).await.status(),
         StatusCode::OK,
         "streamed requests count too"
     );
-    let refused = ask(&setup, "mock/m", false).await;
+    let refused = setup.complete("mock/m", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let retry: u64 = refused.headers()[header::RETRY_AFTER]
         .to_str()
@@ -133,27 +124,27 @@ async fn budgets_refuse_requests_once_used_up() {
         "{message}"
     );
     assert_eq!(
-        ask(&setup, "mock/other", false).await.status(),
+        setup.complete("mock/other", false).await.status(),
         StatusCode::OK,
         "other models have no budget"
     );
 
     // The router reports 0.75 USD a request, without a price.
-    assert_eq!(ask(&setup, "router/a", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("router/a", false).await.status(), StatusCode::OK);
     assert_eq!(
-        ask(&setup, "router/b", true).await.status(),
+        setup.complete("router/b", true).await.status(),
         StatusCode::OK,
         "the budget is shared"
     );
     assert_eq!(
-        ask(&setup, "router/c", false).await.status(),
+        setup.complete("router/c", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
 
     // A target that a budget counts, but that has no price, is a mistake in the
     // configuration: requests fail, rather than go to the next target of an alias.
     for model in ["unpriced/m", "unpriced/u", "careful", "onward"] {
-        let unpriced = ask(&setup, model, false).await;
+        let unpriced = setup.complete(model, false).await;
         assert_eq!(unpriced.status(), StatusCode::INTERNAL_SERVER_ERROR, "{model}");
         let message = json(unpriced).await["error"]["message"].as_str().unwrap().to_owned();
         assert!(message.contains("[prices]"), "{message}");
@@ -161,9 +152,9 @@ async fn budgets_refuse_requests_once_used_up() {
 
     // A target past its own budget is skipped: the alias falls back to its next target,
     // and a request for the target itself is refused.
-    assert_eq!(ask(&setup, "fallback", false).await.status(), StatusCode::OK);
-    assert_eq!(ask(&setup, "fallback", true).await.status(), StatusCode::OK);
-    let refused = ask(&setup, "mock/up", false).await;
+    assert_eq!(setup.complete("fallback", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("fallback", true).await.status(), StatusCode::OK);
+    let refused = setup.complete("mock/up", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let message = json(refused).await["error"]["message"].as_str().unwrap().to_owned();
     assert!(
@@ -173,22 +164,22 @@ async fn budgets_refuse_requests_once_used_up() {
 
     // MiniMax publishes its prices: 0.80 and 3.10 USD per million tokens, here counted
     // at half, 0.00195 USD a request.
-    assert_eq!(ask(&setup, "plan/MiniMax-M4", false).await.status(), StatusCode::OK);
-    assert_eq!(ask(&setup, "plan/MiniMax-M4", true).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("plan/MiniMax-M4", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("plan/MiniMax-M4", true).await.status(), StatusCode::OK);
     assert_eq!(
-        ask(&setup, "plan/MiniMax-M4", false).await.status(),
+        setup.complete("plan/MiniMax-M4", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(ask(&setup, "discounted/x", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("discounted/x", false).await.status(), StatusCode::OK);
 
     // Past a budget that throttles, requests take turns at 100 characters a second,
     // until the budget that refuses runs out while the last one waits.
-    assert_eq!(ask(&setup, "mock/slow", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("mock/slow", false).await.status(), StatusCode::OK);
     let started = Instant::now();
     let (whole, streamed, last) = tokio::join!(
-        ask(&setup, "mock/slow", false),
-        ask(&setup, "mock/slow", true),
-        ask(&setup, "mock/slow", false)
+        setup.complete("mock/slow", false),
+        setup.complete("mock/slow", true),
+        setup.complete("mock/slow", false)
     );
     let mut statuses = [whole.status(), streamed.status(), last.status()];
     statuses.sort();
@@ -203,10 +194,10 @@ async fn budgets_refuse_requests_once_used_up() {
     );
 
     // A consumer that leaves while its answer waits for the pace still pays for it.
-    assert_eq!(ask(&setup, "mock/paced", false).await.status(), StatusCode::OK);
+    assert_eq!(setup.complete("mock/paced", false).await.status(), StatusCode::OK);
     let wait = Duration::from_millis(100);
     assert!(
-        tokio::time::timeout(wait, ask(&setup, "mock/paced", false))
+        tokio::time::timeout(wait, setup.complete("mock/paced", false))
             .await
             .is_err(),
         "the answer waits for the pace"
@@ -255,15 +246,15 @@ async fn budgets_refuse_requests_once_used_up() {
     assert_eq!(paced, [(200, Some(0.5)); 3], "charged though the consumers left");
     let setup = Setup::new((), dir, &config).await;
     assert_eq!(
-        ask(&setup, "mock/m", false).await.status(),
+        setup.complete("mock/m", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(
-        ask(&setup, "router/d", false).await.status(),
+        setup.complete("router/d", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(
-        ask(&setup, "mock/up", false).await.status(),
+        setup.complete("mock/up", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS,
         "a target's spending too"
     );

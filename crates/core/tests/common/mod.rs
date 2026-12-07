@@ -52,17 +52,26 @@ pub async fn serve_images() -> String {
     serve(router).await.strip_suffix("/v1").unwrap().to_owned()
 }
 
-/// Artificial Analysis for a free key: the Pro list refuses it.
-pub fn artificial_analysis(models: Value) -> Router {
+/// Artificial Analysis for a free key, which the Pro list refuses, with these benchmarks:
+/// a new directory with the key in `aa.key`, and the configuration that names both.
+pub async fn artificial_analysis(models: Value) -> (PathBuf, String) {
     use axum::routing::get;
     let pro = || async { (StatusCode::FORBIDDEN, axum::Json(json!({"error": "Pro only"}))) };
     let free = move || async move {
         axum::Json(json!({"tier": "free", "intelligence_index_version": 5,
             "pagination": {"page": 1, "page_size": 200, "total_pages": 1, "has_more": false}, "data": models}))
     };
-    Router::new()
+    let router = Router::new()
         .route("/api/v2/language/models", get(pro))
-        .route("/api/v2/language/models/free", get(free))
+        .route("/api/v2/language/models/free", get(free));
+    let base = serve(router).await;
+    let dir = temp_dir();
+    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+    let config = format!(
+        "[artificial_analysis]\napi_key_file = \"$DIR/aa.key\"\nbase_url = \"{}/api/v2\"\n",
+        base.trim_end_matches("/v1")
+    );
+    (dir, config)
 }
 
 /// A benchmark: Artificial Analysis's name and slug, the index, the cost of a task and
@@ -141,6 +150,15 @@ impl<M> Setup<M> {
             request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
         }
         self.send(request.body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// Asks a model to say hi, without a key, and reads the whole answer, which finishes
+    /// the request and charges its cost.
+    pub async fn complete(&self, model: &str, stream: bool) -> Response {
+        let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "Say hi"}]});
+        let (parts, body) = self.post(None, &body).await.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        Response::from_parts(parts, Body::from(bytes))
     }
 
     /// The IDs of the models listed for a client's key, or without one.

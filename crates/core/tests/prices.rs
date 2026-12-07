@@ -8,11 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::Router;
-use axum::body::Body;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
 use common::{Setup, artificial_analysis, benchmark, json, serve, sse, temp_dir};
@@ -79,14 +77,6 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
         .route("/v1/chat/completions", post(answer))
 }
 
-async fn ask(setup: &Setup<()>, model: &str, stream: bool) -> Response {
-    let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "Say hi"}]});
-    let (parts, body) = setup.post(None, &body).await.into_parts();
-    // Reading the whole answer finishes the request, which charges its cost.
-    let bytes = body.collect().await.unwrap().to_bytes();
-    Response::from_parts(parts, Body::from(bytes))
-}
-
 #[tokio::test]
 async fn openlux_requests_cost_what_its_price_list_says() {
     let (fetches, failures) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
@@ -120,7 +110,7 @@ async fn openlux_requests_cost_what_its_price_list_says() {
         ("lux/gpt-6.1-terra", true),
         ("lux/gpt-6.1-terra:floor", false),
     ] {
-        assert_eq!(ask(&setup, model, stream).await.status(), StatusCode::OK, "{model}");
+        assert_eq!(setup.complete(model, stream).await.status(), StatusCode::OK, "{model}");
     }
     // A model the list does not price, or a provider whose list cannot be fetched, is
     // skipped while a budget counts it.
@@ -132,15 +122,15 @@ async fn openlux_requests_cost_what_its_price_list_says() {
             "the price list of down could not be fetched: upstream responded 503",
         ),
     ] {
-        let refused = ask(&setup, model, false).await;
+        let refused = setup.complete(model, false).await;
         assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR, "{model}");
         let message = json(refused).await["error"]["message"].as_str().unwrap().to_owned();
         assert!(message.contains(why), "{message}");
     }
     for model in ["new", "fallback", "terra", "terra"] {
-        assert_eq!(ask(&setup, model, false).await.status(), StatusCode::OK, "{model}");
+        assert_eq!(setup.complete(model, false).await.status(), StatusCode::OK, "{model}");
     }
-    let refused = ask(&setup, "lux/gpt-6.1-terra", false).await;
+    let refused = setup.complete("lux/gpt-6.1-terra", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS, "past the budget");
     assert_eq!(
         (fetches.load(Ordering::Relaxed), failures.load(Ordering::Relaxed)),
@@ -197,25 +187,19 @@ async fn a_routing_model_waits_for_the_price_list() {
     let fetches = Arc::new(AtomicU32::new(0));
     let lux = serve(openlux(false, fetches.clone())).await;
     let terra = benchmark("GPT-6.1 Terra", "gpt-6-1-terra", 60.0, 1.0, (1.0, 5.0));
-    let aa = serve(artificial_analysis(json!([terra]))).await;
+    let (dir, aa) = artificial_analysis(json!([terra])).await;
     let config = format!(
-        r#"
-        [artificial_analysis]
-        api_key_file = "$DIR/aa.key"
-        base_url = "{}/api/v2"
+        r#"{aa}
         [providers.lux]
         base_url = "{lux}"
         dialect = "openlux"
         [budgets.upstream]
         "lux/*" = {{ "1d" = 1 }}
-        "#,
-        aa.trim_end_matches("/v1"),
+        "#
     );
-    let dir = temp_dir();
-    std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
     let setup = Setup::new((), dir, &config).await;
 
-    let answer = ask(&setup, "slopfarm/recommended-option", false).await;
+    let answer = setup.complete("slopfarm/recommended-option", false).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(json(answer).await["model"], "gpt-6-1-terra");
     assert_eq!(fetches.load(Ordering::Relaxed), 1);
