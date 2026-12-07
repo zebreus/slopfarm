@@ -138,7 +138,8 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
     }
 }
 
-/// How to point a client at the gateway, with a routing model as an example if one exists.
+/// How to point a client at the gateway, with a routing model as an example if one exists,
+/// since every client may use it.
 #[component]
 fn Connect(setup: Setup, routing_model: Option<String>) -> Element {
     // The API shares the dashboard's origin, which the browser knows even behind a
@@ -150,10 +151,8 @@ fn Connect(setup: Setup, routing_model: Option<String>) -> Element {
             .ok()
     });
     let base_url = format!("{}/v1", origin.read().clone().flatten().unwrap_or_default());
-    let model = setup
-        .aliases
-        .first()
-        .map(|(alias, _)| alias.clone())
+    let model = (routing_model.clone())
+        .or_else(|| setup.aliases.first().map(|(alias, _)| alias.clone()))
         .or_else(|| setup.providers.first().map(|p| format!("{}/<model>", p.name)))
         .unwrap_or_else(|| "<provider>/<model>".into());
     let auth = if setup.clients.is_empty() {
@@ -500,18 +499,20 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
     rsx! {
         section { class: "card",
             h2 { "Prices · USD per million tokens" }
-            table {
-                thead { tr { th { "Models" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
-                tbody {
-                    for p in prices {
-                        tr { key: "{p.pattern}",
-                            td {
-                                code { "{p.pattern}" }
-                                if p.published { span { class: "chip", title: "as the provider publishes it", "published" } }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Models" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
+                    tbody {
+                        for p in prices {
+                            tr { key: "{p.pattern}",
+                                td {
+                                    code { "{p.pattern}" }
+                                    if p.published { span { class: "chip", title: "as the provider publishes it", "published" } }
+                                }
+                                td { class: "num", "{p.input}" }
+                                td { class: "num", {p.cached_input.map_or("–".into(), |c| c.to_string())} }
+                                td { class: "num", "{p.output}" }
                             }
-                            td { class: "num", "{p.input}" }
-                            td { class: "num", {p.cached_input.map_or("–".into(), |c| c.to_string())} }
-                            td { class: "num", "{p.output}" }
                         }
                     }
                 }
@@ -527,18 +528,21 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
                             }
                         }
                         if let Some(error) = f.error {
-                            span { class: "status bad", "{error}" }
+                            " "
+                            span { class: "status bad", title: "{error}", "fetch failed" }
                         }
                     }
-                    table {
-                        thead { tr { th { "Model" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
-                        tbody {
-                            for (model, input, cached, output) in f.prices {
-                                tr { key: "{model}",
-                                    td { code { "{model}" } }
-                                    td { class: "num", "{input:.4}" }
-                                    td { class: "num", {cached.map_or("–".into(), |c| format!("{c:.4}"))} }
-                                    td { class: "num", "{output:.4}" }
+                    div { class: "scroll",
+                        table {
+                            thead { tr { th { "Model" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
+                            tbody {
+                                for (model, input, cached, output) in f.prices {
+                                    tr { key: "{model}",
+                                        td { code { "{model}" } }
+                                        td { class: "num", "{input:.4}" }
+                                        td { class: "num", {cached.map_or("–".into(), |c| format!("{c:.4}"))} }
+                                        td { class: "num", "{output:.4}" }
+                                    }
                                 }
                             }
                         }
@@ -929,11 +933,13 @@ fn plural(n: u64, noun: &str) -> String {
     }
 }
 
-/// A part of all tokens in whole percent, "<1%" below one; a dash if it was not reported.
+/// A part of all tokens in whole percent, "<1%" below one and ">99%" above 99 short of
+/// all; a dash if it was not reported.
 fn share(part: Option<u64>, all: u64) -> String {
     match part.filter(|_| all > 0) {
         None => "–".into(),
         Some(part) if part > 0 && part * 100 < all => "<1%".into(),
+        Some(part) if part < all && part * 100 > all * 99 => ">99%".into(),
         Some(part) => format!("{:.0}%", part as f64 * 100.0 / all as f64),
     }
 }
@@ -993,6 +999,8 @@ mod tests {
             (Some(1), 1000, "<1%"),
             (Some(1), 100, "1%"),
             (Some(666), 1000, "67%"),
+            (Some(99), 100, "99%"),
+            (Some(199_300), 200_300, ">99%"),
             (Some(100), 100, "100%"),
         ];
         for (part, all, text) in cases {

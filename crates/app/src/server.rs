@@ -490,5 +490,6 @@ mod tests {
             let shown: Vec<_> = state.setup.providers.into_iter().map(|p| p.routing_models).collect();
             assert_eq!(shown, [expected, vec![]], "{benchmarks}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
