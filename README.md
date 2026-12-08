@@ -660,10 +660,11 @@ rate-limit, rotate keys, refuse, call tools, and ignore the stream flag.
 
 ## Deploy
 
-`nix build` produces the server and its web assets, built with `dx bundle`. The NixOS
-module runs slopfarm as a hardened service with a dynamic user. It checks the
-configuration while the system is built (`slopfarm --check`), so a mistake fails
-`nixos-rebuild` rather than the service.
+`nix build` produces the server and its web assets, built with `dx bundle`. The server
+is a static binary, linked against musl, so it runs on any Linux. The NixOS module runs
+slopfarm as a hardened service with a dynamic user. It checks the configuration while
+the system is built (`slopfarm --check`), so a mistake fails `nixos-rebuild` rather
+than the service.
 
 Add slopfarm to the inputs of the system's flake and import its module:
 
@@ -719,7 +720,28 @@ systemd copies the credentials when the service starts, so after a key changes, 
 creates live in `/var/lib/slopfarm`. Consumers use `http://127.0.0.1:8484/v1` with a
 client's key.
 
+Without NixOS, copy the result to the server, for example to `/opt/slopfarm`, and run
+`/opt/slopfarm/bin/slopfarm <config>` as a systemd service with the settings of
+`nix/module.nix`: a dynamic user, the state directory `slopfarm`, the keys as
+credentials (`LoadCredential=<name>:<file>`) and the same hardening. An update is:
+
+```sh
+nix build
+rsync -rlt --delete result/ root@example.org:/opt/slopfarm/
+ssh root@example.org systemctl restart slopfarm
+```
+
 The dashboard asks for the password in `/var/lib/slopfarm/password`. It shows the
 bodies of requests, secrets included, and browsers send the password with every
 request, so expose slopfarm only over HTTPS, behind a reverse proxy. slopfarm disables
-proxy buffering for streams with `X-Accel-Buffering: no`.
+proxy buffering for streams with `X-Accel-Buffering: no`. Caddy needs only a site: it
+gets the certificate from Let's Encrypt itself and passes streams on as they come.
+
+```
+slopfarm.example.org {
+	reverse_proxy 127.0.0.1:8484
+}
+```
+
+On NixOS, the site's body goes in
+`services.caddy.virtualHosts."slopfarm.example.org".extraConfig`.
