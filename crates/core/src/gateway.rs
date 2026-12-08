@@ -20,14 +20,12 @@ use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images::{Web, inline, web};
 use crate::journal::{Journal, Record, Store};
+use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::secret::{Watched, create_key};
-
-/// How long listing the models of one provider may take.
-const MODELS_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The gateway. It serves the consumer API through [`slopfarm_downstream::router`].
 #[derive(Debug)]
@@ -46,6 +44,8 @@ pub struct Gateway {
     quotas: Arc<Quotas>,
     cooldowns: Arc<Cooldowns>,
     prices: Prices,
+    /// The model list of each provider.
+    models: Arc<Lists<Vec<Model>>>,
     benchmarks: Option<Benchmarks>,
     /// The routing models that some provider names, if the benchmarks of Artificial
     /// Analysis are configured.
@@ -180,6 +180,8 @@ impl Gateway {
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let quotas = Arc::new(Quotas::new(providers.values(), prices.clone()));
+        let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
+        let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let cooldowns = Arc::<Cooldowns>::default();
         let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {
             prices: prices.clone(),
@@ -188,6 +190,7 @@ impl Gateway {
             floor: aa.score_floor,
             preference: aa.score_preference,
             quotas: quotas.clone(),
+            models: models.clone(),
             budgets: budgets.clone(),
             cooldowns: cooldowns.clone(),
             store: store.clone(),
@@ -213,6 +216,7 @@ impl Gateway {
             budgets,
             quotas,
             cooldowns,
+            models,
             benchmarks: shared.map(|shared| shared.benchmarks),
             routers,
             prices,
@@ -983,16 +987,12 @@ impl Service for Gateway {
         });
         let providers = self.providers.values().filter(|_| !routing_only);
         let listed = join_all(providers.map(|provider| async move {
-            list_models(provider)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(provider = &*provider.name, %error, "cannot list models");
-                    Vec::new()
-                })
-                .into_iter()
-                .map(|mut model| {
-                    model.id = format!("{}/{}", provider.name, model.id);
-                    model
+            let models = self.models.get(provider).await.value.map(|(_, models)| models);
+            let models = models.unwrap_or_default();
+            (models.iter())
+                .map(|model| Model {
+                    id: format!("{}/{}", provider.name, model.id),
+                    ..model.clone()
                 })
                 .collect::<Vec<_>>()
         }))
@@ -1051,8 +1051,16 @@ impl Service for Gateway {
             return Ok(Model::new(id, "slopfarm"));
         }
         let target = self.route(&id)?.swap_remove(0);
-        let found = (list_models(&target.provider).await?.into_iter()).find(|model| model.id == target.model);
-        let mut model = found.ok_or_else(|| model_not_found(&id))?;
+        let latest = self.models.get(&target.provider).await;
+        let Some((_, models)) = latest.value else {
+            let why = latest.error.unwrap_or_else(|| "it has not come yet".into());
+            return Err(Error::bad_gateway(format!(
+                "cannot read the model list of {}: {why}",
+                target.provider.name
+            )));
+        };
+        let found = models.iter().find(|model| model.id == target.model);
+        let mut model = found.cloned().ok_or_else(|| model_not_found(&id))?;
         model.id = id;
         Ok(model)
     }
@@ -1102,14 +1110,6 @@ impl Service for Gateway {
             Some(secrets) => secrets.reveal_body(answer),
             None => answer,
         })
-    }
-}
-
-pub(crate) async fn list_models(provider: &Provider) -> Result<Vec<Model>, Error> {
-    match tokio::time::timeout(MODELS_TIMEOUT, provider.client.get().models()).await {
-        Ok(Ok(list)) => Ok(list.data),
-        Ok(Err(error)) => Err(upstream_error(error)),
-        Err(_) => Err(Error::gateway_timeout("listing the models took too long")),
     }
 }
 

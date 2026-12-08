@@ -4,27 +4,22 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use slopfarm_types::{PromptTokensDetails, Usage};
 use slopfarm_upstream::{Dialect, ModelLeft, Price, Window};
 
-use crate::cache::{Cache, Fetch, Latest};
+use crate::cache::Latest;
 use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
 use crate::journal::Store;
+use crate::lists::Lists;
 use crate::lock;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
     LazyLock::new(|| toml::from_str(include_str!("prices.toml")).expect("prices.toml is valid"));
 
-/// How long prices fetched from a provider count as current.
-const CURRENT: Duration = Duration::from_secs(600);
-/// How long after a failed fetch the prices are fetched again.
-const RETRY: Duration = Duration::from_secs(60);
-/// How long the first request to a provider waits for its prices.
-const WAIT: Duration = Duration::from_secs(10);
 /// How much of a window must be used before slopfarm learns from it what the window
 /// holds: with whole percents, to within a tenth.
 const LEARNED: f64 = 0.05;
@@ -72,9 +67,13 @@ impl Prices {
         providers: impl Iterator<Item = &'a Arc<Provider>>,
         store: Store,
     ) -> Self {
+        let published = providers.filter(|p| p.dialect.publishes_prices());
+        let fetch = |client: Arc<slopfarm_upstream::Client>| Box::pin(async move { client.prices().await }) as _;
         Self {
             configured,
-            fetched: FetchedPrices::new(providers, store.clone()).await,
+            fetched: FetchedPrices(Arc::new(
+                Lists::new("price_lists", fetch, published, store.clone()).await,
+            )),
             held: Arc::default(),
             store,
         }
@@ -205,72 +204,34 @@ impl Prices {
 /// provider is used. A failed fetch keeps the prices fetched before, and is tried again
 /// after a minute.
 #[derive(Debug, Clone)]
-pub struct FetchedPrices(Arc<Lists>);
-
-/// A provider's prices by model.
-type PriceList = Arc<BTreeMap<String, Price>>;
-
-#[derive(Debug)]
-struct Lists {
-    /// Where each provider's list is stored as fetched last.
-    store: Store,
-    /// The lists of the providers that publish prices, by provider.
-    lists: HashMap<Arc<str>, Arc<Cache<PriceList>>>,
-}
+pub struct FetchedPrices(Arc<Lists<BTreeMap<String, Price>>>);
 
 /// The prices that a provider publishes for its key, as fetched last.
 #[derive(Debug, Clone)]
 pub struct ProviderPrices {
     pub provider: String,
     /// When they were fetched, and the prices by model; `None` before a fetch succeeded.
-    pub prices: Option<(SystemTime, PriceList)>,
+    pub prices: Option<(SystemTime, Arc<BTreeMap<String, Price>>)>,
     /// Why the latest fetch failed, if it did.
     pub error: Option<String>,
 }
 
 impl FetchedPrices {
-    /// The lists of the providers that publish prices, as stored last.
-    async fn new<'a>(providers: impl Iterator<Item = &'a Arc<Provider>>, store: Store) -> Self {
-        let stored = store.lists::<BTreeMap<String, Price>>("price_lists").await;
-        let mut stored = stored.unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot read the stored price lists");
-            HashMap::new()
-        });
-        let lists = (providers.filter(|p| p.dialect.publishes_prices()))
-            .map(|provider| {
-                let list = stored
-                    .remove(&*provider.name)
-                    .map(|(at, prices)| (at, Arc::new(prices)));
-                let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + CURRENT);
-                (provider.name.clone(), Cache::new(list, due))
-            })
-            .collect();
-        Self(Arc::new(Lists { store, lists }))
-    }
-
     /// Fetches the prices of a provider that publishes them, if they are not current: in
     /// the background, or, while it has none yet, waiting for them.
     pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
-        if let Some(list) = self.0.lists.get(&provider.name) {
-            list.wait(|_| fetch(provider.clone(), self.0.store.clone()), WAIT).await;
-        }
+        self.0.get(provider).await;
     }
 
     /// The price of a model as its provider published it last.
     fn get(&self, provider: &str, model: &str) -> Option<Price> {
-        let (_, prices) = self.0.lists.get(provider)?.latest().value?;
+        let (_, prices) = self.0.latest(provider).value?;
         prices.get(model).copied()
     }
 
     /// Why a provider that publishes prices has none for a model, for an error.
     pub(crate) fn missing(&self, provider: &str) -> String {
-        let Latest { value, error } = (self.0.lists.get(provider)).map_or(
-            Latest {
-                value: None,
-                error: None,
-            },
-            |list| list.latest(),
-        );
+        let Latest { value, error } = self.0.latest(provider);
         if value.is_some() {
             let failed = error.map_or(String::new(), |e| format!(" (its latest fetch failed: {e})"));
             format!("the price list of {provider} has no price for it; give it one under [prices]{failed}")
@@ -283,32 +244,15 @@ impl FetchedPrices {
 
     /// What each provider that publishes prices published last, for the dashboard.
     pub fn status(&self) -> Vec<ProviderPrices> {
-        let mut status: Vec<_> = (self.0.lists.iter())
-            .map(|(provider, list)| {
-                let Latest { value, error } = list.latest();
-                ProviderPrices {
-                    provider: provider.to_string(),
-                    prices: value,
-                    error,
-                }
+        let mut status: Vec<_> = (self.0.all())
+            .map(|(provider, Latest { value, error })| ProviderPrices {
+                provider: provider.to_string(),
+                prices: value,
+                error,
             })
             .collect();
         status.sort_by(|a, b| a.provider.cmp(&b.provider));
         status
-    }
-}
-
-/// Fetches a provider's prices, and stores them.
-async fn fetch(provider: Arc<Provider>, store: Store) -> Fetch<PriceList> {
-    let fetched = provider.client.get().prices().await.map_err(|e| e.to_string());
-    if let Ok(prices) = &fetched
-        && let Err(error) = (store.save_list("price_lists", &provider.name, SystemTime::now(), prices)).await
-    {
-        tracing::warn!(%error, provider = %provider.name, "cannot store the price list");
-    }
-    Fetch {
-        next: if fetched.is_ok() { CURRENT } else { RETRY },
-        value: fetched.map(Arc::new),
     }
 }
 
@@ -466,7 +410,7 @@ mod tests {
             prices.of("lux", Dialect::OpenLux, "m").map(|p| p.input)
         });
         let error = || fetched.status()[0].error.clone();
-        let list = &fetched.0.lists["lux"];
+        let list = fetched.0.cache("lux");
 
         fetched.ready(&provider).await;
         assert_eq!(input(), None);

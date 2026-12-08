@@ -31,8 +31,10 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
-  models of every provider that the client may use. For a client of the routing models
-  alone, the list does not wait for the providers' lists.
+  models of every provider that the client may use. Each provider's list is fetched again
+  in the background once it is 10 minutes old, and the database keeps it as fetched last.
+  For a client of the routing models alone, the list does not wait for the providers'
+  lists.
 - `GET /`: the dashboard.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
@@ -437,9 +439,9 @@ Larger inputs, at four characters a token and 1,600 tokens an image, audio or fi
 part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
-again every 10 minutes. The database keeps each list as it was fetched last: at start,
-the routing model answers from those at once while it fetches them again, and a list
-that cannot be fetched counts as the one stored. The dashboard shows each routing model:
+again every 10 minutes, and after a minute while a list is missing. At start, the routing
+model answers at once from the lists that the database kept, and waits only for a list it
+has none of; a list that cannot be fetched counts as the one fetched last. The dashboard shows each routing model:
 how much it is used, by the targets that answered, with their token shares, their speed,
 what the requests cost and what they counted against its budgets, and every candidate in
 the order for a request with the input of the latest: the effort and benchmark of its

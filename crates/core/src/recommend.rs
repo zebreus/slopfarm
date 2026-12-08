@@ -26,7 +26,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -36,10 +36,12 @@ use slopfarm_upstream::{Feature, Offer, Price, Wire};
 
 use crate::benchmarks::{Benchmark, Benchmarks};
 use crate::budget::{Budgets, Layer};
+use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{Provider, Routed, Target, internal, list_models};
+use crate::gateway::{Provider, Routed, Target, internal};
 use crate::journal::Store;
+use crate::lists::Lists;
 use crate::lock;
 use crate::pricing::Prices;
 use crate::quota::Quotas;
@@ -78,6 +80,10 @@ const NEAR: f64 = 5.0;
 const POINTS: f64 = 5.0;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
+/// How soon the catalog is built again while a provider's model list is missing.
+const RETRY: Duration = Duration::from_secs(60);
+/// How long a request waits for the first catalog.
+const BUILD: Duration = Duration::from_secs(60);
 /// What an image, audio or file part counts as, in tokens.
 const MEDIA_TOKENS: u64 = 1_600;
 /// How far back answers count for how long a model's answers are.
@@ -612,9 +618,11 @@ pub(crate) struct Shared {
     /// A score that the routing models prefer, if set.
     pub(crate) preference: Option<f64>,
     pub(crate) quotas: Arc<Quotas>,
+    /// The model list of each provider.
+    pub(crate) models: Arc<Lists<Vec<Model>>>,
     pub(crate) budgets: Arc<Budgets>,
     pub(crate) cooldowns: Arc<Cooldowns>,
-    /// Where the budgets' spending from before the start is, and the model lists.
+    /// Where the budgets' spending from before the start is, and how long answers are.
     pub(crate) store: Store,
 }
 
@@ -624,9 +632,7 @@ struct Inner {
     /// The providers that name it.
     providers: Vec<Arc<Provider>>,
     shared: Shared,
-    catalog: Mutex<Catalog>,
-    /// Held while the catalog is built, so that only one build runs.
-    building: tokio::sync::Mutex<()>,
+    catalog: Arc<Cache<Arc<Catalog>>>,
     pins: Pins,
     /// The input tokens of the latest request, for the dashboard.
     tokens: AtomicU64,
@@ -634,9 +640,9 @@ struct Inner {
 
 #[derive(Debug, Default)]
 struct Catalog {
-    candidates: Arc<Vec<Candidate>>,
-    built: Option<SystemTime>,
-    /// Why providers' lists or the benchmarks could not be read.
+    candidates: Vec<Candidate>,
+    /// Why the benchmarks or how long answers are could not be read, and the ratings
+    /// that name no benchmark.
     errors: Vec<String>,
 }
 
@@ -673,8 +679,7 @@ impl Recommender {
             model,
             providers,
             shared,
-            catalog: Mutex::default(),
-            building: tokio::sync::Mutex::new(()),
+            catalog: Cache::new(None, UNIX_EPOCH),
             pins: Pins::default(),
             tokens: AtomicU64::default(),
         }))
@@ -722,13 +727,13 @@ impl Recommender {
             return Err(error);
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
-        let candidates =
-            (self.candidates().await).map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
+        let (_, catalog) =
+            (self.catalog().await).map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
         let ranked = rank(
-            &candidates,
+            &catalog.candidates,
             |c| self.usability(c, now),
             tokens,
             self.preference(),
@@ -736,7 +741,7 @@ impl Recommender {
             getrandom::u64().unwrap_or_default(),
         );
         let Some(first) = ranked.first() else {
-            let errors = lock(&self.0.catalog).errors.join("; ");
+            let errors = self.errors(&catalog).join("; ");
             let over = self
                 .floor()
                 .map_or(String::new(), |floor| format!(" of at least {floor}"));
@@ -771,16 +776,15 @@ impl Recommender {
 
     /// The routing model as it stands, for the dashboard.
     pub async fn status(&self) -> Result<RecommendedStatus, turso::Error> {
-        let candidates = self.candidates().await?;
+        let (built, catalog) = self.catalog().await?;
         let now = SystemTime::now();
         let tokens = self.0.tokens.load(Atomic::Relaxed);
-        let ordered = order(&candidates, |c| self.usability(c, now), tokens);
+        let ordered = order(&catalog.candidates, |c| self.usability(c, now), tokens);
         let chances = chances(&ordered, tokens, self.preference());
         let pins = self.0.pins.count(now);
-        let catalog = lock(&self.0.catalog);
         Ok(RecommendedStatus {
-            built: catalog.built,
-            errors: catalog.errors.clone(),
+            built,
+            errors: self.errors(&catalog),
             tokens,
             candidates: (ordered.into_iter().enumerate())
                 .map(|(at, (c, usability))| CandidateStatus {
@@ -820,90 +824,54 @@ impl Recommender {
         }
     }
 
-    /// The candidates. The catalog is built again in the background once it is 10 minutes
-    /// old. At first it comes from the model lists stored last, else the first build is
-    /// waited for. Loads the budgets' spending, which usability needs.
-    async fn candidates(&self) -> Result<Arc<Vec<Candidate>>, turso::Error> {
+    /// The catalog, and when it was built: again in the background once it is 10 minutes
+    /// old, or a minute while a provider's model list is missing. The first one is waited
+    /// for. Loads the budgets' spending, which usability needs.
+    async fn catalog(&self) -> Result<(Option<SystemTime>, Arc<Catalog>), turso::Error> {
         let Shared { budgets, store, .. } = &self.0.shared;
         budgets.load(store).await?;
-        let built = lock(&self.0.catalog).built;
-        match built {
-            None if self.restore().await => self.refresh(),
-            None => self.build().await,
-            Some(at) if !current(at) => self.refresh(),
-            Some(_) => {}
-        }
-        Ok(lock(&self.0.catalog).candidates.clone())
+        let build = |_| {
+            let this = self.clone();
+            async move { this.build().await }
+        };
+        let latest = self.0.catalog.wait(build, BUILD).await;
+        Ok(latest
+            .value
+            .map_or_else(|| (None, Arc::default()), |(at, catalog)| (Some(at), catalog)))
     }
 
-    /// Builds the catalog again in the background.
-    fn refresh(&self) {
-        let this = self.clone();
-        tokio::spawn(async move { this.build().await });
+    /// Why the catalog lacks what it could have: what its build could not read, and the
+    /// providers' model lists that failed last.
+    fn errors(&self, catalog: &Catalog) -> Vec<String> {
+        let models = &self.0.shared.models;
+        let failed =
+            (self.0.providers.iter()).filter_map(|p| Some(format!("{}: {}", p.name, models.latest(&p.name).error?)));
+        catalog.errors.iter().cloned().chain(failed).collect()
     }
 
-    /// Fetches every provider's model list, stores it, and works out the candidates, unless
-    /// another build just did. A list that cannot be fetched is the one stored last.
-    async fn build(&self) {
-        let _building = self.0.building.lock().await;
-        if lock(&self.0.catalog).built.is_some_and(current) {
-            return;
-        }
+    /// Works out the candidates from each provider's model list and prices.
+    async fn build(&self) -> Fetch<Arc<Catalog>> {
+        let Shared { prices, models, .. } = &self.0.shared;
         let lists = join_all(self.0.providers.iter().map(|p| async move {
-            self.0.shared.prices.fetched().ready(p).await;
-            (p, list_models(p).await)
+            prices.fetched().ready(p).await;
+            models.get(p).await.value.map(|(_, list)| list)
         }))
         .await;
-        let now = SystemTime::now();
-        let mut errors = Vec::new();
-        let mut stored = (self.0.shared.store.lists::<Vec<Model>>("model_lists").await)
-            .inspect_err(|e| errors.push(format!("cannot read the stored model lists: {e}")))
-            .unwrap_or_default();
-        let mut models = Vec::new();
-        for (provider, list) in lists {
-            let name = &*provider.name;
-            match list {
-                Ok(list) => {
-                    if let Err(e) = self.0.shared.store.save_list("model_lists", name, now, &list).await {
-                        errors.push(format!("cannot store the model list of {name}: {e}"));
-                    }
-                    models.push(list);
-                }
-                Err(error) => {
-                    errors.push(format!("{name}: {}", error.body.message));
-                    models.push(stored.remove(name).map(|(_, list)| list).unwrap_or_default());
-                }
-            }
-        }
-        self.assemble(models, errors, now).await;
-    }
-
-    /// Works out the candidates from the model lists of its providers stored last, if any
-    /// are, so that the routing model answers at start before the lists are fetched again,
-    /// and from the prices that providers publish. They count as built when the oldest list
-    /// was fetched.
-    async fn restore(&self) -> bool {
-        let _building = self.0.building.lock().await;
-        if lock(&self.0.catalog).built.is_some() {
-            return true;
-        }
-        let mut stored = (self.0.shared.store.lists::<Vec<Model>>("model_lists").await).unwrap_or_default();
-        let lists: Vec<_> = (self.0.providers.iter()).map(|p| stored.remove(&*p.name)).collect();
-        let Some(oldest) = lists.iter().flatten().map(|(fetched, _)| *fetched).min() else {
-            return false;
+        let next = if lists.iter().all(Option::is_some) {
+            CURRENT
+        } else {
+            RETRY
         };
-        let fetched = self.0.shared.prices.fetched();
-        join_all(self.0.providers.iter().map(|p| fetched.ready(p))).await;
-        let models = (lists.into_iter())
-            .map(|list| list.map(|(_, models)| models).unwrap_or_default())
-            .collect();
-        self.assemble(models, Vec::new(), oldest).await;
-        true
+        let lists = lists.into_iter().map(Option::unwrap_or_default).collect();
+        Fetch {
+            value: Ok(Arc::new(self.assemble(lists).await)),
+            next,
+        }
     }
 
     /// Works out the candidates from the benchmarks and each provider's model list, in the
     /// order of the providers.
-    async fn assemble(&self, models: Vec<Vec<Model>>, mut errors: Vec<String>, built: SystemTime) {
+    async fn assemble(&self, models: Vec<Arc<Vec<Model>>>) -> Catalog {
         let Shared {
             prices,
             benchmarks,
@@ -949,6 +917,7 @@ impl Recommender {
         // A budget of the routing model counts a free model at its list price; one without
         // is no candidate.
         candidates.retain(|c| c.tier != Tier::Free || c.price.is_some() || !budgeted);
+        let mut errors = Vec::new();
         let answers = (store.answers(SystemTime::now() - ANSWERS).await)
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
@@ -965,19 +934,14 @@ impl Recommender {
                 Some(like) => format!("{model} is rated like {like}, which Artificial Analysis does not list"),
                 None => format!("{model} is rated, but Artificial Analysis does not list it"),
             });
-        let mut catalog = lock(&self.0.catalog);
-        catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
-            .chain(unrated)
-            .chain(errors)
-            .collect();
-        catalog.candidates = Arc::new(candidates);
-        catalog.built = Some(built);
+        Catalog {
+            candidates,
+            errors: (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
+                .chain(unrated)
+                .chain(errors)
+                .collect(),
+        }
     }
-}
-
-/// Whether candidates built at `at` are current.
-fn current(at: SystemTime) -> bool {
-    SystemTime::now().duration_since(at).unwrap_or_default() < CURRENT
 }
 
 #[cfg(test)]

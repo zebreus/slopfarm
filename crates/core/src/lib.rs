@@ -18,6 +18,7 @@ mod gateway;
 mod hiding;
 mod images;
 mod journal;
+mod lists;
 mod meter;
 mod pricing;
 mod quota;

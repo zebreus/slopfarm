@@ -31,8 +31,9 @@ files changed, and asks once per set of changes to fit them into the project.
   and `tape.rs` records what goes over the wire. Provider-specific APIs stay in
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
-  emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits,
-  cooldowns of targets that failed, the benchmarks of Artificial Analysis, the routing
+  emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits
+  and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
+  targets that failed, the benchmarks of Artificial Analysis, the routing
   models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`
   (`recommend.rs`), the journal with each request's attempts and, deduplicated and
   compressed, its bodies (`bodies.rs`). `app`: command line, server and the Dioxus

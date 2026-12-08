@@ -33,6 +33,15 @@ pub(crate) struct Latest<T> {
     pub(crate) error: Option<String>,
 }
 
+impl<T> Default for Latest<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            error: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct State<T> {
     latest: Latest<T>,

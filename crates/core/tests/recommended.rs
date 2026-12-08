@@ -520,13 +520,9 @@ async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();
     let (dir, aa) = artificial_analysis(benchmarks()).await;
     let go = serve(go("go-1", false, seen.clone())).await;
-    let config = |go: &str| {
+    let account = |name: &str, go: &str| {
         format!(
-            r#"{aa}
-            [providers.go-1]
-            base_url = "{}/inference/go/openai/v1"
-            dialect = "opencode"
-            "#,
+            "[providers.{name}]\nbase_url = \"{}/inference/go/openai/v1\"\ndialect = \"opencode\"\n",
             go.trim_end_matches("/v1"),
         )
     };
@@ -538,7 +534,7 @@ async fn at_start_the_model_lists_stored_last_count() {
             (targets, status.errors)
         }
     };
-    let first = Setup::new(seen.clone(), dir.clone(), &config(&go)).await;
+    let first = Setup::new(seen.clone(), dir.clone(), &format!("{aa}{}", account("go-1", &go))).await;
     let (fetched, errors) = candidates(&first).await;
     assert_eq!(fetched, ["go-1/kimi-k3.1-pro", "go-1/minimax-m4"]);
     assert!(errors.is_empty(), "{errors:?}");
@@ -556,10 +552,22 @@ async fn at_start_the_model_lists_stored_last_count() {
         .unwrap();
     drop(db);
 
-    // Started again while Go cannot be reached: the candidates are those of the list stored
-    // last at once, and stay so once fetching the list again failed.
-    let again = Setup::new(seen, dir, &config("http://127.0.0.1:9/v1")).await;
-    assert_eq!(candidates(&again).await, (fetched.clone(), Vec::new()));
+    // Started again while the first account cannot be reached, and with a second one: the
+    // candidates are those of the list stored last at once, and those of the second
+    // account's list, which there is none of yet, once it comes. They stay so once
+    // fetching the first account's list again failed.
+    let two = format!(
+        "{aa}{}{}",
+        account("go-1", "http://127.0.0.1:9/v1"),
+        account("go-2", &go)
+    );
+    let again = Setup::new(seen, dir, &two).await;
+    let (mut targets, _) = candidates(&again).await;
+    targets.sort();
+    let fetched: Vec<_> = (["go-1", "go-2"].iter())
+        .flat_map(|account| ["kimi-k3.1-pro", "minimax-m4"].map(|model| format!("{account}/{model}")))
+        .collect();
+    assert_eq!(targets, fetched);
     let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let (targets, errors) = candidates(&again).await;
@@ -569,9 +577,35 @@ async fn at_start_the_model_lists_stored_last_count() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     });
-    let failed = failed.await.expect("fetching the list fails");
+    let mut failed = failed.await.expect("fetching the list fails");
+    failed.0.sort();
     assert_eq!(failed.0, fetched);
     assert!(failed.1[0].starts_with("go-1: "), "{:?}", failed.1);
+}
+
+/// A provider's model list is fetched once for all that need it: both routing models and
+/// the list of models.
+#[tokio::test]
+async fn a_model_list_is_fetched_once_for_all() {
+    let seen = Seen::default();
+    let lists = Arc::new(AtomicUsize::new(0));
+    let (dir, aa) = artificial_analysis(kimi_only()).await;
+    let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
+    let config = format!(
+        r#"{aa}
+        [providers.paid]
+        base_url = "{paid}"
+        routing_models = ["{RECOMMENDED}", "{SKIP_REFUSALS}"]
+        "#
+    );
+    let setup = Setup::new(seen, dir, &config).await;
+    for name in [RECOMMENDED, SKIP_REFUSALS] {
+        setup.router(name).status().await.unwrap();
+    }
+    for _ in 0..2 {
+        assert!(setup.model_ids(None).await.contains(&"paid/kimi-k3.1-pro".to_owned()));
+    }
+    assert_eq!(lists.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -661,7 +695,6 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     let (setup, lists) = routing_models("").await;
     let mut skip = ask("one", None);
     skip["model"] = SKIP_REFUSALS.into();
-    // The second to answer finds only the first's model lists stored: it fetches its own.
     let mut costs = Vec::new();
     for (request, model) in [(ask("one", None), "kimi-k3-1-pro"), (skip, "ablitron-pro")] {
         let response = setup.post(None, &request).await;
