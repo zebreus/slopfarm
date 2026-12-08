@@ -344,7 +344,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
-    let over = view.floor.map_or(String::new(), |floor| format!(" over {floor}"));
+    let over = view.floor.map_or(String::new(), |floor| format!(" at least {floor}"));
     let near = (view.preference).map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });

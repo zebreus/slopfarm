@@ -1,7 +1,7 @@
 //! The routing models `slopfarm/recommended-option` and
 //! `slopfarm/dangerously-skip-refusals`. Each picks among the models of the providers
-//! that name it, of those that Artificial Analysis scores at their best setting: over a
-//! floor, 30 by default, for the recommended option, whatever the score for the other. A
+//! that name it, of those that Artificial Analysis scores at their best setting: at least a
+//! floor, 29 by default, for the recommended option, whatever the score for the other. A
 //! model that Artificial Analysis does not list counts if it is rated like one it lists.
 //! A new conversation gets one at random of the free models and those on a plan, or
 //! those paid by use while none on a plan can answer. A model's chance falls with how far
@@ -262,8 +262,8 @@ struct Seller {
 }
 
 /// The providers' models that take 350,000 tokens and that Artificial Analysis scores
-/// over `floor` at their best setting: of the settings it measured that the provider can
-/// run, the one with the highest score, the cheaper of two. A setting runs at the nearest
+/// at least `floor` at their best setting: of the settings it measured that the provider
+/// can run, the one with the highest score, the cheaper of two. A setting runs at the nearest
 /// effort that the provider's list names, at any effort if the list names none, and at
 /// a provider that takes no effort only if it is the model's default. A rated model that
 /// Artificial Analysis does not score has the settings of the model it is rated like,
@@ -307,8 +307,9 @@ fn catalog(
                     .total_cmp(&score(b))
                     .then(by_cost(b.cost_per_task, a.cost_per_task))
             });
-            let (floor, points) = (floor.unwrap_or(f64::NEG_INFINITY), rating.map_or(0.0, |r| r.points));
-            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| score(benchmark) + points > floor) {
+            let points = rating.map_or(0.0, |r| r.points);
+            let over = |score: f64| floor.is_none_or(|floor| score + points >= floor);
+            if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| benchmark.intelligence.is_some_and(over)) {
                 candidates.push(seller.priced(offer, name, benchmark, effort, rating));
             }
         }
@@ -731,7 +732,9 @@ impl Recommender {
         );
         let Some(first) = ranked.first() else {
             let errors = lock(&self.0.catalog).errors.join("; ");
-            let over = self.floor().map_or(String::new(), |floor| format!(" over {floor}"));
+            let over = self
+                .floor()
+                .map_or(String::new(), |floor| format!(" of at least {floor}"));
             let message =
                 format!("no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens. {errors}");
             return Err(
@@ -1120,7 +1123,7 @@ mod tests {
             benchmark("Gemini 4 Argon (Low)", "gemini-4-argon-low", 42.0, 3.0, (4.0, 20.0)),
             benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
             benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1)),
-            benchmark("Step 5", "step-5", 40.0, 1.0, (1.0, 2.7)),
+            benchmark("Step 5", "step-5", 39.0, 1.0, (1.0, 2.7)),
             benchmark("Free One (Low)", "free-one-low", 45.0, 2.0, (1.0, 1.0)),
             benchmark("Free Two", "free-two", 50.0, 9.0, (1.0, 1.0)),
         ];
@@ -1203,7 +1206,7 @@ mod tests {
                 ("router/lab/free-one:free".into(), Tier::Free, Some(Low), Some(0.0)),
                 ("router/lab/free-two:free".into(), Tier::Free, None, Some(0.0)),
             ],
-            "Step 5 scores 40, not over it"
+            "Step 5 scores 39, under it"
         );
         let cached = today[1].rates.and_then(|r| r.cached_input).unwrap();
         assert!((cached - 0.2 / 6.0).abs() < 1e-12, "{cached}");
@@ -1271,7 +1274,7 @@ mod tests {
                 0.23,
                 (0.4, 1.6),
             ),
-            benchmark("GPT-6.1 Terra (High)", "gpt-6-1-terra-high", 40.0, 0.26, (0.4, 1.6)),
+            benchmark("GPT-6.1 Terra (High)", "gpt-6-1-terra-high", 39.0, 0.26, (0.4, 1.6)),
             benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
             // No longer listed: the setting that is counts.
             Benchmark {
@@ -1327,12 +1330,12 @@ mod tests {
                 setting("p/kimi-k3.1-pro", None, "Kimi K3.1 Pro"),
                 setting("q/kimi-k3.1-pro", None, "Kimi K3.1 Pro"),
             ],
-            "GPT-6.1 Terra scores 40 at best"
+            "GPT-6.1 Terra scores 39 at best"
         );
     }
 
     #[test]
-    fn routing_models_take_the_scores_over_their_floor() {
+    fn routing_models_take_the_scores_at_their_floor_and_over() {
         let benchmarks = [
             benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4)),
             Benchmark {
@@ -1353,8 +1356,8 @@ mod tests {
             let candidates = catalog(&benchmarks, &BTreeMap::new(), floor, std::slice::from_ref(&seller));
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
         };
-        assert!(targets(Some(40.0)).is_empty(), "32 is not over 40");
-        assert_eq!(targets(Some(30.0)), ["p/glm-5.3"]);
+        assert!(targets(Some(40.0)).is_empty(), "32 is under 40");
+        assert_eq!(targets(Some(32.0)), ["p/glm-5.3"], "the floor itself counts");
         assert_eq!(targets(None), ["p/glm-5.3"], "whatever the score, but not without one");
     }
 

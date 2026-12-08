@@ -307,8 +307,8 @@ api_key_file = "/run/secrets/artificial-analysis"
 With the benchmarks, slopfarm also offers routing models. Each picks among the models of
 the providers that name it in `routing_models`, of those that Artificial Analysis scores
 in its Intelligence Index at their best setting and that take 350,000 tokens of input:
-- `slopfarm/recommended-option` takes models that score over `score_floor`, 30 by
-  default. It is the one a provider names if `routing_models` is not set.
+- `slopfarm/recommended-option` takes models that score at least `score_floor`, 29
+  by default. It is the one a provider names if `routing_models` is not set.
 - `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of
   models that answer what others refuse, such as Ablitron's.
 

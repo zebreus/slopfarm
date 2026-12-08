@@ -28,7 +28,7 @@ fn benchmarks() -> Value {
         benchmark("Kimi K3.1 Pro (High)", "kimi-k3-1-pro-high", 45.0, 3.0, (2.0, 10.0)),
         benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1)),
         benchmark("Free One (Low)", "free-one-low", 44.0, 2.0, (1.0, 1.0)),
-        benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1)),
+        benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1)),
     ])
 }
 
@@ -597,10 +597,10 @@ async fn long_inputs_are_refused_before_any_provider() {
 }
 
 #[tokio::test]
-async fn without_models_over_the_floor_nothing_answers() {
-    // Small Model scores 30, not over the floor of 30.
+async fn without_models_at_the_floor_nothing_answers() {
+    // Small Model scores 28, under the floor of 29.
     let setup = setup(
-        json!([benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1))]),
+        json!([benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1))]),
         &[],
         false,
         100.0,
@@ -618,7 +618,7 @@ async fn without_models_over_the_floor_nothing_answers() {
 
 #[tokio::test]
 async fn the_floor_and_the_preferred_score_are_set() {
-    let small = benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1));
+    let small = benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1));
     let (dir, aa) = artificial_analysis(json!([small])).await;
     let seen = Seen::default();
     let go = serve(go("go-1", false, seen.clone())).await;
@@ -629,7 +629,7 @@ async fn the_floor_and_the_preferred_score_are_set() {
     );
     let setup = Setup::new(seen, dir, &config).await;
     let response = setup.post(None, &ask("one", None)).await;
-    assert_eq!(json(response).await["model"], "small-model", "30 is over 25");
+    assert_eq!(json(response).await["model"], "small-model", "28 is over 25");
     let router = setup.router(RECOMMENDED);
     assert_eq!((router.floor(), router.preference()), (Some(25.0), Some(45.0)));
 }

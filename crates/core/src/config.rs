@@ -426,7 +426,7 @@ fn info() -> String {
 }
 
 fn score_floor() -> f64 {
-    30.0
+    29.0
 }
 
 fn recommended() -> Vec<RoutingModel> {
@@ -503,7 +503,7 @@ mod tests {
         let aa = examples.artificial_analysis.unwrap();
         assert_eq!(
             (aa.ratings.len(), aa.score_floor, aa.score_preference),
-            (2, 30.0, Some(45.0))
+            (2, 29.0, Some(45.0))
         );
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.clients["alice"].models.len(), 3);

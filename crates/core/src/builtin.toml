@@ -130,7 +130,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # listed, with values scaled through later changes of the index.
 # With them, routing models pick for each conversation one of the models of the
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
-# score at their best setting: over `score_floor` for `slopfarm/recommended-option`,
+# score at their best setting: at least `score_floor` for `slopfarm/recommended-option`,
 # anything for `slopfarm/dangerously-skip-refusals`. A new conversation gets one at
 # random of the free models and those on a plan, or of those paid by use while none on a
 # plan can answer. A request is expected to cost its input at the price of cached input,
@@ -152,7 +152,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"
-# score_floor = 30       # default: 30
+# score_floor = 29       # default: 29
 # score_preference = 45  # default: none
 # A model that Artificial Analysis does not list counts for the routing models if it is
 # rated like one it lists: at that model's settings, at its own price, and with `points`
