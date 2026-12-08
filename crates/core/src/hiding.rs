@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::task::{Context, Poll, ready};
+use std::time::SystemTime;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use bytes::Bytes;
@@ -20,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::emulate::Upstream;
-use crate::journal::Store;
+use crate::journal::{Store, count, first, millis};
+use crate::secret::random_hex;
 
 /// How a placeholder spells the secret part.
 #[derive(Debug, Clone, Copy)]
@@ -216,6 +218,67 @@ impl Known {
                 .build(self.placeholders.keys().chain(self.secrets.keys()))
                 .expect("the secrets fit an automaton")
         })
+    }
+}
+
+/// The tables of hidden secrets: `settings` with the key, and `secrets`.
+impl Store {
+    /// The key that placeholders of hidden secrets derive from, made on first use.
+    async fn hiding_key(&self) -> Result<String, turso::Error> {
+        let conn = self.connect()?;
+        let existing = (first(&conn, "SELECT value FROM settings WHERE name = 'hiding_key'", ()).await?)
+            .map(|row| row.get::<String>(0))
+            .transpose()?;
+        if let Some(key) = existing {
+            return Ok(key);
+        }
+        let key = random_hex(32).map_err(|e| turso::Error::Error(format!("no randomness for a key: {e}")))?;
+        conn.execute(
+            "INSERT INTO settings (name, value) VALUES ('hiding_key', ?1)",
+            (key.as_str(),),
+        )
+        .await?;
+        Ok(key)
+    }
+
+    /// How many secrets of each kind were hidden, most first.
+    pub async fn hidden_secrets(&self) -> Result<Vec<(String, u64)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT kind, count(*) AS n FROM secrets GROUP BY kind ORDER BY n DESC, kind",
+                (),
+            )
+            .await?;
+        let mut kinds = Vec::new();
+        while let Some(row) = rows.next().await? {
+            kinds.push((row.get(0)?, count(&row, 1)?));
+        }
+        Ok(kinds)
+    }
+
+    /// Every placeholder made so far, with its secret, oldest first.
+    async fn placeholders(&self) -> Result<Vec<(String, String)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query("SELECT placeholder, secret FROM secrets ORDER BY at", ())
+            .await?;
+        let mut placeholders = Vec::new();
+        while let Some(row) = rows.next().await? {
+            placeholders.push((row.get(0)?, row.get(1)?));
+        }
+        Ok(placeholders)
+    }
+
+    /// Remembers a placeholder and the secret it hides.
+    async fn remember(&self, kind: &str, placeholder: &str, secret: &str) -> Result<(), turso::Error> {
+        self.connect()?
+            .execute(
+                "INSERT OR IGNORE INTO secrets (placeholder, secret, kind, at) VALUES (?1, ?2, ?3, ?4)",
+                (placeholder, secret, kind, millis(SystemTime::now())),
+            )
+            .await?;
+        Ok(())
     }
 }
 

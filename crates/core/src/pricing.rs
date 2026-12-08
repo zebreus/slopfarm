@@ -12,7 +12,7 @@ use tokio::sync::{OnceCell, watch};
 
 use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
-use crate::journal::{Store, millis, time};
+use crate::journal::Store;
 use crate::lock;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
@@ -268,7 +268,9 @@ impl FetchedPrices {
                         Err(_) => Err("the provider did not answer in time".into()),
                     };
                     if let Ok(prices) = &fetched
-                        && let Err(error) = save(&this.0.store, &provider.name, prices).await
+                        && let Err(error) = (this.0.store)
+                            .save_list("price_lists", &provider.name, SystemTime::now(), prices)
+                            .await
                     {
                         tracing::warn!(%error, provider = %provider.name, "cannot store the price list");
                     }
@@ -332,35 +334,14 @@ impl FetchedPrices {
 
 /// Each provider's price list as stored last; none if they cannot be read.
 async fn stored(store: &Store) -> PriceLists {
-    let read = async {
-        let conn = store.connect()?;
-        let mut rows = conn
-            .query("SELECT provider, fetched, prices FROM price_lists", ())
-            .await?;
-        let mut lists = HashMap::new();
-        while let Some(row) = rows.next().await? {
-            let prices = serde_json::from_str(&row.get::<String>(2)?)
-                .map_err(|e| turso::Error::Error(format!("a stored price list is not valid: {e}")))?;
-            lists.insert(row.get(0)?, (time(row.get(1)?), Arc::new(prices)));
-        }
-        Ok::<_, turso::Error>(lists)
-    };
-    read.await.unwrap_or_else(|error| {
+    let lists = store.lists::<BTreeMap<String, Price>>("price_lists").await;
+    let lists = lists.unwrap_or_else(|error| {
         tracing::warn!(%error, "cannot read the stored price lists");
         HashMap::new()
-    })
-}
-
-/// Stores a provider's price list, fetched now, in place of the one before.
-async fn save(store: &Store, provider: &str, prices: &BTreeMap<String, Price>) -> Result<(), turso::Error> {
-    let prices = serde_json::to_string(prices).map_err(|e| turso::Error::Error(e.to_string()))?;
-    (store.connect()?)
-        .execute(
-            "INSERT OR REPLACE INTO price_lists (provider, fetched, prices) VALUES (?1, ?2, ?3)",
-            (provider, millis(SystemTime::now()), prices),
-        )
-        .await?;
-    Ok(())
+    });
+    (lists.into_iter())
+        .map(|(provider, (at, prices))| (provider, (at, Arc::new(prices))))
+        .collect()
 }
 
 /// How the requests to a provider's model count against budgets.

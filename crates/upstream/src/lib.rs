@@ -29,7 +29,7 @@ mod stream;
 mod tape;
 
 pub use client::Client;
-pub use dialect::{Dialect, flatten_text};
+pub use dialect::Dialect;
 pub use error::Error;
 pub use features::{Capabilities, Feature, Wire};
 pub use http::Method;

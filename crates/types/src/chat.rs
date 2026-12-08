@@ -296,6 +296,23 @@ impl Message {
     pub fn user(content: impl Into<Content>) -> Self {
         Self::new(Role::User, content)
     }
+
+    /// Turns content made only of text parts, none a cache breakpoint, into a string.
+    pub fn flatten_text(&mut self) {
+        if let Some(Content::Parts(parts)) = &self.content
+            && parts.iter().all(|p| {
+                matches!(
+                    p,
+                    ContentPart::Text {
+                        prompt_cache_breakpoint: None,
+                        ..
+                    }
+                )
+            })
+        {
+            self.content = self.content.take().map(|content| Content::Text(content.into_text()));
+        }
+    }
 }
 
 /// The content of a message: text or a list of parts.

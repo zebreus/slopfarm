@@ -114,17 +114,17 @@ fn read_secret(path: &Path) -> Result<String, ConfigError> {
     Ok(secret.to_owned())
 }
 
+/// Creates the directory of a file that only the owner may read, if it is missing.
+pub(crate) fn private_parent(path: &Path) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
 /// Creates the file with a new random key if it does not exist; only the owner can
 /// read it. True if it created the file.
 pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
     let failed = |e: io::Error| ConfigError::Invalid(format!("cannot create {}: {e}", path.display()));
-    if let Some(dir) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(failed)?;
-    }
+    private_parent(path).map_err(failed)?;
     let key = random_hex(24).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
     let mut file = match fs::OpenOptions::new()
         .write(true)

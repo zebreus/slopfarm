@@ -39,7 +39,7 @@ use crate::budget::{Budgets, Layer};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, internal, list_models};
-use crate::journal::{Store, millis, time};
+use crate::journal::Store;
 use crate::lock;
 use crate::pricing::Prices;
 use crate::quota::Quotas;
@@ -856,7 +856,7 @@ impl Recommender {
         .await;
         let now = SystemTime::now();
         let mut errors = Vec::new();
-        let mut stored = (stored_lists(&self.0.shared.store).await)
+        let mut stored = (self.0.shared.store.lists::<Vec<Model>>("model_lists").await)
             .inspect_err(|e| errors.push(format!("cannot read the stored model lists: {e}")))
             .unwrap_or_default();
         let mut models = Vec::new();
@@ -864,7 +864,7 @@ impl Recommender {
             let name = &*provider.name;
             match list {
                 Ok(list) => {
-                    if let Err(e) = store_list(&self.0.shared.store, name, now, &list).await {
+                    if let Err(e) = self.0.shared.store.save_list("model_lists", name, now, &list).await {
                         errors.push(format!("cannot store the model list of {name}: {e}"));
                     }
                     models.push(list);
@@ -887,7 +887,7 @@ impl Recommender {
         if lock(&self.0.catalog).built.is_some() {
             return true;
         }
-        let mut stored = stored_lists(&self.0.shared.store).await.unwrap_or_default();
+        let mut stored = (self.0.shared.store.lists::<Vec<Model>>("model_lists").await).unwrap_or_default();
         let lists: Vec<_> = (self.0.providers.iter()).map(|p| stored.remove(&*p.name)).collect();
         let Some(oldest) = lists.iter().flatten().map(|(fetched, _)| *fetched).min() else {
             return false;
@@ -973,33 +973,6 @@ impl Recommender {
         catalog.candidates = Arc::new(candidates);
         catalog.built = Some(built);
     }
-}
-
-/// Each provider's model list as stored last, with when it was fetched.
-async fn stored_lists(store: &Store) -> Result<HashMap<String, (SystemTime, Vec<Model>)>, turso::Error> {
-    let conn = store.connect()?;
-    let mut rows = conn
-        .query("SELECT provider, fetched, models FROM model_lists", ())
-        .await?;
-    let mut lists = HashMap::new();
-    while let Some(row) = rows.next().await? {
-        let models = serde_json::from_str(&row.get::<String>(2)?)
-            .map_err(|e| turso::Error::Error(format!("a stored model list is not valid: {e}")))?;
-        lists.insert(row.get::<String>(0)?, (time(row.get(1)?), models));
-    }
-    Ok(lists)
-}
-
-/// Stores a provider's model list in place of the one before.
-async fn store_list(store: &Store, provider: &str, fetched: SystemTime, models: &[Model]) -> Result<(), turso::Error> {
-    let models = serde_json::to_string(models).map_err(|e| turso::Error::Error(e.to_string()))?;
-    (store.connect()?)
-        .execute(
-            "INSERT OR REPLACE INTO model_lists (provider, fetched, models) VALUES (?1, ?2, ?3)",
-            (provider, millis(fetched), models),
-        )
-        .await?;
-    Ok(())
 }
 
 /// Whether candidates built at `at` are current.

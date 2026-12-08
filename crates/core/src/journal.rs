@@ -1,19 +1,22 @@
-//! The database, in turso: one record per request with the providers it went to and,
-//! for a while, its bodies; the secrets hidden from providers, settings, the benchmarks
-//! of models and the providers' model lists. Its schema grows by the migrations in
-//! `migrations/`, which run when it opens.
+//! The database, in turso: one record per request with the providers it went to, and
+//! the lists that providers publish as they were fetched last. The modules that keep
+//! more in it hold their own queries: bodies, hiding, benchmarks. Its schema grows by
+//! the migrations in `migrations/`, which run when it opens.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use slopfarm_upstream::Exchange;
 use tokio::sync::{mpsc, oneshot};
 use turso::params::IntoParams;
@@ -21,7 +24,7 @@ use turso::{Connection, Database, Row};
 
 use crate::bodies;
 use crate::budget::Layer;
-use crate::secret::random_hex;
+use crate::secret::private_parent;
 
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
@@ -191,13 +194,7 @@ impl Store {
     /// owner can read it, since it holds the hidden secrets.
     pub async fn open(path: &Path) -> Result<Self, turso::Error> {
         let failed = |e: std::io::Error| turso::Error::Error(format!("cannot prepare {}: {e}", path.display()));
-        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)
-                .map_err(failed)?;
-        }
+        private_parent(path).map_err(failed)?;
         let name = path
             .to_str()
             .ok_or_else(|| turso::Error::Error(format!("{} is not UTF-8", path.display())))?;
@@ -221,22 +218,38 @@ impl Store {
         Ok(conn)
     }
 
-    /// The key that placeholders of hidden secrets derive from, made on first use.
-    pub(crate) async fn hiding_key(&self) -> Result<String, turso::Error> {
-        let conn = self.connect()?;
-        let existing = (first(&conn, "SELECT value FROM settings WHERE name = 'hiding_key'", ()).await?)
-            .map(|row| row.get::<String>(0))
-            .transpose()?;
-        if let Some(key) = existing {
-            return Ok(key);
+    /// Each provider's list in `table`, `model_lists` or `price_lists`, as stored last,
+    /// with when it was fetched.
+    pub(crate) async fn lists<T: DeserializeOwned>(
+        &self,
+        table: &str,
+    ) -> Result<HashMap<String, (SystemTime, T)>, turso::Error> {
+        let mut rows = self.connect()?.query(&format!("SELECT * FROM {table}"), ()).await?;
+        let mut lists = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            let list = serde_json::from_str(&row.get::<String>(2)?)
+                .map_err(|e| turso::Error::Error(format!("a list stored in {table} is not valid: {e}")))?;
+            lists.insert(row.get(0)?, (time(row.get(1)?), list));
         }
-        let key = random_hex(32).map_err(|e| turso::Error::Error(format!("no randomness for a key: {e}")))?;
-        conn.execute(
-            "INSERT INTO settings (name, value) VALUES ('hiding_key', ?1)",
-            (key.as_str(),),
-        )
-        .await?;
-        Ok(key)
+        Ok(lists)
+    }
+
+    /// Stores a provider's list in `table`, fetched at `fetched`, in place of the one before.
+    pub(crate) async fn save_list(
+        &self,
+        table: &str,
+        provider: &str,
+        fetched: SystemTime,
+        list: &impl Serialize,
+    ) -> Result<(), turso::Error> {
+        let list = serde_json::to_string(list).map_err(|e| turso::Error::Error(e.to_string()))?;
+        (self.connect()?)
+            .execute(
+                &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)"),
+                (provider, millis(fetched), list),
+            )
+            .await?;
+        Ok(())
     }
 
     /// What the requests that finished since `since` count against budgets, as they
@@ -269,46 +282,6 @@ impl Store {
             }
         }
         Ok(costs)
-    }
-
-    /// How many secrets of each kind were hidden, most first.
-    pub async fn hidden_secrets(&self) -> Result<Vec<(String, u64)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT kind, count(*) AS n FROM secrets GROUP BY kind ORDER BY n DESC, kind",
-                (),
-            )
-            .await?;
-        let mut kinds = Vec::new();
-        while let Some(row) = rows.next().await? {
-            kinds.push((row.get(0)?, count(&row, 1)?));
-        }
-        Ok(kinds)
-    }
-
-    /// Every placeholder made so far, with its secret, oldest first.
-    pub(crate) async fn placeholders(&self) -> Result<Vec<(String, String)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query("SELECT placeholder, secret FROM secrets ORDER BY at", ())
-            .await?;
-        let mut placeholders = Vec::new();
-        while let Some(row) = rows.next().await? {
-            placeholders.push((row.get(0)?, row.get(1)?));
-        }
-        Ok(placeholders)
-    }
-
-    /// Remembers a placeholder and the secret it hides.
-    pub(crate) async fn remember(&self, kind: &str, placeholder: &str, secret: &str) -> Result<(), turso::Error> {
-        self.connect()?
-            .execute(
-                "INSERT OR IGNORE INTO secrets (placeholder, secret, kind, at) VALUES (?1, ?2, ?3, ?4)",
-                (placeholder, secret, kind, millis(SystemTime::now())),
-            )
-            .await?;
-        Ok(())
     }
 
     /// A journal and the writer that must run for its records to be stored. The

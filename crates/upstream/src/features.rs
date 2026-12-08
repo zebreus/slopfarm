@@ -204,7 +204,7 @@ impl Wire for ChatRequest {
             self.stream_options.as_ref().and_then(|o| o.include_usage) == Some(true),
         );
         uses(MultipleChoices, self.n.is_some_and(|n| n > 1));
-        uses(Stop, stops(self.stop.as_ref()));
+        uses(Stop, self.stop.is_some());
         uses(Seed, self.seed.is_some());
         uses(LogitBias, self.logit_bias.as_ref().is_some_and(|b| !b.is_empty()));
         uses(
@@ -291,7 +291,7 @@ impl Wire for CompletionRequest {
             self.stream_options.as_ref().and_then(|o| o.include_usage) == Some(true),
         );
         uses(MultipleChoices, self.n.is_some_and(|n| n > 1));
-        uses(Stop, stops(self.stop.as_ref()));
+        uses(Stop, self.stop.is_some());
         uses(Seed, self.seed.is_some());
         uses(LogitBias, self.logit_bias.as_ref().is_some_and(|b| !b.is_empty()));
         uses(
@@ -305,14 +305,6 @@ impl Wire for CompletionRequest {
         uses(Echo, self.echo == Some(true));
         uses(BestOf, self.best_of.is_some_and(|b| b > 1));
         used
-    }
-}
-
-fn stops(stop: Option<&slopfarm_types::Stop>) -> bool {
-    match stop {
-        Some(slopfarm_types::Stop::One(stop)) => !stop.is_empty(),
-        Some(slopfarm_types::Stop::Many(stops)) => !stops.is_empty(),
-        None => false,
     }
 }
 

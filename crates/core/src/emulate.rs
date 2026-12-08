@@ -239,7 +239,7 @@ impl Emulate for ChatRequest {
                 message.role = Role::System;
             }
             if lacks(ContentParts) {
-                slopfarm_upstream::flatten_text(message);
+                message.flatten_text();
             }
         }
 

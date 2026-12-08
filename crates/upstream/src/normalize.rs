@@ -8,7 +8,7 @@ use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, Completion, Extra, FinishReason, FunctionCall, ToolCall, Usage, Value,
 };
 
-use crate::offer::{GO_ALLOWANCE, GO_PRICE};
+use crate::price::{GO_ALLOWANCE, GO_PRICE};
 
 /// An answer that can be brought into the OpenAI shape. Streams keep a state across
 /// their chunks.

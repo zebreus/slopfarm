@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 use std::{env, fs, io};
 
+use chrono::{NaiveDate, TimeDelta};
 use serde::Deserialize;
 use slopfarm_types::ReasoningEffort;
 use slopfarm_upstream::Price;
@@ -402,25 +403,16 @@ fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
 
 /// The moment a TOML date or date-time names; dates and local times count as UTC.
 pub(crate) fn instant(datetime: &toml::value::Datetime) -> Option<SystemTime> {
-    let date = datetime.date?;
-    // Days since 1970-01-01 in the proleptic Gregorian calendar (Howard Hinnant's algorithm).
-    let (y, m, d) = (
-        i64::from(date.year) - i64::from(date.month <= 2),
-        i64::from(date.month),
-        i64::from(date.day),
-    );
-    let era = y.div_euclid(400);
-    let year_of_era = y - era * 400;
-    let day_of_year = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let mut seconds = (era * 146_097 + day_of_era - 719_468) * 86_400;
-    if let Some(time) = datetime.time {
-        seconds += i64::from(time.hour) * 3600 + i64::from(time.minute) * 60 + i64::from(time.second.unwrap_or(0));
-    }
-    if let Some(toml::value::Offset::Custom { minutes }) = datetime.offset {
-        seconds -= i64::from(minutes) * 60;
-    }
-    Some(UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).ok()?))
+    let (date, time) = (datetime.date?, datetime.time);
+    let (hour, minute, second) = time.map_or((0, 0, 0), |t| (t.hour, t.minute, t.second.unwrap_or(0)));
+    let moment = NaiveDate::from_ymd_opt(date.year.into(), date.month.into(), date.day.into())?
+        .and_hms_opt(hour.into(), minute.into(), second.into())?
+        .and_utc();
+    let offset = match datetime.offset {
+        Some(toml::value::Offset::Custom { minutes }) => minutes,
+        _ => 0,
+    };
+    Some((moment - TimeDelta::minutes(offset.into())).into())
 }
 
 fn yes() -> bool {
@@ -458,6 +450,7 @@ fn five_minutes() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::UNIX_EPOCH;
 
     #[test]
     fn patterns_match_names() {

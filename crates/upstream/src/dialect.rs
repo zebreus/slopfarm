@@ -6,7 +6,7 @@
 //! `docs/providers.md`.
 
 use serde::{Deserialize, Serialize};
-use slopfarm_types::{ChatRequest, Content, ContentPart, Message, ReasoningEffort, ResponseFormat, Role, ToolCall};
+use slopfarm_types::{ChatRequest, Message, ReasoningEffort, ResponseFormat, Role, ToolCall};
 
 use crate::features::forces_a_call;
 use crate::{Capabilities, Feature};
@@ -459,7 +459,7 @@ impl Dialect {
             Self::Ablitron => spell_ablitron,
             Self::OpenLux => end_user_as_user,
             // Seen live: text models fail on content parts, even text ones.
-            Self::MistralRs => |request| request.messages.iter_mut().for_each(flatten_text),
+            Self::MistralRs => |request| request.messages.iter_mut().for_each(Message::flatten_text),
             _ if text_format || no_tools => |_| {},
             _ => return None,
         };
@@ -547,7 +547,7 @@ fn spell_deepseek(request: &mut ChatRequest) {
     }
     let tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
     for message in &mut request.messages {
-        flatten_text(message);
+        message.flatten_text();
         if message.role != Role::Assistant {
             continue;
         }
@@ -629,23 +629,6 @@ fn spell_cohere(request: &mut ChatRequest) {
         && !matches!(effort, ReasoningEffort::None | ReasoningEffort::High)
     {
         *effort = ReasoningEffort::High;
-    }
-}
-
-/// Turns content made only of text parts into a string.
-pub fn flatten_text(message: &mut Message) {
-    if let Some(Content::Parts(parts)) = &message.content
-        && parts.iter().all(|p| {
-            matches!(
-                p,
-                ContentPart::Text {
-                    prompt_cache_breakpoint: None,
-                    ..
-                }
-            )
-        })
-    {
-        message.content = message.content.take().map(|content| Content::Text(content.into_text()));
     }
 }
 

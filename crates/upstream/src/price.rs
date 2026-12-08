@@ -6,8 +6,31 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use slopfarm_types::Usage;
 
-use crate::Error;
 use crate::stream::parse;
+use crate::{Dialect, Error};
+
+/// What one month of OpenCode Go costs, and how much allowance it gives (seen live on
+/// 2026-12-05).
+pub(crate) const GO_PRICE: f64 = 10.0;
+pub(crate) const GO_ALLOWANCE: f64 = 60.0;
+
+/// What a request to a model counts against a MiniMax plan, in USD of the plan per USD of
+/// its API price. MiniMax publishes no allowance; seen live on 2026-12-08, a week of
+/// Explore, 55 USD a month, held 131 USD of MiniMax-M3.1-Flash at API prices and 28 of
+/// MiniMax-M4, and a week is 0.23 of a month.
+const MINIMAX_PLAN: [(&str, f64); 2] = [("MiniMax-M4", 0.45), ("MiniMax-M3.1-Flash", 0.097)];
+
+impl Dialect {
+    /// What a request to each model counts against the provider's plans, in USD of the
+    /// plan per USD of its API price, where the provider publishes no allowance: as seen
+    /// live, until slopfarm learns better from the plan's windows.
+    pub fn plan_shares(self) -> &'static [(&'static str, f64)] {
+        match self {
+            Self::MiniMax => &MINIMAX_PLAN,
+            _ => &[],
+        }
+    }
+}
 
 /// What a model costs, in USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
