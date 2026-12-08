@@ -489,6 +489,7 @@ without a restart; other changes need one.
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
 | The database falls behind by 4,096 records | Newer records are dropped, each with a warning in the log. |
+| The database cannot be read at start | slopfarm does not start, since budgets and hidden secrets need what it kept. |
 | A key is unknown or expired, or a model is not allowed | 401 or 403, with an OpenAI-shaped error. |
 
 When a stream is silent for 15 seconds, slopfarm sends a keep-alive comment so that

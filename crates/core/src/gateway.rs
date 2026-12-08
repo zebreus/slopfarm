@@ -1170,7 +1170,22 @@ fn chain(error: &dyn std::error::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::Gateway;
     use crate::config::{Config, Source};
+    use crate::journal::Store;
+
+    #[tokio::test]
+    async fn a_database_it_cannot_read_stops_the_start() {
+        let config = Config::parse("", Source::Builtin).unwrap();
+        let store = Store::open(&crate::temp_dir().join("db")).await.unwrap();
+        (store.connect().unwrap())
+            .execute("DROP TABLE requests", ())
+            .await
+            .unwrap();
+        let (journal, _writer) = store.journal(config.retention()).unwrap();
+        let error = Gateway::new(&config, journal, store).await.unwrap_err().to_string();
+        assert!(error.starts_with("cannot read the database"), "{error}");
+    }
 
     #[test]
     fn checking_neither_reads_nor_creates_files() {

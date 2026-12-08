@@ -261,9 +261,10 @@ async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
     assert_eq!(attempts, [1, 1]);
 }
 
-/// An OpenCode Go account with 40% of its 5 hours used, and its week used up if `spent`,
-/// with two models that draw on the plan, a free one and an embedding model.
-fn go(spent: bool) -> Router {
+/// An OpenCode Go account with 40% of its 5 hours used and its week used up if `spent`,
+/// and, if `listed`, a model list with two models that draw on the plan, a free one and
+/// an embedding model.
+fn go(spent: bool, listed: bool) -> Router {
     let meter = |status: &str, percent: u32| json!({"status": status, "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});
     let week = if spent {
         meter("rate-limited", 100)
@@ -277,12 +278,14 @@ fn go(spent: bool) -> Router {
         {"id": "beam-contributor", "type": "chat"},
         {"id": "text-embedding-3-small", "type": "embedding", "go": {"monthly_usage": {"go": 10}}},
     ]});
-    Router::new()
-        .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
-        .route(
+    let limits = Router::new().route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }));
+    match listed {
+        true => limits.route(
             "/inference/go/openai/v1/models",
             get(move || async move { axum::Json(models) }),
-        )
+        ),
+        false => limits,
+    }
 }
 
 #[tokio::test]
@@ -291,7 +294,9 @@ async fn opencode_go_shows_what_each_model_has_left() {
         let base = base.replace("/v1", "/inference/go/openai/v1");
         format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n")
     };
-    let config = account("go", serve(go(false)).await) + &account("spent", serve(go(true)).await);
+    let config = account("go", serve(go(false, true)).await)
+        + &account("spent", serve(go(true, true)).await)
+        + &account("unlisted", serve(go(false, false)).await);
     let setup = Setup::new((), temp_dir(), &config).await;
     let limits = setup.limits.status().await;
     let left: Vec<Vec<_>> = (limits.iter())
@@ -305,6 +310,8 @@ async fn opencode_go_shows_what_each_model_has_left() {
     // limit. Free models have none.
     assert_eq!(left[0], [("glm-5.3", 24.0, "5 hours"), ("kimi-k3", 1.8, "5 hours")]);
     assert_eq!(left[1], [("glm-5.3", 0.0, "week"), ("kimi-k3", 0.0, "week")]);
+    // Without the model list, the limits stand; only what each model has left is missing.
+    assert!(limits[2].windows.is_some() && left[2].is_empty());
 }
 
 /// An Ablitron plan with a share of its 5 hours used, which resets in an hour, and answers
