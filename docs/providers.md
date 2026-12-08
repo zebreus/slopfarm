@@ -887,6 +887,14 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
     the latter `DeepSeek V4.1 Flash 1017`, with the date of the version, and measured
     Muse Spark 1.3 (37) only at `max`, which Go does not take (it lists up to `xhigh`):
     neither matched before slopfarm left out dates and ran settings at the nearest effort.
+    The same day, the costs Go reported for the same request of 15,000 tokens matched the
+    prices in its list times the model's share of the plan. Muse Spark 1.3 Contributor
+    costs a tenth of Claude Haiku 5.5 per token, and reads its input from the cache too,
+    but a request sent right after one that had reasoned for 100 seconds missed it. Claude
+    Haiku 5.5 counts input that it writes to the cache at 1.25 times the price of input.
+    At their best settings, Muse Spark and Claude Haiku reasoned past 24,000 tokens on a
+    sum over 900 records without an answer; Kimi K3.1 Pro, DeepSeek V4.1 Flash and
+    MiniMax-M4 answered right after 9,000 to 17,000.
   - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
     answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
     forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245

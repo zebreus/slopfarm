@@ -358,9 +358,10 @@ async fn a_used_up_account_leaves_the_other() {
     assert_eq!(
         states,
         [
-            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.73 of 0.73.
-            ("go-2/kimi-k3.1-pro".into(), true, 65.0),
-            ("go-2/minimax-m4".into(), true, 35.0),
+            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.68 doublings,
+            // for 0.69 of 0.69.
+            ("go-2/kimi-k3.1-pro".into(), true, 68.0),
+            ("go-2/minimax-m4".into(), true, 32.0),
             // Until the end of 2098, then until the budget's day is over.
             ("go-1/kimi-k3.1-pro".into(), false, 0.0),
             ("go-1/minimax-m4".into(), false, 0.0),

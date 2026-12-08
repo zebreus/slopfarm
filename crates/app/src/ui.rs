@@ -346,7 +346,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let total = view.candidates.len();
     let over = view.floor.map_or(String::new(), |floor| format!(" over {floor}"));
     let near = (view.preference).map_or(String::new(), |score| {
-        format!(" A model's chance grows near the preferred score of {score}: to twice at it, and little beyond 5 points from it.")
+        format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });
     rsx! {
         section { class: "card",
@@ -357,8 +357,8 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 " scores{over} and that take 350,000 tokens of input, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since a conversation keeps its model, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
                 "A new conversation gets one at random of the free models and those on a plan that can answer, or of the free models and those paid by use while none on a plan can. "
-                "A model's chance falls with how many times the cheapest it costs: hardly for a little more, to half for twice as much, and with the square of it beyond; a free model counts at half the cheapest that costs something. "
-                "It falls again with how far the model is from its provider's frontier of score and cost: with how many times it costs the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more, to half for 5 points.{near} "
+                "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
+                "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
                 "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless the model cannot answer, or is paid by use while one on a plan can answer again. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -5. "

@@ -4,11 +4,13 @@
 //! floor, 30 by default, for the recommended option, whatever the score for the other. A
 //! model that Artificial Analysis does not list counts if it is rated like one it lists.
 //! A new conversation gets one at random of the free models and those on a plan, or
-//! those paid by use while none on a plan can answer. A model's chance falls with what a
-//! request is expected to cost on it: its input at the provider's price for cached input,
-//! and an answer as long as the model's answers of the last 7 days on average, at its
-//! price for output. It falls again with how far the model is from its provider's
-//! frontier of score and cost, and grows near a preferred score if one is set.
+//! those paid by use while none on a plan can answer. A model's chance falls with how far
+//! it is from the best value: what a request is expected to cost on it, with 5 points of
+//! score worth twice the cost. A request costs its input at the provider's price for
+//! cached input, and an answer as long as the model's answers of the last 7 days on
+//! average, at its price for output. The chance falls again with how far the model is
+//! from its provider's frontier of score and cost, and grows towards a preferred score if
+//! one is set.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
@@ -70,10 +72,9 @@ const MAX_INPUT_TOKENS: u64 = 350_000;
 /// How long a conversation keeps its model after its last request: the shortest common
 /// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
 const PINNED: Duration = Duration::from_secs(5 * 60);
-/// How many points from the preferred score a model's chance still grows by much.
+/// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
-/// How many points less than the best of its provider at no more cost halve a model's
-/// chance, as twice the cost does.
+/// How many points of score count as much as twice the cost.
 const POINTS: f64 = 5.0;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
@@ -426,16 +427,19 @@ fn order(
     ordered
 }
 
-/// How a model's chance falls when it costs `times` as much as another: hardly for a
-/// little more, to half for twice as much, and with the square of it beyond.
-fn falloff(times: f64) -> f64 {
-    1.0 / (1.0 + (times - 1.0).powi(2))
+/// How a model's chance falls with its distance from another in doublings of cost:
+/// hardly for a little, to half for one, to a fifth for two, a tenth for three.
+fn falloff(doublings: f64) -> f64 {
+    1.0 / (1.0 + doublings.powi(2))
 }
 
-/// How a model's chance grows with its score near the preferred one, if one is set: to
-/// twice at it, and little beyond 5 points from it.
+/// How a model's chance grows with its score towards the preferred one, if one is set:
+/// from 5 points below it to 4 times at it and above, and a little more near it.
 fn preferred(score: f64, preference: Option<f64>) -> f64 {
-    preference.map_or(1.0, |preference| 1.0 + (-((score - preference) / NEAR).powi(2)).exp())
+    preference.map_or(1.0, |preference| {
+        let x = (score - preference) / NEAR;
+        1.0 + 3.0 / (1.0 + (-6.0 * x - 3.0).exp()) + (-x * x).exp() / 2.0
+    })
 }
 
 /// Which ordered candidates a new conversation may get: of those that can answer, the
@@ -449,13 +453,14 @@ fn pickable(ordered: &[(&Candidate, Usability)]) -> impl Fn(&Candidate, &Usabili
 }
 
 /// The chance of each ordered candidate that a new conversation with `tokens` of input
-/// gets it, of those it may get. A model's chance falls with how many times the cheapest
-/// it costs; and again with how far it is from its provider's frontier of score and cost,
-/// since models off it are poor value: with how many times it costs the cheapest of its
-/// provider's that scores as high, and with how many points it scores less than the best
-/// of its provider's that costs no more. It grows near the `preference`. A model that
-/// costs nothing counts at half the cheapest that costs something, which makes it twice
-/// as likely as that one rather than infinitely.
+/// gets it, of those it may get. A model's chance falls with how far it is from the best
+/// value, in doublings of cost, where 5 points of score count as twice the cost; and again
+/// with how far it is from its provider's frontier of score and cost, since models off it
+/// waste the provider's limits: with how many doublings it costs more than the cheapest
+/// of its provider's that scores as high, and with how many points it scores less than
+/// the best of its provider's that costs no more. It grows towards the `preference`. A
+/// model that costs nothing counts at half the cheapest that costs something, rather than
+/// infinitely cheap.
 fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<f64>) -> Vec<f64> {
     let pickable = pickable(ordered);
     let group: Vec<&Candidate> = (ordered.iter())
@@ -473,17 +478,19 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<
         let cost = expected(c, tokens)?;
         Some(least.filter(|_| cost == 0.0).map_or(cost, |least| least / 2.0))
     };
-    let cheapest = group.iter().filter_map(|c| cost(c)).reduce(f64::min);
+    // Doublings of cost; costs are all 0 or none is.
+    let log = |cost: f64| if cost > 0.0 { cost.log2() } else { 0.0 };
+    let value = |c: &Candidate, cost: f64| log(cost) - c.intelligence / POINTS;
+    let best = (group.iter()).filter_map(|c| Some(value(c, cost(c)?))).reduce(f64::min);
     let weight = |c: &Candidate| {
-        let (Some(own), Some(cheapest)) = (cost(c), cheapest) else {
+        let (Some(own), Some(best)) = (cost(c), best) else {
             // Without a price, it has a chance only if no model has one.
-            return if cheapest.is_none() {
+            return if best.is_none() {
                 preferred(c.intelligence, preference)
             } else {
                 0.0
             };
         };
-        let times = |low: f64| if own > 0.0 { own / low } else { 1.0 };
         let peers = || {
             (group.iter())
                 .filter(|o| o.provider == c.provider)
@@ -493,9 +500,9 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<
             (peers().filter(|(score, _)| *score >= c.intelligence)).fold(own, |low, (_, cost)| low.min(cost));
         let frontier_score =
             (peers().filter(|(_, cost)| *cost <= own)).fold(c.intelligence, |high, (score, _)| high.max(score));
-        falloff(times(cheapest))
-            * falloff(times(frontier_cost))
-            * falloff(1.0 + (frontier_score - c.intelligence) / POINTS)
+        falloff(value(c, own) - best)
+            * falloff(log(own) - log(frontier_cost))
+            * falloff((frontier_score - c.intelligence) / POINTS)
             * preferred(c.intelligence, preference)
     };
     let weights: Vec<f64> = (ordered.iter())
@@ -1523,18 +1530,19 @@ mod tests {
         let chance = |target: &str, chance: f64| (target.to_owned(), chance);
 
         // Free models and those on a plan, not those paid by use. The free ones count at
-        // half the cheapest that costs something, MiniMax's 0.00062 USD, which is half as
-        // likely; Free One scores 5 less than Free Two, at the same cost, and is too. Go's
-        // Kimi costs 5.4 times the free ones, for a weight of 0.05.
+        // half the cheapest that costs something, MiniMax's 0.00062 USD. Free Two, at 50,
+        // is the best value; MiniMax, at 47, is one doubling of cost and 3 points from it,
+        // 1.6 doublings, for a weight of 0.28. Free One costs as much as Free Two and scores
+        // 5 less: one doubling from the best value, and one from its provider's frontier.
         assert_eq!(
             chances_for(&candidates, &all_usable, 0, None),
             [
-                chance("router/lab/free-two:free", 0.481),
-                chance("router/lab/free-one:free", 0.241),
-                chance("minimax/MiniMax-M4", 0.241),
-                chance("go/kimi-k3.1-pro", 0.024),
-                chance("go/minimax-m4", 0.014),
-                chance("go/gemini-4-argon", 0.0),
+                chance("router/lab/free-two:free", 0.575),
+                chance("router/lab/free-one:free", 0.144),
+                chance("minimax/MiniMax-M4", 0.161),
+                chance("go/kimi-k3.1-pro", 0.057),
+                chance("go/minimax-m4", 0.043),
+                chance("go/gemini-4-argon", 0.02),
             ]
         );
 
@@ -1546,17 +1554,17 @@ mod tests {
 
         // Without the free models, the plans: the cheaper, the likelier.
         let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.tier != Tier::Free).collect();
-        // MiniMax costs 0.00062 USD, Go's Kimi 0.00167: 2.7 times, for a weight of 0.26.
-        // Go's MiniMax-M4 costs 0.00207: 3.3 times the cheapest, for 0.155, and 1.24 times
-        // Go's Kimi, which scores as high, for 0.95 of that. Gemini 4 Argon costs 21.5
-        // times the cheapest, for 0.0024.
+        // MiniMax costs 0.00062 USD, Go's Kimi 0.00167 at the same score: 1.43 doublings,
+        // for a weight of 0.33. Go's MiniMax-M4 costs 0.00207: 1.74 doublings, for 0.25,
+        // and 1.24 times Go's Kimi, which scores as high, for 0.91 of that. Gemini 4 Argon
+        // costs 21.5 times the cheapest, 4.4 doublings, less 0.8 for its 4 points more: 0.07.
         assert_eq!(
             chances_for(&paid, &all_usable, 0, None),
             [
-                chance("minimax/MiniMax-M4", 0.71),
-                chance("go/kimi-k3.1-pro", 0.184),
-                chance("go/minimax-m4", 0.104),
-                chance("go/gemini-4-argon", 0.002),
+                chance("minimax/MiniMax-M4", 0.615),
+                chance("go/kimi-k3.1-pro", 0.202),
+                chance("go/minimax-m4", 0.14),
+                chance("go/gemini-4-argon", 0.043),
             ]
         );
         let picks: Vec<_> = (randoms.iter())
@@ -1576,10 +1584,10 @@ mod tests {
         assert_eq!(
             chances_for(&paid, &all_usable, 300_000, None),
             [
-                chance("go/kimi-k3.1-pro", 0.917),
-                chance("minimax/MiniMax-M4", 0.083),
-                chance("go/minimax-m4", 0.0),
-                chance("go/gemini-4-argon", 0.0),
+                chance("go/kimi-k3.1-pro", 0.814),
+                chance("minimax/MiniMax-M4", 0.155),
+                chance("go/minimax-m4", 0.003),
+                chance("go/gemini-4-argon", 0.028),
             ]
         );
 
@@ -1600,25 +1608,25 @@ mod tests {
             },
             _ => Usability::Usable,
         };
-        // Go's MiniMax-M4 costs 1.24 times Kimi, which scores as high: 0.95 of 0.95.
-        // Gemini 4 Argon costs 8 times as much: 0.02.
+        // Go's MiniMax-M4 costs 1.24 times Kimi, which scores as high: 0.91 of 0.91.
+        // Gemini 4 Argon costs 8 times as much, 3 doublings, less 0.8 for 4 points: 0.17.
         assert_eq!(
             chances_for(&two, &used_up, 0, None),
             [
-                chance("go-2/kimi-k3.1-pro", 0.343),
-                chance("go/kimi-k3.1-pro", 0.343),
-                chance("go/minimax-m4", 0.307),
-                chance("go/gemini-4-argon", 0.007),
+                chance("go-2/kimi-k3.1-pro", 0.333),
+                chance("go/kimi-k3.1-pro", 0.333),
+                chance("go/minimax-m4", 0.277),
+                chance("go/gemini-4-argon", 0.057),
             ]
         );
-        // Preferring 51, Gemini 4 Argon counts twice, the others 4 points away 1.53 times.
+        // Preferring 51, Gemini 4 Argon counts 4.36 times, the others 4 points below 1.69.
         assert_eq!(
             chances_for(&two, &used_up, 0, Some(51.0)),
             [
-                chance("go-2/kimi-k3.1-pro", 0.342),
-                chance("go/kimi-k3.1-pro", 0.342),
-                chance("go/minimax-m4", 0.306),
-                chance("go/gemini-4-argon", 0.009),
+                chance("go-2/kimi-k3.1-pro", 0.305),
+                chance("go/kimi-k3.1-pro", 0.305),
+                chance("go/minimax-m4", 0.254),
+                chance("go/gemini-4-argon", 0.135),
             ]
         );
         let ranked = targets(rank(&two, used_up, 0, None, Some("go/gemini-4-argon"), 0));
@@ -1644,12 +1652,12 @@ mod tests {
     #[test]
     fn chances_fall_with_cost_and_grow_near_the_preferred_score() {
         let near = |x: f64, y: f64| (x - y).abs() < 1e-3;
-        assert!(near(falloff(1.0), 1.0) && near(falloff(1.2), 0.962) && near(falloff(1.6), 0.735));
-        assert!(near(falloff(2.0), 0.5) && near(falloff(3.0), 0.2) && near(falloff(11.0), 0.0099));
+        assert!(near(falloff(0.0), 1.0) && near(falloff(1.2_f64.log2()), 0.935));
+        assert!(near(falloff(1.0), 0.5) && near(falloff(2.0), 0.2) && near(falloff(3.0), 0.1));
         assert_eq!(preferred(30.0, None), 1.0);
-        assert!(near(preferred(45.0, Some(45.0)), 2.0));
-        assert!(near(preferred(40.0, Some(45.0)), 1.368) && near(preferred(50.0, Some(45.0)), 1.368));
-        assert!(near(preferred(35.0, Some(45.0)), 1.018));
+        assert!(near(preferred(35.0, Some(45.0)), 1.009) && near(preferred(40.0, Some(45.0)), 1.326));
+        assert!(near(preferred(45.0, Some(45.0)), 4.358) && near(preferred(50.0, Some(45.0)), 4.183));
+        assert!(near(preferred(60.0, Some(45.0)), 4.0));
     }
 
     #[test]
