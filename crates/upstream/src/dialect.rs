@@ -169,6 +169,7 @@ impl Dialect {
                 MultipleChoices,
                 LogitBias,
                 Penalties,
+                Seed,
                 JsonSchema,
                 MaxCompletionTokens,
                 AudioInput,
@@ -177,6 +178,10 @@ impl Dialect {
                 Verbosity,
                 Metadata,
                 Prediction,
+                PromptCaching,
+                WebSearch,
+                ParallelToolCalls,
+                Functions,
             ],
             Self::XAi => &[
                 Penalties,
@@ -381,8 +386,9 @@ impl Dialect {
             Self::LlamaCpp | Self::SgLang | Self::Tgi => &[AudioOutput],
             // Seen live: one choice whatever `n` is, and no call for a required one.
             Self::KoboldCpp => &[MultipleChoices, ToolChoice, AudioOutput],
-            // Seen live: `n` above 1 fails, and a required tool choice calls tools until
-            // the token limit; the rest as documented.
+            // Seen live: `n` above 1 fails, a required tool choice calls tools until the
+            // token limit, and content parts fail, which cache breakpoints need; the rest
+            // as documented.
             Self::MistralRs => &[
                 MultipleChoices,
                 ToolChoice,
@@ -391,6 +397,7 @@ impl Dialect {
                 Metadata,
                 ServiceTier,
                 ParallelToolCalls,
+                PromptCaching,
             ],
             Self::Gemini | Self::Requesty | Self::Cloudflare | Self::Portkey => &[],
         };
@@ -532,9 +539,10 @@ pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
     })
 }
 
-/// DeepSeek takes `user_id` instead of `user`, system and assistant content only as
+/// DeepSeek takes the end user as `user_id`, system and assistant content only as
 /// strings, and, in requests with tools, the reasoning of every earlier assistant message.
 fn spell_deepseek(request: &mut ChatRequest) {
+    end_user_as_user(request);
     if let Some(user) = request.user.take() {
         request.extra.insert("user_id".into(), user.into());
     }

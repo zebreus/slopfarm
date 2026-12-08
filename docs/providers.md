@@ -95,7 +95,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `gemini` | `generativelanguage.googleapis.com` | | |
 | `mistral` | `api.mistral.ai` | `logit_bias`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `developer_role`, `audio_output`, `web_search` | `seed` becomes `random_seed`; tool call IDs become nine letters and digits, the same ID the same way; `name` only on tool messages; unknown message fields left out. |
 | `groq` | `api.groq.com` | `multiple_choices`, `logprobs`, `logit_bias`, `message_names`, `audio_output`, `structured_streaming` | |
-| `deepseek` | `api.deepseek.com` | `multiple_choices`, `logit_bias`, `penalties`, `json_schema`, `max_completion_tokens`, `audio_input`, `audio_output`, `service_tier`, `verbosity`, `metadata`, `prediction` | `user` becomes `user_id`; text parts become strings; in requests with tools, every earlier assistant message carries `reasoning_content`, `" "` if the consumer dropped it; a forced tool choice turns thinking off, since DeepSeek rejects it while thinking. |
+| `deepseek` | `api.deepseek.com` | `multiple_choices`, `logit_bias`, `penalties`, `seed`, `json_schema`, `max_completion_tokens`, `audio_input`, `audio_output`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `web_search`, `parallel_tool_calls`, `functions` | `user` and `safety_identifier` become `user_id`; text parts become strings; in requests with tools, every earlier assistant message carries `reasoning_content`, `" "` if the consumer dropped it; a forced tool choice turns thinking off, since DeepSeek rejects it while thinking. |
 | `xai` | `api.x.ai` | `penalties`, `stop`, `logprobs`, `logit_bias`, `max_tokens`, `audio_output`, `verbosity`, `metadata`, `prediction` | |
 | `cerebras` | `api.cerebras.ai` | `multiple_choices`, `remote_images`, `audio_input`, `files`, `audio_output`, `web_search`, `verbosity`, `metadata`, `stream_usage`, `structured_streaming` | With both token limits, the lower one is sent as `max_completion_tokens`. |
 | `together` | `api.together.xyz`, `api.together.ai` | `logit_bias`, `logprobs`, `service_tier`, `metadata`, `prediction`, `audio_output` | |
@@ -129,7 +129,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `llamacpp` | (configure) | `audio_output` | `n` only up to the server's `--parallel`. |
 | `tgi` | (configure) | `audio_output` | Serves the model named `tgi`. |
 | `koboldcpp` | port 5001 | `multiple_choices`, `tool_choice`, `audio_output` | |
-| `mistralrs` | (configure; its port 1234 is LM Studio's) | `multiple_choices`, `tool_choice`, `json_object`, `end_user_ids`, `metadata`, `service_tier`, `parallel_tool_calls` | Text parts become strings. |
+| `mistralrs` | (configure; its port 1234 is LM Studio's) | `multiple_choices`, `tool_choice`, `json_object`, `end_user_ids`, `metadata`, `service_tier`, `parallel_tool_calls`, `prompt_caching` | Text parts become strings. |
 | `localai` | (configure) | `parallel_tool_calls`, `audio_output` | Parallel calls are a model setting. |
 
 ## Sources and findings
@@ -199,12 +199,18 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 
 ### DeepSeek — [create chat completion](https://api-docs.deepseek.com/api/create-chat-completion), [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode)
 
+- The request body lists `messages`, `model`, `thinking`, `reasoning_effort`,
+  `max_tokens`, `response_format`, `stop`, `stream`, `stream_options`, `temperature`,
+  `top_p`, `tools`, `tool_choice`, `safety_check`, `title`, `logprobs`, `top_logprobs`,
+  `user_id` and both penalties (checked on 2026-12-08). It has no `seed`,
+  `parallel_tool_calls`, `web_search_options`, deprecated `functions` or prompt cache
+  parameter; caching is automatic.
 - `frequency_penalty` and `presence_penalty` are deprecated and have no effect.
 - `stop` takes up to 16 sequences.
 - `logprobs` and `top_logprobs` are documented.
 - `max_tokens` only.
 - `response_format` takes `text` or `json_object`.
-- `user_id` instead of `user`.
+- `user_id` instead of `user` and `safety_identifier`.
 - System content is a string, assistant content a string or null.
 - `stream_options.include_usage` puts usage on the last content chunk.
 - `tool_choice` `required` or named returns 400 in thinking mode.
@@ -729,7 +735,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `parallel_tool_calls` and `store`; still sends usage at the end of streams.
 - `reasoning_effort` takes `off`, `low`, `medium`, `high`, `xhigh`.
 - Seen live (mistral.rs 0.9.5 from nixpkgs, `qwen2.5-0.5b-instruct`): `n` above 1
-  fails with 500; content parts fail with 500 even when they are only text; a required
+  fails with 500; content parts fail with 500 even when they are only text, so cache
+  breakpoints, which need them, cannot reach it; a required
   tool choice calls tools until the token limit; two requests at once sometimes fail
   with `model_error`.
 

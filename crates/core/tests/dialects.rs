@@ -171,12 +171,35 @@ fn groq(b: &Value) -> Option<&'static str> {
 
 /// [Create chat completion](https://api-docs.deepseek.com/api/create-chat-completion), [thinking mode](https://api-docs.deepseek.com/guides/thinking_mode).
 fn deepseek(b: &Value) -> Option<&'static str> {
+    let listed = [
+        "messages",
+        "model",
+        "thinking",
+        "reasoning_effort",
+        "max_tokens",
+        "response_format",
+        "stop",
+        "stream",
+        "stream_options",
+        "temperature",
+        "top_p",
+        "tools",
+        "tool_choice",
+        "safety_check",
+        "title",
+        "logprobs",
+        "top_logprobs",
+        "user_id",
+        "frequency_penalty",
+        "presence_penalty",
+    ];
     let messages = messages(b);
     let tools = b["tools"].as_array().is_some_and(|t| !t.is_empty());
     let thinking = b["thinking"]["type"] != "disabled" && b["reasoning_effort"] != "none";
     let forced = b["tool_choice"] == "required" || b["tool_choice"].is_object();
     let format = b["response_format"]["type"].as_str();
     first([
+        (unlisted(b, &listed), "not a documented parameter"),
         (
             has(b, &["frequency_penalty", "presence_penalty"]),
             "penalties have no effect",
@@ -833,6 +856,10 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
         (
             "names",
             json!({"messages": [{"role": "system", "name": "boss", "content": "be brief"}, {"role": "user", "name": "alice", "content": "hi"}]}),
+        ),
+        (
+            "breakpoint",
+            json!({"messages": [{"role": "system", "content": [{"type": "text", "text": "be brief", "prompt_cache_breakpoint": {"mode": "explicit"}}]}, {"role": "user", "content": "hi"}]}),
         ),
         (
             "text_parts",
