@@ -38,8 +38,8 @@ pub struct Gateway {
     store: Store,
     /// Fetches images for providers that take them only inline.
     web: Web,
-    /// Loaded from the database on first use; `None` if secrets are not hidden.
-    secrets: Option<tokio::sync::OnceCell<Secrets>>,
+    /// `None` if secrets are not hidden.
+    secrets: Option<Secrets>,
     budgets: Arc<Budgets>,
     quotas: Arc<Quotas>,
     cooldowns: Arc<Cooldowns>,
@@ -133,10 +133,19 @@ impl Caller {
     }
 }
 
+/// Why the gateway cannot start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error("cannot read the database: {0}")]
+    Store(#[from] turso::Error),
+}
+
 impl Gateway {
     /// Sets up the providers and clients of `config`, reading their secrets and
     /// creating missing client keys, and reads what the store kept for them.
-    pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, ConfigError> {
+    pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, StartError> {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
             let base = base_client(name, provider)?;
@@ -178,6 +187,7 @@ impl Gateway {
         }
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
+        budgets.load(&store).await?;
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
@@ -209,6 +219,10 @@ impl Gateway {
                 (!named.is_empty()).then(|| Recommender::new(model, named, shared.clone()))
             })
             .collect();
+        let secrets = match config.hide_secrets {
+            true => Some(Secrets::load(store.clone()).await?),
+            false => None,
+        };
         Ok(Self {
             providers,
             aliases: aliases(config)?,
@@ -216,7 +230,7 @@ impl Gateway {
             journal,
             store,
             web: web(),
-            secrets: config.hide_secrets.then(tokio::sync::OnceCell::new),
+            secrets,
             budgets,
             quotas,
             cooldowns,
@@ -751,7 +765,7 @@ impl Gateway {
     ) -> Result<(Option<Pace>, Hidden), Error> {
         let pace = self.admit(model, targets).await?;
         // Secrets never reach a provider; the answer gets them back.
-        let hidden = match self.secrets().await? {
+        let hidden = match &self.secrets {
             Some(secrets) => secrets
                 .hide(request)
                 .map_err(|e| internal(format!("cannot hide the secrets of the request: {e}")))?,
@@ -788,10 +802,6 @@ impl Gateway {
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }
-        self.budgets
-            .load(&self.store)
-            .await
-            .map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
         let Err(exceeded) = self.budgets.admit(Layer::Downstream, model, SystemTime::now()) else {
             return Ok(None);
         };
@@ -811,7 +821,7 @@ impl Gateway {
 
     /// The budgets, for the dashboard.
     pub fn spending(&self) -> Spending {
-        Spending::new(self.budgets.clone(), self.store.clone())
+        Spending(self.budgets.clone())
     }
 
     /// The benchmarks of Artificial Analysis, if it is configured.
@@ -836,18 +846,6 @@ impl Gateway {
             self.cooldowns.clone(),
             self.providers.values().cloned().collect(),
         )
-    }
-
-    /// The hider of secrets, if secrets are hidden.
-    async fn secrets(&self) -> Result<Option<&Secrets>, Error> {
-        let Some(cell) = &self.secrets else {
-            return Ok(None);
-        };
-        let secrets = cell
-            .get_or_try_init(|| Secrets::load(self.store.clone()))
-            .await
-            .map_err(|e| internal(format!("cannot read the hidden secrets: {e}")))?;
-        Ok(Some(secrets))
     }
 
     /// Fetches the images of a request and puts them in it, for a provider that takes
@@ -1099,8 +1097,7 @@ impl Service for Gateway {
             let query = request.query.map(|q| format!("?{q}")).unwrap_or_default();
             (provider, format!("{}{query}", request.path))
         };
-        let secrets = self.secrets().await?;
-        let body = match secrets {
+        let body = match &self.secrets {
             Some(secrets) => secrets.hide_body(request.body),
             None => request.body,
         };
@@ -1110,7 +1107,7 @@ impl Service for Gateway {
             .stored(request.method, &path_and_query, body)
             .await
             .map_err(upstream_error)?;
-        Ok(match secrets {
+        Ok(match &self.secrets {
             Some(secrets) => secrets.reveal_body(answer),
             None => answer,
         })

@@ -33,7 +33,7 @@ pub use config::{
     Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
-pub use gateway::{Caller, Gateway};
+pub use gateway::{Caller, Gateway, StartError};
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
 pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ModelLeft, ProviderQuota};

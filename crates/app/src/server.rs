@@ -249,11 +249,7 @@ impl State {
                     throttled: r.throttled,
                 })
                 .collect(),
-            budgets: self
-                .spending
-                .status()
-                .await?
-                .into_iter()
+            budgets: (self.spending.status().into_iter())
                 .map(|b| BudgetRow {
                     pattern: b.pattern,
                     upstream: b.upstream,
@@ -383,7 +379,7 @@ impl State {
         day: SystemTime,
     ) -> Result<RecommendedView, DatabaseError> {
         let model = recommender.model();
-        let status = recommender.status().await?;
+        let status = recommender.status().await;
         let usage = self.store.targets(model.name(), day).await?;
         Ok(RecommendedView {
             name: model.name().into(),

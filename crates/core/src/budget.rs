@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use futures_core::Stream;
 use serde::Serialize;
 use slopfarm_types::Value;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
 use crate::config::{self, INTERNAL, matches};
@@ -84,8 +84,6 @@ pub(crate) struct Exceeded {
 #[derive(Debug)]
 pub(crate) struct Budgets {
     ledgers: Vec<Ledger>,
-    /// Set once the spending from before slopfarm started counts.
-    history: OnceCell<()>,
 }
 
 /// A budget as it stands.
@@ -110,20 +108,12 @@ pub struct BudgetStatus {
 
 /// The budgets of a gateway, for the dashboard.
 #[derive(Debug, Clone)]
-pub struct Spending {
-    budgets: Arc<Budgets>,
-    store: Store,
-}
+pub struct Spending(pub(crate) Arc<Budgets>);
 
 impl Spending {
-    pub(crate) fn new(budgets: Arc<Budgets>, store: Store) -> Self {
-        Self { budgets, store }
-    }
-
     /// Every budget as it stands now.
-    pub async fn status(&self) -> Result<Vec<BudgetStatus>, turso::Error> {
-        self.budgets.load(&self.store).await?;
-        Ok(self.budgets.status(SystemTime::now()))
+    pub fn status(&self) -> Vec<BudgetStatus> {
+        self.0.status(SystemTime::now())
     }
 }
 
@@ -140,7 +130,6 @@ impl Budgets {
             .map(|(pattern, limits)| Ledger::new(Layer::Upstream, pattern, limits, None));
         Ok(Self {
             ledgers: downstream.chain(upstream).collect::<Result<_, _>>()?,
-            history: OnceCell::new(),
         })
     }
 
@@ -154,16 +143,11 @@ impl Budgets {
         })
     }
 
-    /// Counts the spending from before slopfarm started, once.
+    /// Counts the spending from before slopfarm started.
     pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
-        self.history
-            .get_or_try_init(|| async {
-                for (layer, name, finished, usd) in store.costs(SystemTime::now() - self.horizon()).await? {
-                    self.charge(layer, &name, finished, usd);
-                }
-                Ok::<_, turso::Error>(())
-            })
-            .await?;
+        for (layer, name, finished, usd) in store.costs(SystemTime::now() - self.horizon()).await? {
+            self.charge(layer, &name, finished, usd);
+        }
         Ok(())
     }
 

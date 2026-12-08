@@ -345,7 +345,7 @@ async fn a_used_up_account_leaves_the_other() {
     let accounts: Vec<_> = got(&setup.mock).into_iter().map(|(account, ..)| account).collect();
     assert_eq!(accounts, ["go-2"; 6]);
 
-    let status = setup.router(RECOMMENDED).status().await.unwrap();
+    let status = setup.router(RECOMMENDED).status().await;
     let states: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
@@ -454,7 +454,7 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
     let prices = "[prices]\n\"plain/*\" = { input = 0.8, output = 3.1 }";
     let setup = plain(&format!("lacks = [\"reasoning_effort\"]\n{prices}")).await;
     // Kimi, measured at max only, cannot run there.
-    let status = setup.router(RECOMMENDED).status().await.unwrap();
+    let status = setup.router(RECOMMENDED).status().await;
     let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
     assert_eq!(targets, ["plain/minimax-m4"]);
     for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
@@ -529,7 +529,7 @@ async fn at_start_the_model_lists_stored_last_count() {
     let candidates = |setup: &Setup<Seen>| {
         let recommended = setup.router(RECOMMENDED).clone();
         async move {
-            let status = recommended.status().await.unwrap();
+            let status = recommended.status().await;
             let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
             (targets, status.errors)
         }
@@ -600,7 +600,7 @@ async fn a_model_list_is_fetched_once_for_all() {
     );
     let setup = Setup::new(seen, dir, &config).await;
     for name in [RECOMMENDED, SKIP_REFUSALS] {
-        setup.router(name).status().await.unwrap();
+        setup.router(name).status().await;
     }
     for _ in 0..2 {
         assert!(setup.model_ids(None).await.contains(&"paid/kimi-k3.1-pro".to_owned()));
@@ -715,7 +715,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     // Its answer counts at its own list price, not GLM-5.3's: 1,000 tokens in at 3.9 USD
     // a million and 100 out at 6.5.
     assert!((costs[1] - 0.00455).abs() < 1e-12, "{costs:?}");
-    let status = setup.router(SKIP_REFUSALS).status().await.unwrap();
+    let status = setup.router(SKIP_REFUSALS).status().await;
     let rated: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
@@ -739,7 +739,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         (RECOMMENDED, "go-1/kimi-k3.1-pro"),
         (SKIP_REFUSALS, "ablitron/ablitron-pro"),
     ] {
-        let status = setup.router(name).status().await.unwrap();
+        let status = setup.router(name).status().await;
         let kept: Vec<_> = (status.candidates.iter())
             .filter(|c| c.conversations > 0)
             .map(|c| (c.candidate.target(), c.conversations))

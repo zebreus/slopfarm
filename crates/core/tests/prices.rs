@@ -215,6 +215,6 @@ async fn a_routing_model_waits_for_the_price_list() {
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(fetches.load(Ordering::Relaxed), 1);
     // It expects answers as long as those in the journal: 8 tokens.
-    let status = again.router("slopfarm/recommended-option").status().await.unwrap();
+    let status = again.router("slopfarm/recommended-option").status().await;
     assert_eq!(status.candidates[0].candidate.answer, 8.0);
 }

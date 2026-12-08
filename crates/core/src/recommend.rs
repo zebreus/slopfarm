@@ -39,7 +39,7 @@ use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{Provider, Routed, Target, internal};
+use crate::gateway::{Provider, Routed, Target};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
@@ -727,8 +727,7 @@ impl Recommender {
             return Err(error);
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
-        let (_, catalog) =
-            (self.catalog().await).map_err(|e| internal(format!("cannot read the spending of the budgets: {e}")))?;
+        let (_, catalog) = self.catalog().await;
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
@@ -775,14 +774,14 @@ impl Recommender {
     }
 
     /// The routing model as it stands, for the dashboard.
-    pub async fn status(&self) -> Result<RecommendedStatus, turso::Error> {
-        let (built, catalog) = self.catalog().await?;
+    pub async fn status(&self) -> RecommendedStatus {
+        let (built, catalog) = self.catalog().await;
         let now = SystemTime::now();
         let tokens = self.0.tokens.load(Atomic::Relaxed);
         let ordered = order(&catalog.candidates, |c| self.usability(c, now), tokens);
         let chances = chances(&ordered, tokens, self.preference());
         let pins = self.0.pins.count(now);
-        Ok(RecommendedStatus {
+        RecommendedStatus {
             built,
             errors: self.errors(&catalog),
             tokens,
@@ -795,7 +794,7 @@ impl Recommender {
                     candidate: c.clone(),
                 })
                 .collect(),
-        })
+        }
     }
 
     /// Whether a candidate can answer now: not past a limit its provider reports, nor
@@ -826,18 +825,14 @@ impl Recommender {
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
     /// old, or a minute while a provider's model list is missing. The first one is waited
-    /// for. Loads the budgets' spending, which usability needs.
-    async fn catalog(&self) -> Result<(Option<SystemTime>, Arc<Catalog>), turso::Error> {
-        let Shared { budgets, store, .. } = &self.0.shared;
-        budgets.load(store).await?;
+    /// for.
+    async fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
         let build = |_| {
             let this = self.clone();
             async move { this.build().await }
         };
         let latest = self.0.catalog.wait(build, BUILD).await;
-        Ok(latest
-            .value
-            .map_or_else(|| (None, Arc::default()), |(at, catalog)| (Some(at), catalog)))
+        (latest.value).map_or_else(|| (None, Arc::default()), |(at, catalog)| (Some(at), catalog))
     }
 
     /// Why the catalog lacks what it could have: what its build could not read, and the
