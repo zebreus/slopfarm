@@ -22,6 +22,8 @@ use crate::{Capabilities, Chunks, Dialect, Error, Price, Quota, Tape, Wire, pric
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
+/// How long a lookup may take: the model list, or the limits or prices of the key.
+const LOOKUP: Duration = Duration::from_secs(30);
 
 /// A client for one OpenAI-compatible API, such as `https://api.openai.com/v1`.
 ///
@@ -171,7 +173,7 @@ impl Client {
         *request.stream_mut() = None;
         *request.stream_options_mut() = None;
         self.check(request, false)?;
-        self.timed(async {
+        timed(self.timeout, async {
             let (response, track) = self.post(request).await?;
             read_json(response.into_body(), &track).await
         })
@@ -183,7 +185,7 @@ impl Client {
     pub async fn stream<E: Wire>(&self, request: &mut E) -> Result<Chunks<E::Chunk>, Error> {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
-        self.timed(async {
+        timed(self.timeout, async {
             let (response, track) = self.post(request).await?;
             let json = response
                 .headers()
@@ -201,8 +203,7 @@ impl Client {
 
     /// Lists the models of the API.
     pub async fn models(&self) -> Result<ModelList, Error> {
-        self.timed(async { parse(&self.get(&self.url("/models")).await?) })
-            .await
+        timed(LOOKUP, async { parse(&self.get(&self.url("/models")).await?) }).await
     }
 
     /// The usage limits of the key, if the provider reports them.
@@ -210,7 +211,7 @@ impl Client {
         let Some((api, url)) = Api::of(self.dialect, &self.base) else {
             return Ok(None);
         };
-        self.timed(async {
+        timed(LOOKUP, async {
             let mut quota = api.read(&self.get(&url).await?, SystemTime::now())?;
             if let Some(models) = api.models_url(&url) {
                 quota.models = api.read_models(&quota.windows, &self.get(&models).await?)?;
@@ -226,7 +227,7 @@ impl Client {
         if !self.dialect.publishes_prices() {
             return Ok(BTreeMap::new());
         }
-        self.timed(async {
+        timed(LOOKUP, async {
             let list = self.get(&format!("{}/api/pricing", origin(&self.base))).await?;
             let subscription = self.get(&self.url("/dashboard/billing/subscription")).await?;
             price::openlux(&list, &subscription)
@@ -249,7 +250,7 @@ impl Client {
     /// below `/chat/completions`, and returns the JSON answer.
     pub async fn stored(&self, method: Method, path_and_query: &str, body: Bytes) -> Result<Bytes, Error> {
         let url = self.url(&format!("/chat/completions{path_and_query}"));
-        self.timed(self.fetch(method, &url, body)).await
+        timed(self.timeout, self.fetch(method, &url, body)).await
     }
 
     /// Posts a request as the dialect spells it, on the tape if there is one; the answer
@@ -268,12 +269,6 @@ impl Client {
     /// The URL of a path below the base URL.
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
-    }
-
-    async fn timed<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
-        tokio::time::timeout(self.timeout, work)
-            .await
-            .map_err(|_| Error::Timeout)?
     }
 
     async fn execute(
@@ -322,6 +317,11 @@ impl Client {
             retry_after,
         })
     }
+}
+
+/// The result of `work`, or [`Error::Timeout`] after `limit`.
+async fn timed<T>(limit: Duration, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    tokio::time::timeout(limit, work).await.map_err(|_| Error::Timeout)?
 }
 
 /// The scheme and host of a URL, such as `https://api.openlux.ai` for

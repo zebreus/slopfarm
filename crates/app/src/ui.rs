@@ -281,7 +281,9 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                             tr { key: "{l.provider}",
                                 td {
                                     code { "{l.provider}" }
-                                    div { class: "muted", "{age(l.age)} ago" }
+                                    if let Some(seconds) = l.age {
+                                        div { class: "muted", "{age(seconds)} ago" }
+                                    }
                                 }
                                 td {
                                     if let Some(error) = l.error {

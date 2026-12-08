@@ -5,147 +5,97 @@
 //! publishes no allowance.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use slopfarm_upstream::{Quota, Window};
 
+use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::gateway::Provider;
-use crate::lock;
 use crate::pricing::Prices;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
-/// How long fetching the limits may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the dashboard waits for the first limits of a provider.
+const WAIT: Duration = Duration::from_secs(10);
 
 /// The latest limits of each provider, by name, and the prices that learn from them.
 #[derive(Debug)]
 pub(crate) struct Quotas {
-    known: Mutex<HashMap<Arc<str>, Known>>,
+    /// The limits of each provider; `None` where the provider reports none.
+    limits: HashMap<Arc<str>, Arc<Cache<Option<Quota>>>>,
     prices: Prices,
-}
-
-#[derive(Debug, Default)]
-struct Known {
-    /// The latest answer and when it came: the limits, `None` if the provider reports
-    /// none, or why they could not be read.
-    latest: Option<(SystemTime, Result<Option<Quota>, String>)>,
-    /// Whether the limits are fetched again at the next look.
-    outdated: bool,
-    fetching: bool,
-}
-
-impl Known {
-    /// Marks the limits as being fetched if they need to be. A refusal during the fetch
-    /// outdates its answer.
-    fn begin_fetch(&mut self, now: SystemTime) -> bool {
-        let old = self
-            .latest
-            .as_ref()
-            .is_none_or(|(at, _)| now.duration_since(*at).unwrap_or_default() >= CURRENT);
-        let fetch = !self.fetching && (self.outdated || old);
-        self.fetching |= fetch;
-        self.outdated &= !fetch;
-        fetch
-    }
 }
 
 /// What a provider reports about the usage limits of its key.
 #[derive(Debug, Clone)]
 pub struct ProviderQuota {
     pub provider: String,
-    /// When the provider reported it.
-    pub at: SystemTime,
-    /// The limits, or why they could not be read.
-    pub quota: Result<Quota, String>,
+    /// The limits as the provider reported them last, and when; `None` before a fetch
+    /// succeeded.
+    pub quota: Option<(SystemTime, Quota)>,
+    /// Why the latest fetch failed, if it did.
+    pub error: Option<String>,
 }
 
 impl Quotas {
-    pub(crate) fn new(prices: Prices) -> Self {
+    pub(crate) fn new<'a>(providers: impl Iterator<Item = &'a Arc<Provider>>, prices: Prices) -> Self {
         Self {
-            known: Mutex::default(),
+            limits: providers
+                .map(|p| (p.name.clone(), Cache::new(None, UNIX_EPOCH)))
+                .collect(),
             prices,
         }
     }
 
     /// The provider's limit for the model that is used up, as last known. Fetches the
     /// limits in the background when they are not current.
-    pub(crate) fn used_up(self: &Arc<Self>, provider: &Arc<Provider>, model: &str) -> Option<Window> {
+    pub(crate) fn used_up(&self, provider: &Arc<Provider>, model: &str) -> Option<Window> {
+        let limits = self.limits.get(&provider.name)?;
+        let (_, quota) = limits.get(|_| fetch(provider.clone(), self.prices.clone())).value?;
         let now = SystemTime::now();
-        let mut known = lock(&self.known);
-        let entry = known.entry(provider.name.clone()).or_default();
-        if entry.begin_fetch(now) {
-            let (quotas, provider) = (Arc::clone(self), Arc::clone(provider));
-            tokio::spawn(async move { quotas.refresh(&provider).await });
-        }
-        let Some((_, Ok(Some(quota)))) = &entry.latest else {
-            return None;
-        };
-        let current = |window: &&Window| window.resets_at.is_none_or(|at| at > now);
-        quota
-            .windows
-            .iter()
-            .find(|window| window.exhausted && window.limits(model) && current(window))
-            .cloned()
+        let current = |window: &Window| window.resets_at.is_none_or(|at| at > now);
+        (quota?.windows.into_iter()).find(|window| window.exhausted && window.limits(model) && current(window))
     }
 
     /// Fetches the provider's limits again at the next look, such as after it refused
     /// a request.
     pub(crate) fn outdate(&self, provider: &str) {
-        if let Some(entry) = lock(&self.known).get_mut(provider) {
-            entry.outdated = true;
+        if let Some(limits) = self.limits.get(provider) {
+            limits.outdate();
         }
     }
 
-    /// Fetches the provider's limits, and learns from them what the windows of its plan
-    /// hold while what slopfarm spent in them is as current as they are.
-    async fn refresh(&self, provider: &Provider) {
-        let latest = fetch(provider).await;
-        if let Ok(Some(quota)) = &latest {
-            self.prices.learn(provider, &quota.windows).await;
-        }
-        let mut known = lock(&self.known);
-        let entry = known.entry(provider.name.clone()).or_default();
-        entry.latest = Some((SystemTime::now(), latest));
-        entry.fetching = false;
-    }
-
-    /// The limits of every provider that reports them, fetched first where they are
-    /// not current.
+    /// The limits of every provider that reports them, waiting for those that have
+    /// none yet.
     async fn all(&self, providers: &[Arc<Provider>]) -> Vec<ProviderQuota> {
-        let now = SystemTime::now();
-        let stale: Vec<_> = {
-            let mut known = lock(&self.known);
-            providers
-                .iter()
-                .filter(|p| known.entry(p.name.clone()).or_default().begin_fetch(now))
-                .collect()
-        };
-        join_all(stale.iter().map(|provider| self.refresh(provider))).await;
-        let latest = |provider: &Provider| {
-            let known = lock(&self.known);
-            let (at, latest) = known.get(&provider.name)?.latest.as_ref()?;
-            Some((*at, latest.clone().transpose()?))
-        };
+        let latest = join_all(providers.iter().filter_map(|provider| {
+            let limits = self.limits.get(&provider.name)?;
+            let fetch = |_| fetch(provider.clone(), self.prices.clone());
+            Some(async move { (provider, limits.wait(fetch, WAIT).await) })
+        }))
+        .await;
         let mut all = Vec::new();
-        for provider in providers {
-            let Some((at, mut quota)) = latest(provider) else {
-                continue;
+        for (provider, latest) in latest {
+            let quota = match latest.value {
+                Some((_, None)) => continue,
+                Some((at, Some(mut quota))) => {
+                    // Where the provider publishes no allowance, what the windows leave of
+                    // each model comes from what slopfarm learned they hold.
+                    if quota.models.is_empty() {
+                        quota.models = self.prices.left(provider, &quota.windows);
+                    }
+                    Some((at, quota))
+                }
+                None if latest.error.is_none() => continue,
+                None => None,
             };
-            // Where the provider publishes no allowance, what the windows leave of each
-            // model comes from what slopfarm learned they hold.
-            if let Ok(quota) = &mut quota
-                && quota.models.is_empty()
-            {
-                quota.models = self.prices.left(provider, &quota.windows);
-            }
             all.push(ProviderQuota {
                 provider: provider.name.to_string(),
-                at,
                 quota,
+                error: latest.error,
             });
         }
         all.sort_by(|a, b| a.provider.cmp(&b.provider));
@@ -153,10 +103,16 @@ impl Quotas {
     }
 }
 
-async fn fetch(provider: &Provider) -> Result<Option<Quota>, String> {
-    match tokio::time::timeout(TIMEOUT, provider.client.get().quota()).await {
-        Ok(quota) => quota.map_err(|e| e.to_string()),
-        Err(_) => Err("the provider did not answer in time".into()),
+/// Fetches the provider's limits, and learns from them what the windows of its plan hold
+/// while what slopfarm spent in them is as current as they are.
+async fn fetch(provider: Arc<Provider>, prices: Prices) -> Fetch<Option<Quota>> {
+    let quota = provider.client.get().quota().await.map_err(|e| e.to_string());
+    if let Ok(Some(quota)) = &quota {
+        prices.learn(&provider, &quota.windows).await;
+    }
+    Fetch {
+        value: quota,
+        next: CURRENT,
     }
 }
 
@@ -183,27 +139,9 @@ impl Limits {
         self.cooldowns.current(SystemTime::now())
     }
 
-    /// The limits of every provider that reports them, fetched first where they are
-    /// older than a minute.
+    /// The limits of every provider that reports them; fetches them in the background
+    /// where they are older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
         self.quotas.all(&self.providers).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_refusal_during_a_fetch_fetches_again() {
-        let mut known = Known::default();
-        let now = SystemTime::now();
-        known.latest = Some((now, Ok(None)));
-        assert!(!known.begin_fetch(now), "current");
-        known.outdated = true;
-        assert!(known.begin_fetch(now));
-        known.outdated = true;
-        (known.latest, known.fetching) = (Some((now, Ok(None))), false);
-        assert!(known.begin_fetch(now), "refused after the fetch began");
     }
 }

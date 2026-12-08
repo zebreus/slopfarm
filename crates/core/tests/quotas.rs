@@ -4,6 +4,9 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -60,8 +63,8 @@ async fn used_up_limits_skip_their_targets() {
     let limits = setup.limits.status().await;
     let seen: Vec<_> = limits.iter().map(|p| p.provider.as_str()).collect();
     assert_eq!(seen, ["refusing", "router"], "backup reports no limits");
-    assert!(limits[0].quota.as_ref().unwrap_err().contains("invalid key"));
-    let window = &limits[1].quota.as_ref().unwrap().windows[0];
+    assert!(limits[0].error.as_ref().unwrap().contains("invalid key"));
+    let window = &limits[1].quota.as_ref().unwrap().1.windows[0];
     assert_eq!(
         (window.name.as_str(), window.detail.as_deref(), window.exhausted),
         ("free models per day", Some("50 of 50 requests"), true)
@@ -179,6 +182,50 @@ async fn failing_targets_cool_down() {
     );
 }
 
+/// Limits that cannot be read again stay as they were read last.
+#[tokio::test]
+async fn a_failed_fetch_keeps_the_limits() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let counted = reads.clone();
+    let key = move || {
+        let read = counted.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if read > 0 {
+                return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({"error": "down"})));
+            }
+            let free = json!({"used": 50, "limit": 50, "remaining": 0});
+            let data = json!({"data": {"effective_budget": null, "free_model_daily_requests": free}});
+            (StatusCode::OK, axum::Json(data))
+        }
+    };
+    let refuse = || async { (StatusCode::TOO_MANY_REQUESTS, "slow down") };
+    let mock = Router::new()
+        .route("/v1/key", get(key))
+        .route("/v1/chat/completions", post(refuse));
+    let base = serve(mock).await;
+    let config = format!("[providers.router]\nbase_url = \"{base}\"\ndialect = \"openrouter\"");
+    let setup = Setup::new((), temp_dir(), &config).await;
+    setup.limits.status().await;
+    // The refusal reads the limits again, which fails.
+    assert_eq!(
+        setup.complete("router/x", false).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut limits = setup.limits.status().await;
+    while limits[0].error.is_none() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        limits = setup.limits.status().await;
+    }
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(limits[0].quota.as_ref().unwrap().1.windows[0].exhausted);
+    let refused = setup.complete("router/x:free", false).await;
+    assert_eq!(
+        json(refused).await["error"]["code"],
+        "quota_exceeded",
+        "the free models stay skipped"
+    );
+}
+
 /// A target that cools down is tried when the targets before it are skipped.
 #[tokio::test]
 async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
@@ -224,7 +271,7 @@ async fn opencode_go_shows_what_each_model_has_left() {
     let config = format!("[providers.go]\nbase_url = \"{base}\"\ndialect = \"opencode\"");
     let setup = Setup::new((), temp_dir(), &config).await;
     let limits = setup.limits.status().await;
-    let quota = limits[0].quota.as_ref().unwrap();
+    let (_, quota) = limits[0].quota.as_ref().unwrap();
     let left: Vec<_> = (quota.models.iter())
         .map(|m| (m.model.as_str(), (m.usd * 100.0).round() / 100.0, m.window.as_str()))
         .collect();
@@ -276,7 +323,7 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
     let limits = setup.limits.status().await;
     let seen: Vec<_> = (limits.iter())
         .map(|p| {
-            let windows = &p.quota.as_ref().unwrap().windows;
+            let windows = &p.quota.as_ref().unwrap().1.windows;
             let windows: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
             (p.provider.as_str(), windows)
         })
@@ -364,7 +411,7 @@ async fn a_minimax_plan_learns_what_its_week_holds() {
     let mut left = Vec::new();
     for _ in 0..200 {
         let limits = setup.limits.status().await;
-        left = (limits.iter().flat_map(|p| p.quota.iter().flat_map(|q| &q.models)))
+        left = (limits.iter().flat_map(|p| p.quota.iter().flat_map(|(_, q)| &q.models)))
             .map(|m| (m.model.clone(), (m.usd * 100.0).round() / 100.0, m.window.clone()))
             .collect();
         if !left.is_empty() {

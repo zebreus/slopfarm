@@ -10,6 +10,7 @@
 mod benchmarks;
 mod bodies;
 mod budget;
+mod cache;
 mod config;
 mod cooldown;
 mod emulate;

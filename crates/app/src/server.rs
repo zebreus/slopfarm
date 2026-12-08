@@ -270,10 +270,10 @@ impl State {
                 .await
                 .into_iter()
                 .map(|p| {
-                    let quota = p.quota.as_ref().ok();
+                    let quota = p.quota.as_ref().map(|(_, quota)| quota);
                     LimitsRow {
-                        age: secs(p.at, now),
-                        error: p.quota.as_ref().err().cloned(),
+                        age: p.quota.as_ref().map(|(at, _)| secs(*at, now)),
+                        error: p.error,
                         windows: (quota.into_iter().flat_map(|q| &q.windows))
                             .map(|w| WindowRow {
                                 name: w.name.clone(),

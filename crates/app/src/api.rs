@@ -76,9 +76,10 @@ pub struct FetchedRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LimitsRow {
     pub provider: String,
-    /// How long ago the provider reported them, in seconds.
-    pub age: u64,
-    /// Why they could not be read.
+    /// How long ago the provider reported them, in seconds; `None` before a fetch
+    /// succeeded.
+    pub age: Option<u64>,
+    /// Why the latest fetch failed.
     pub error: Option<String>,
     pub windows: Vec<WindowRow>,
     /// What the limits leave of each model, at its API price in USD, with the window that
