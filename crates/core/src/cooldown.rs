@@ -3,12 +3,16 @@
 //! outage, cools down: aliases and the routing models skip it until the provider's
 //! `Retry-After`, else for 10 minutes, twice as long with each failure in a row.
 //! Nothing counts for longer than 3 hours, since things change upstream, and an answer
-//! ends the cooldown.
+//! ends the cooldown. A stream counts when it ends, so one that fails midway cools its
+//! target down too.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use slopfarm_downstream::Error;
+
+use crate::gateway::{lacking, wrong};
 use crate::lock;
 
 /// How long a target cools down after a failure when the provider does not say.
@@ -39,8 +43,24 @@ impl Cooldowns {
         lock(&self.0).get(target).filter(|c| c.until > now).cloned()
     }
 
+    /// Notes how an attempt at a target ended. An answer ends its cooldown, and a failure
+    /// cools it down unless the request was wrong or the provider only lacked a feature.
+    pub(crate) fn note(&self, target: &str, result: Result<(), &Error>, now: SystemTime) {
+        match result {
+            Ok(()) => drop(lock(&self.0).remove(target)),
+            Err(error) if !wrong(error) && !lacking(error) => {
+                let wait = (error.retry_after.as_ref())
+                    .and_then(|after| after.to_str().ok()?.parse().ok())
+                    .map(Duration::from_secs);
+                let reason = format!("{} {}", error.status.as_u16(), error.body.message);
+                self.failed(target, wait, reason, now);
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Notes that a target failed; `wait` is how long the provider asked to wait.
-    pub(crate) fn failed(&self, target: &str, wait: Option<Duration>, reason: String, now: SystemTime) {
+    fn failed(&self, target: &str, wait: Option<Duration>, reason: String, now: SystemTime) {
         let mut cooldowns = lock(&self.0);
         cooldowns.retain(|_, c| now < c.until + LONGEST);
         let failures = cooldowns.get(target).map_or(0, |c| c.failures) + 1;
@@ -52,11 +72,6 @@ impl Cooldowns {
             reason,
         };
         cooldowns.insert(target.to_owned(), cooldown);
-    }
-
-    /// Notes that a target answered, which ends its cooldown.
-    pub(crate) fn answered(&self, target: &str) {
-        lock(&self.0).remove(target);
     }
 
     /// The cooldowns that last, by target.
@@ -93,7 +108,7 @@ mod tests {
         }
         assert_eq!(lasts(t1), Some(minutes(180)));
 
-        cooldowns.answered("p/m");
+        cooldowns.note("p/m", Ok(()), t1);
         assert_eq!(lasts(t1), None, "an answer ends it");
         cooldowns.failed("p/m", None, "503".into(), t1);
         assert_eq!(lasts(t1), Some(minutes(10)), "and its failures");

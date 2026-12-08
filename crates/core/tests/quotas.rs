@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, temp_dir};
+use common::{Setup, json, serve, sse, temp_dir, text};
 
 /// An OpenRouter whose key has its free-model requests for the day used up, or one
 /// that refuses the key.
@@ -96,8 +96,8 @@ async fn used_up_limits_skip_their_targets() {
     );
 }
 
-/// A provider whose free model is rate-limited for two minutes and whose `gone` model no
-/// longer exists.
+/// A provider whose free model is rate-limited for two minutes, whose `gone` model no
+/// longer exists and whose `crashing` model fails midway through its answer.
 fn flaky() -> Router {
     let answer = |axum::Json(body): axum::Json<Value>| async move {
         let error = |status: StatusCode, message: &str| {
@@ -113,6 +113,11 @@ fn flaky() -> Router {
                 response
             }
             "gone" => error(StatusCode::NOT_FOUND, "no such model"),
+            "crashing" => sse([
+                json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "crashing",
+                "choices": [{"index": 0, "delta": {"content": "and then"}}]}),
+                json!({"error": {"message": "the model crashed", "type": "server_error"}}),
+            ]),
             model => axum::Json(
                 json!({"id": "x", "object": "chat.completion", "created": 1, "model": model,
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}),
@@ -144,6 +149,8 @@ async fn failing_targets_cool_down() {
         StatusCode::TOO_MANY_REQUESTS,
         "the last target is tried anyway"
     );
+    let streamed = setup.complete("mock/crashing", true).await;
+    assert!(text(streamed).await.contains("the model crashed"));
 
     let cooling: Vec<_> = setup
         .limits
@@ -154,8 +161,13 @@ async fn failing_targets_cool_down() {
             (c.target, c.failures, lasts, c.reason)
         })
         .collect();
-    assert_eq!(cooling.len(), 2);
-    let (dead, gone) = (&cooling[0], &cooling[1]);
+    assert_eq!(cooling.len(), 3);
+    let (crashing, dead, gone) = (&cooling[0], &cooling[1], &cooling[2]);
+    assert_eq!(
+        (crashing.0.as_str(), crashing.1, crashing.3.as_str()),
+        ("mock/crashing", 1, "502 the model crashed"),
+        "a stream that fails midway"
+    );
     assert_eq!(
         (dead.0.as_str(), dead.1, dead.3.as_str()),
         ("mock/dead:free", 2, "429 Provider returned error")
@@ -174,7 +186,14 @@ async fn failing_targets_cool_down() {
         .into_iter()
         .map(|r| (r.model, r.attempts))
         .collect();
-    let expected = [("free", 2), ("free", 1), ("old", 2), ("old", 1), ("mock/dead:free", 1)];
+    let expected = [
+        ("free", 2),
+        ("free", 1),
+        ("old", 2),
+        ("old", 1),
+        ("mock/dead:free", 1),
+        ("mock/crashing", 1),
+    ];
     assert_eq!(
         attempts,
         expected.map(|(m, a)| (m.to_owned(), a)),

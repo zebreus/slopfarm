@@ -3,7 +3,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_core::Stream;
 use serde::Serialize;
@@ -12,6 +12,7 @@ use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::Tape;
 
 use crate::budget::{Budgets, Layer};
+use crate::cooldown::Cooldowns;
 use crate::emulate::{Piece, Upstream};
 use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
@@ -25,6 +26,8 @@ pub(crate) struct Ticket {
     journal: Journal,
     /// The budgets that the request's cost counts against.
     budgets: Arc<Budgets>,
+    /// The targets that failed recently, which each attempt's outcome updates.
+    cooldowns: Arc<Cooldowns>,
     started: Instant,
     /// How the request counts against budgets, by the model it went to last.
     pricing: Pricing,
@@ -39,12 +42,19 @@ pub(crate) struct Ticket {
 
 impl Ticket {
     /// A ticket for a request; `sent` is what the consumer sent, if bodies are kept.
-    pub(crate) fn new(journal: Journal, budgets: Arc<Budgets>, record: Record, sent: Option<Vec<u8>>) -> Self {
+    pub(crate) fn new(
+        journal: Journal,
+        budgets: Arc<Budgets>,
+        cooldowns: Arc<Cooldowns>,
+        record: Record,
+        sent: Option<Vec<u8>>,
+    ) -> Self {
         let mut trail = Trail::default();
         trail.consumer.request = sent.unwrap_or_default().into();
         Self {
             journal,
             budgets,
+            cooldowns,
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
@@ -88,6 +98,8 @@ impl Ticket {
         self.close(Err(error));
     }
 
+    /// Ends the attempt in progress, if one is: a stream when it ends, or when the consumer
+    /// went away, which says nothing about the target.
     fn close(&mut self, result: Result<(), &Error>) {
         let (Some((started, tape)), Some(attempt)) = (self.trying.take(), self.trail.attempts.last_mut()) else {
             return;
@@ -96,6 +108,10 @@ impl Ticket {
         (attempt.status, attempt.error) = outcome(result);
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
+        }
+        if attempt.status != http_499().as_u16() {
+            let target = format!("{}/{}", attempt.provider, attempt.model);
+            self.cooldowns.note(&target, result, SystemTime::now());
         }
     }
 

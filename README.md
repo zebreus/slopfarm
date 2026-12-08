@@ -299,8 +299,9 @@ requests look dearer.
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
 provider's `Retry-After`, else for 10 minutes, twice as long with each failure in a row,
-and never longer than 3 hours, since things change upstream. An answer ends the cooldown.
-A request for the target alone is still tried. This covers what providers do not report,
+and never longer than 3 hours, since things change upstream. An answer ends the cooldown;
+a stream counts when it ends, so one that fails midway cools its target down too. A
+request for the target alone is still tried. This covers what providers do not report,
 and overrides what they report for that target alone while it lasts. The dashboard lists
 the targets that cool down.
 

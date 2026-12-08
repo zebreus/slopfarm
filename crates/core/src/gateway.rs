@@ -521,6 +521,16 @@ fn invalid_image(url: &str, reason: &str) -> Error {
     Error::bad_request(format!("could not fetch the image {url}: {reason}")).with_code("invalid_image_url")
 }
 
+/// Whether the consumer got the request wrong, so that every provider would refuse it.
+pub(crate) fn wrong(error: &Error) -> bool {
+    matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking(error)
+}
+
+/// Whether the error is that a provider lacks a feature, which another may have.
+pub(crate) fn lacking(error: &Error) -> bool {
+    error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature")
+}
+
 /// The error for a feature that a provider lacks and slopfarm cannot emulate.
 fn unsupported(provider: &str, feature: Feature) -> Error {
     let mut error = Error::bad_request(format!(
@@ -545,6 +555,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let mut ticket = Ticket::new(
             self.journal.clone(),
             self.budgets.clone(),
+            self.cooldowns.clone(),
             Record {
                 at: SystemTime::now(),
                 client: caller.as_ref().map(|c| c.name.clone()),
@@ -660,7 +671,6 @@ impl<E: Emulate> Generate<E> for Gateway {
                 .await
             {
                 Ok((produced, mut ignored)) => {
-                    self.cooldowns.answered(&target);
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another, or the provider left it out.
                     if let Some(picked) = &effort {
@@ -719,18 +729,8 @@ impl<E: Emulate> Generate<E> for Gateway {
                 self.quotas.outdate(&provider.name);
             }
             // A request that the consumer got wrong fails with every provider; one that
-            // a provider cannot serve may work with the next. The target cools down
-            // unless the request was wrong or the provider only lacked a feature.
-            let lacking = error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature");
-            let wrong = matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking;
-            if !wrong && !lacking {
-                let wait = (error.retry_after.as_ref())
-                    .and_then(|after| after.to_str().ok()?.parse().ok())
-                    .map(Duration::from_secs);
-                let reason = format!("{} {}", error.status.as_u16(), error.body.message);
-                self.cooldowns.failed(&target, wait, reason, SystemTime::now());
-            }
-            if targets.peek().is_none() || wrong {
+            // a provider cannot serve may work with the next.
+            if targets.peek().is_none() || wrong(&error) {
                 ticket.finish(Err(&error));
                 return Err(error);
             }
