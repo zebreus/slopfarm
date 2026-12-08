@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use axum::extract::Request;
+use axum::extract::{Path, Request};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -29,7 +29,30 @@ use crate::api::{
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
 
 /// The page at `/`.
-const FARM: &str = include_str!("farm.html");
+const FARM: &str = include_str!("farm/index.html");
+
+/// The photos of the farm at `/farm/<name>`, from Unsplash. Their license, the Unsplash
+/// License, asks for no attribution.
+const PHOTOS: &[(&str, &[u8])] = &[
+    // https://unsplash.com/photos/0_fhco1lRqo by Presentsquare
+    ("field.webp", include_bytes!("farm/field.webp")),
+    // https://unsplash.com/photos/okh4GVtiJDU by Skön Communication
+    ("crate.webp", include_bytes!("farm/crate.webp")),
+    // https://unsplash.com/photos/_8bnn1GqX70 by Eiliv Aceron
+    ("milk.webp", include_bytes!("farm/milk.webp")),
+    // https://unsplash.com/photos/0RmLXMMEJKo by Empreinte
+    ("tomatoes.webp", include_bytes!("farm/tomatoes.webp")),
+    // https://unsplash.com/photos/s0gtfR62Tic by Ashy Anderson
+    ("strawberries.webp", include_bytes!("farm/strawberries.webp")),
+    // https://unsplash.com/photos/FJGZFxtQWko by Robert Wiedemann
+    ("harvester.webp", include_bytes!("farm/harvester.webp")),
+    // https://unsplash.com/photos/so8R5rTDTXM by Sergiu Vălenaș
+    ("goat.webp", include_bytes!("farm/goat.webp")),
+    // https://unsplash.com/photos/CY6MLcLvdX0 by Wolfgang Hasselmann
+    ("cow.webp", include_bytes!("farm/cow.webp")),
+    // https://unsplash.com/photos/CjOS7xAM8tM by Elsa Noblet
+    ("cat.webp", include_bytes!("farm/cat.webp")),
+];
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -119,8 +142,8 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     Ok(())
 }
 
-/// The farm at `/`, the API below `/v1` and the dashboard at `/stats`. The dashboard and
-/// the data and code that it loads ask for the password.
+/// The farm at `/` with its photos below `/farm/`, the API below `/v1` and the dashboard
+/// at `/stats`. The dashboard and the data and code that it loads ask for the password.
 fn router(state: State, password: Password, gateway: Gateway) -> Router {
     let password = Arc::new(password);
     let dashboard = Router::<FullstackState>::new()
@@ -134,8 +157,21 @@ fn router(state: State, password: Password, gateway: Gateway) -> Router {
         }));
     Router::new()
         .route("/", get(|| async { Html(FARM) }))
+        .route("/farm/{photo}", get(photo))
         .merge(dashboard)
         .merge(slopfarm_downstream::router(gateway))
+}
+
+/// A photo of the farm.
+async fn photo(Path(name): Path<String>) -> Response {
+    let Some((_, photo)) = PHOTOS.iter().find(|(photo, _)| *photo == name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "image/webp"),
+        (header::CACHE_CONTROL, "public, max-age=86400"),
+    ];
+    (headers, *photo).into_response()
 }
 
 /// Lets a request through that carries the password, with any user name, and else asks
@@ -492,13 +528,26 @@ async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> Benchmarks
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use axum::body::Body;
     use tower::ServiceExt;
 
     use super::*;
 
-    /// The farm and the API are open; the dashboard and its data ask for the password,
-    /// with any user name.
+    /// The farm shows every photo that slopfarm serves, and slopfarm serves every photo
+    /// that the farm shows.
+    #[test]
+    fn the_farm_shows_the_photos_it_serves() {
+        let shown: BTreeSet<_> = (FARM.split("\"/farm/").skip(1))
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .collect();
+        let served: BTreeSet<_> = PHOTOS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(shown, served);
+    }
+
+    /// The farm, its photos and the API are open; the dashboard and its data ask for the
+    /// password, with any user name.
     #[tokio::test]
     async fn the_dashboard_asks_for_the_password() {
         let dir = std::env::temp_dir().join(format!("slopfarm-password-test-{}", std::process::id()));
@@ -525,6 +574,14 @@ mod tests {
         assert_eq!(farm.status(), StatusCode::OK);
         let farm = axum::body::to_bytes(farm.into_body(), usize::MAX).await.unwrap();
         assert!(String::from_utf8_lossy(&farm).contains("href=\"/stats\""));
+        for (name, _) in PHOTOS {
+            let photo = get(&format!("/farm/{name}"), None).await.unwrap();
+            assert_eq!(photo.headers()[header::CONTENT_TYPE], "image/webp", "{name}");
+        }
+        assert_eq!(
+            get("/farm/barn.webp", None).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
         assert_eq!(get("/v1/models", None).await.unwrap().status(), StatusCode::OK);
         for path in ["/stats", "/api/dashboard"] {
             let asked = get(path, None).await.unwrap();

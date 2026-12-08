@@ -20,23 +20,13 @@
   --wheat: #d39b35;
   --chalk-bg: #24382a;
   --chalk: #eef0e4;
+  /* On photos, in light and dark alike */
+  --night: #0d110b;
+  --cream: #fbf5e6;
+  --gold: #f2b84b;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
-  --sky-top: #bfdde3;
-  --sky-bottom: #f4ecd6;
-  --sun: #f2b84b;
-  --cloud: #fffdf6;
-  --hill-far: #a9c48a;
-  --hill-near: #7da35b;
-  --roof: #6e2a22;
-  --trim: #fbf6ea;
-  --silo: #c9c2b2;
-  --soil: #a2754a;
-  --furrow: #86603b;
-  --leaf: #4d8a3a;
-  --tile: #fffaee;
-  --tile-edge: #2b2417;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -51,27 +41,13 @@
     --wheat: #e3b45a;
     --chalk-bg: #1d2b20;
     --chalk: #e3e8d6;
-    --sky-top: #0d1726;
-    --sky-bottom: #2a3550;
-    --sun: #f1ead0;
-    --cloud: #3a4560;
-    --hill-far: #2e4630;
-    --hill-near: #233823;
-    --roof: #4a1c17;
-    --trim: #d9d2bf;
-    --silo: #5d5a52;
-    --soil: #4a3624;
-    --furrow: #3a2a1b;
-    --leaf: #7fb34a;
-    --tile: #ece6d4;
-    --tile-edge: #12150f;
   }
-  .scene .barn { fill: #8a3026; }
 }
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
+img { display: block; max-width: 100%; height: auto; }
 code { font-family: var(--mono); font-size: 0.88em; background: var(--paper-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
 .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
 section { padding: 88px 0; }
@@ -94,55 +70,53 @@ h3 { font-size: 22px; }
 .nav .gate { color: var(--ink); border: 1.5px solid var(--ink); border-radius: 999px; padding: 6px 14px; font-weight: 600; }
 .nav .gate:hover { background: var(--ink); color: var(--paper); }
 
-/* Hero */
-.hero { padding: 64px 0 72px; }
-.hero-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
-.hero h1 { font-size: clamp(44px, 7vw, 76px); letter-spacing: -0.5px; }
-.hero h1 em { font-style: italic; color: var(--barn); }
-.lede { font-size: 20px; color: var(--muted); max-width: 34ch; margin: 22px 0 32px; }
+/* Hero: the fields, with tokens sprouting in the rows */
+.hero { position: relative; isolation: isolate; overflow: hidden; min-height: min(88vh, 760px); padding: 72px 0 150px; background: var(--night); color: var(--cream); }
+.hero > img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; object-position: 60% 75%; }
+.hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgb(13 17 11 / 0.85), rgb(13 17 11 / 0.5) 50%, rgb(13 17 11 / 0) 80%); }
+.hero .eyebrow { color: #b9ec5a; }
+.hero h1 { font-size: clamp(46px, 6.2vw, 76px); line-height: 1.02; letter-spacing: -1px; text-shadow: 0 2px 30px rgb(0 0 0 / 0.4); }
+.hero h1 em { color: var(--gold); }
+.lede { font-size: 20px; color: rgb(251 245 230 / 0.85); max-width: 36ch; margin: 24px 0 34px; }
 .buttons { display: flex; flex-wrap: wrap; gap: 12px; }
-.button { display: inline-block; text-decoration: none; font-weight: 650; padding: 13px 22px; border-radius: 999px; border: 1.5px solid var(--ink); }
+.button { text-decoration: none; font-weight: 650; padding: 13px 22px; border-radius: 999px; border: 1.5px solid; }
 .button.primary { background: var(--barn); border-color: var(--barn); color: #fff8ee; }
 .button.primary:hover { filter: brightness(1.08); }
-.button:not(.primary):hover { background: var(--ink); color: var(--paper); }
-.scene { width: 100%; height: auto; display: block; filter: drop-shadow(0 18px 30px rgba(60, 40, 10, 0.18)); }
+.button:not(.primary):hover { background: var(--cream); border-color: var(--cream); color: var(--night); }
+.sprouts span { position: absolute; left: var(--x); bottom: calc(var(--y) + 34px); translate: -50%; scale: var(--s); transform-origin: 50% calc(100% + 34px); padding: 3px 10px; border-radius: 8px; background: var(--cream); color: #22261c; font: 600 14px/1.3 var(--mono); box-shadow: 0 8px 20px rgb(0 0 0 / 0.45); animation: sway 3.6s ease-in-out var(--d) infinite alternate; }
+.sprouts span::after { content: ""; position: absolute; top: 100%; left: 50%; width: 30px; height: 34px; margin-left: -15px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-15 -34 30 34' fill='%237fc24a'%3E%3Cpath d='M-1.25-34h2.5V0h-2.5z'/%3E%3Cpath d='M0-11C-7-11-13-16-14-23-7-23-1-19 0-11z'/%3E%3Cpath d='M0-16C7-16 13-21 14-28 7-28 1-24 0-16z'/%3E%3C/svg%3E"); }
+@keyframes sway { from { rotate: -4deg; } to { rotate: 4deg; } }
 
-/* The illustration */
-.scene .sky-top { stop-color: var(--sky-top); }
-.scene .sky-bottom { stop-color: var(--sky-bottom); }
-.scene .sun { fill: var(--sun); }
-.scene .cloud { fill: var(--cloud); }
-.scene .hill-far { fill: var(--hill-far); }
-.scene .hill-near { fill: var(--hill-near); }
-.scene .barn { fill: #b13a2c; }
-.scene .roof { fill: none; stroke: var(--roof); stroke-width: 11; stroke-linejoin: round; stroke-linecap: round; }
-.scene .trim { fill: none; stroke: var(--trim); stroke-width: 4; }
-.scene .sign { fill: var(--trim); }
-.scene .sign-text { fill: var(--roof); font: 700 15px var(--serif); letter-spacing: 3px; }
-.scene .silo { fill: var(--silo); }
-.scene .soil { fill: var(--soil); }
-.scene .furrow { fill: none; stroke: var(--furrow); stroke-width: 3; }
-.scene use { color: var(--leaf); }
-.scene .tile { fill: var(--tile); stroke: var(--tile-edge); stroke-width: 1.5; }
-.scene .tile-text { fill: var(--tile-edge); font: 600 11px var(--mono); text-anchor: middle; }
-.scene .sway { transform-box: fill-box; transform-origin: 50% 100%; animation: sway 3.6s ease-in-out infinite alternate; }
-@keyframes sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
-@media (prefers-reduced-motion: reduce) { .scene .sway { animation: none; } html { scroll-behavior: auto; } }
+/* The seal, certified by the farm itself */
+.seal { position: absolute; top: 96px; right: max(24px, calc(50% - 516px)); width: 172px; aspect-ratio: 1; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--gold); color: #2b2417; box-shadow: 0 14px 36px rgb(0 0 0 / 0.45); rotate: -10deg; }
+.seal::before { content: ""; position: absolute; inset: 36px; border: 1.5px dashed rgb(43 36 23 / 0.45); border-radius: 50%; }
+.seal svg { position: absolute; inset: 0; width: 100%; height: 100%; animation: spin 40s linear infinite; }
+.seal text { font: 800 12px var(--sans); fill: currentColor; }
+.seal b { font: 800 34px/1 var(--serif); }
+.seal span { font: 800 13px/1.5 var(--sans); letter-spacing: 0.3em; text-transform: uppercase; }
+@keyframes spin { to { rotate: 1turn; } }
 
-/* Certificates */
-.badges { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 22px 34px; margin: 0; padding: 34px 0 10px; }
-.badge { width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; text-align: center; border: 2px solid var(--green); outline: 1.5px dashed var(--green); outline-offset: -9px; color: var(--green); font: 700 12px/1.25 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; padding: 18px; transform: rotate(-6deg); }
-.badge:nth-child(even) { transform: rotate(5deg); border-color: var(--barn); outline-color: var(--barn); color: var(--barn); }
-.badge b { display: block; font: 800 24px/1 var(--serif); letter-spacing: 0; text-transform: none; }
-.footnote { text-align: center; color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+/* Ticker */
+.ticker { overflow: hidden; background: var(--green); color: var(--paper); font: 800 14px/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; white-space: nowrap; }
+.ticker div { display: flex; width: max-content; padding: 16px 0; animation: ticker 70s linear infinite; }
+.ticker span::after { content: "\2726"; margin: 0 24px; opacity: 0.55; }
+@keyframes ticker { to { translate: -50%; } }
 
 /* Produce */
 .produce { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-top: 44px; }
-.crate { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 0 var(--line); }
-.crate .icon { font-size: 34px; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: var(--paper-2); }
+.crate { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; transition: translate 0.3s, box-shadow 0.3s; }
+.crate:hover { translate: 0 -4px; box-shadow: 0 18px 36px rgb(40 28 8 / 0.2); }
+.crate img { width: calc(100% + 48px); max-width: none; margin: -24px -24px 8px; aspect-ratio: 4 / 3; object-fit: cover; }
 .crate p { margin: 0; color: var(--muted); font-size: 15.5px; }
 .crate code { align-self: flex-start; white-space: normal; overflow-wrap: anywhere; }
 .tag { margin-top: auto !important; padding-top: 8px; font: italic 600 14px var(--serif); color: var(--barn) !important; }
+
+/* Harvest */
+.band { position: relative; isolation: isolate; overflow: hidden; padding: 160px 0; background: var(--night); color: var(--cream); text-align: center; }
+.band img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; }
+.band::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgb(24 14 4 / 0.4); }
+.band p { margin: 0; font: 700 clamp(44px, 8vw, 96px)/1 var(--serif); letter-spacing: -1px; text-shadow: 0 4px 30px rgb(0 0 0 / 0.5); }
+.band em { color: var(--gold); }
 
 /* Practices */
 .practices { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 48px; margin-top: 44px; }
@@ -165,7 +139,8 @@ h3 { font-size: 22px; }
 .quote { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; display: flex; flex-direction: column; gap: 16px; }
 .quote blockquote { margin: 0; font: italic 20px/1.45 var(--serif); }
 .quote blockquote::before { content: "\201C"; display: block; font: 700 54px/0.6 var(--serif); color: var(--wheat); margin-top: 14px; }
-.quote figcaption { margin-top: auto; color: var(--muted); font-size: 14px; }
+.quote figcaption { margin-top: auto; display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 14px; }
+.quote figcaption img { width: 56px; height: 56px; border-radius: 50%; border: 2px solid var(--line); }
 
 /* Wholesale */
 .wholesale { display: grid; grid-template-columns: 1fr 1.2fr; gap: 48px; align-items: start; }
@@ -192,18 +167,27 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 40px; justify-content: 
 footer p { margin: 4px 0; max-width: 58ch; }
 footer .brand { color: var(--ink); font-size: 18px; }
 
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .sprouts span, .seal svg, .ticker div { animation: none; }
+}
 @media (max-width: 920px) {
-  .hero-grid, .season, .wholesale { grid-template-columns: 1fr; }
+  .season, .wholesale { grid-template-columns: 1fr; }
   .produce { grid-template-columns: repeat(2, 1fr); }
   .quotes { grid-template-columns: 1fr; }
+  .sprouts span:nth-child(n+7) { display: none; }
 }
 @media (max-width: 640px) {
   .wrap { padding: 0 16px; }
   section { padding: 60px 0; }
   .nav a:not(.gate) { display: none; }
   .produce, .practices { grid-template-columns: 1fr; }
-  .badge { width: 96px; height: 96px; font-size: 10.5px; padding: 14px; }
-  .badge b { font-size: 20px; }
+  .hero { min-height: 0; padding: 48px 0 260px; }
+  .hero::before { background: linear-gradient(rgb(13 17 11 / 0.85), rgb(13 17 11 / 0.55) 60%, rgb(13 17 11 / 0.05)); }
+  .lede { font-size: 18px; }
+  .seal { top: auto; bottom: 96px; right: -18px; scale: 0.6; }
+  .sprouts span:nth-child(n+6) { display: none; }
+  .band { padding: 110px 0; }
   .chalkboard { padding: 22px 18px; border-width: 9px; }
   .chalkboard dl { grid-template-columns: 1fr; gap: 2px; }
   .chalkboard dd { margin-bottom: 10px; }
@@ -229,75 +213,37 @@ footer .brand { color: var(--ink); font-size: 18px; }
 
 <main>
 <section class="hero">
-  <div class="wrap hero-grid">
-    <div>
-      <p class="eyebrow">Familienbetrieb seit heute Morgen</p>
-      <h1>Biologisch angebaute <em>Tokens.</em></h1>
-      <p class="lede">Completions aus Freilandhaltung, vollreif geerntet in den sonnigsten Rechenzentren und noch warm an deine Agenten geliefert. Ohne künstliche Farbstoffe, ohne künstliche Aromen. Dafür mit künstlicher Intelligenz.</p>
-      <div class="buttons">
+  <img src="/farm/field.webp" alt="Junge Pflanzen in langen Reihen auf einem Acker, dahinter Hügel im Abendlicht" width="1800" height="1192" fetchpriority="high">
+  <div class="wrap">
+    <p class="eyebrow">Familienbetrieb seit heute Morgen</p>
+    <h1>Biologisch angebaute<br><em>Tokens.</em></h1>
+    <p class="lede">Completions aus Freilandhaltung, vollreif geerntet in den sonnigsten Rechenzentren und noch warm an deine Agenten geliefert. Ohne künstliche Farbstoffe, ohne künstliche Aromen. Dafür mit künstlicher Intelligenz.</p>
+    <div class="buttons">
         <a class="button primary" href="#grosshandel">Im Großhandel bestellen</a>
         <a class="button" href="#anbau">So bauen wir an</a>
       </div>
-    </div>
-    <svg class="scene" viewBox="0 0 600 440" role="img" aria-label="Eine rote Scheune auf grünen Hügeln, davor sprießen Tokens in Reihen">
-      <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" class="sky-top"/>
-          <stop offset="1" class="sky-bottom"/>
-        </linearGradient>
-        <clipPath id="frame"><rect width="600" height="440" rx="28"/></clipPath>
-        <g id="sprout">
-          <path d="M0 0V-26" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-          <path d="M0 -9C-6 -9 -12 -14 -13 -20C-6 -20 -1 -16 0 -9Z" fill="currentColor"/>
-          <path d="M0 -13C6 -13 12 -18 13 -24C6 -24 1 -20 0 -13Z" fill="currentColor"/>
-        </g>
-      </defs>
-      <g clip-path="url(#frame)">
-        <rect width="600" height="440" fill="url(#sky)"/>
-        <circle class="sun" cx="478" cy="92" r="40"/>
-        <g class="cloud"><ellipse cx="130" cy="78" rx="48" ry="13"/><ellipse cx="156" cy="68" rx="28" ry="15"/></g>
-        <g class="cloud"><ellipse cx="350" cy="122" rx="38" ry="10"/><ellipse cx="368" cy="114" rx="20" ry="11"/></g>
-        <path class="hill-far" d="M0 252C90 204 180 214 262 238S432 190 600 224V440H0Z"/>
-        <path class="hill-near" d="M0 300C120 262 262 270 362 290S522 262 600 280V440H0Z"/>
-        <rect class="silo" x="268" y="168" width="36" height="128" rx="3"/>
-        <path class="silo" d="M268 170a18 18 0 0 1 36 0Z"/>
-        <path class="barn" d="M92 296V208L114 168L172 142L230 168L252 208V296Z"/>
-        <path class="roof" d="M84 214L110 164L172 134L234 164L260 214"/>
-        <rect class="sign" x="132" y="178" width="80" height="26" rx="3"/>
-        <text class="sign-text" x="172" y="196" text-anchor="middle">SLOP</text>
-        <rect class="trim" x="142" y="226" width="60" height="70"/>
-        <path class="trim" d="M142 226L202 296M202 226L142 296"/>
-        <path class="soil" d="M0 322C150 308 450 308 600 322V440H0Z"/>
-        <path class="furrow" d="M0 352C150 340 450 340 600 352"/>
-        <path class="furrow" d="M0 386C150 374 450 374 600 386"/>
-        <path class="furrow" d="M0 422C150 410 450 410 600 422"/>
-        <g transform="translate(60 350) scale(.82)"><g class="sway"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">der</text></g></g>
-        <g transform="translate(180 346) scale(.82)"><g class="sway" style="animation-delay:-1.1s"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">ung</text></g></g>
-        <g transform="translate(300 345) scale(.82)"><g class="sway" style="animation-delay:-2.3s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">,</text></g></g>
-        <g transform="translate(420 346) scale(.82)"><g class="sway" style="animation-delay:-.6s"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">und</text></g></g>
-        <g transform="translate(540 350) scale(.82)"><g class="sway" style="animation-delay:-1.8s"><use href="#sprout"/><rect class="tile" x="-20" y="-46" width="40" height="20" rx="6"/><text class="tile-text" y="-32">&lt;/s&gt;</text></g></g>
-        <g transform="translate(112 384) scale(.95)"><g class="sway" style="animation-delay:-2.9s"><use href="#sprout"/><rect class="tile" x="-20" y="-46" width="40" height="20" rx="6"/><text class="tile-text" y="-32">Klar</text></g></g>
-        <g transform="translate(244 382) scale(.95)"><g class="sway" style="animation-delay:-.3s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">Fazit</text></g></g>
-        <g transform="translate(374 382) scale(.95)"><g class="sway" style="animation-delay:-1.5s"><use href="#sprout"/><rect class="tile" x="-14" y="-46" width="28" height="20" rx="6"/><text class="tile-text" y="-32">42</text></g></g>
-        <g transform="translate(500 384) scale(.95)"><g class="sway" style="animation-delay:-2.6s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">!</text></g></g>
-        <g transform="translate(58 420) scale(1.1)"><g class="sway" style="animation-delay:-.9s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">Token</text></g></g>
-        <g transform="translate(196 418) scale(1.1)"><g class="sway" style="animation-delay:-2.1s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">Gerne</text></g></g>
-        <g transform="translate(330 418) scale(1.1)"><g class="sway" style="animation-delay:-3.2s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">…</text></g></g>
-        <g transform="translate(462 420) scale(1.1)"><g class="sway" style="animation-delay:-1.3s"><use href="#sprout"/><rect class="tile" x="-27" y="-46" width="54" height="20" rx="6"/><text class="tile-text" y="-32">Hallo</text></g></g>
-      </g>
-    </svg>
   </div>
-  <div class="wrap">
-    <ul class="badges">
-      <li class="badge"><span><b>100&#8239;%</b>Bio*</span></li>
-      <li class="badge"><span>Frei&shy;land&shy;tokens</span></li>
-      <li class="badge"><span>Hand&shy;verlesen</span></li>
-      <li class="badge"><span>Vom Hof in den Kontext</span></li>
-      <li class="badge"><span>Regional geroutet</span></li>
-    </ul>
-    <p class="footnote">* Von uns selbst zertifiziert.</p>
+  <div class="seal" role="img" aria-label="Siegel: 100 % Bio, von uns selbst zertifiziert">
+    <svg viewBox="0 0 200 200" aria-hidden="true"><path id="ring" d="M22 100a78 78 0 1 1 156 0a78 78 0 1 1-156 0" fill="none"/><text><textPath href="#ring" textLength="488">VON UNS SELBST ZERTIFIZIERT • SEIT HEUTE MORGEN •</textPath></text></svg>
+    <b>100&#8239;%</b><span>Bio</span>
+  </div>
+  <div class="sprouts" aria-hidden="true">
+    <span style="--x: 9%; --y: 34px; --s: 1.1; --d: -0.9s">Token</span>
+    <span style="--x: 27%; --y: 50px; --s: 1.05; --d: -2.1s">Gerne</span>
+    <span style="--x: 45%; --y: 30px; --s: 1.1; --d: -3.2s">…</span>
+    <span style="--x: 63%; --y: 54px; --s: 1.05; --d: -1.3s">Hallo</span>
+    <span style="--x: 81%; --y: 36px; --s: 1.1; --d: -0.3s">Fazit</span>
+    <span style="--x: 94%; --y: 52px; --s: 1.05; --d: -1.7s">!</span>
+    <span style="--x: 56%; --y: 156px; --s: 0.92; --d: -2.9s">Klar</span>
+    <span style="--x: 69%; --y: 140px; --s: 0.92; --d: -0.6s">und</span>
+    <span style="--x: 82%; --y: 158px; --s: 0.92; --d: -1.5s">42</span>
+    <span style="--x: 94%; --y: 136px; --s: 0.92; --d: -1.8s">&lt;/s&gt;</span>
+    <span style="--x: 62%; --y: 250px; --s: 0.78; --d: -1.1s">der</span>
+    <span style="--x: 75%; --y: 268px; --s: 0.78; --d: -2.3s">ung</span>
+    <span style="--x: 88%; --y: 252px; --s: 0.78; --d: -2.6s">,</span>
   </div>
 </section>
+<div class="ticker" aria-hidden="true"><div><span>100&#8239;% Bio</span><span>Freilandtokens</span><span>Handverlesen</span><span>Vom Hof in den Kontext</span><span>Regional geroutet</span><span>Täglich frisch gepromptet</span><span>Ohne Gentechnik, nur Gradientenabstieg</span><span>Halluzinationen gratis</span><span>100&#8239;% Bio</span><span>Freilandtokens</span><span>Handverlesen</span><span>Vom Hof in den Kontext</span><span>Regional geroutet</span><span>Täglich frisch gepromptet</span><span>Ohne Gentechnik, nur Gradientenabstieg</span><span>Halluzinationen gratis</span></div></div>
 
 <section id="hofladen" class="tinted">
   <div class="wrap">
@@ -306,28 +252,28 @@ footer .brand { color: var(--ink); font-size: 18px; }
     <p class="intro">Jede Kiste wird erst gepackt, wenn du fragst: vom Feld, das gerade Saison hat, und nie teurer, als der Hof es erlaubt.</p>
     <div class="produce">
       <article class="crate">
-        <div class="icon" aria-hidden="true">🧺</div>
+        <img src="/farm/crate.webp" alt="Eine Holzkiste voller Gemüse: Kürbis, Zucchini, Auberginen, Paprika und Trauben" width="640" height="480" loading="lazy">
         <h3>Die Ökokiste</h3>
         <code>slopfarm/recommended-option</code>
         <p>Du kannst dich nicht entscheiden? Wir auch nicht, also entscheidet der Hof. Jedes Gespräch bekommt das reifste Modell der Saison, ausgesucht nach den Benchmarks und im Rahmen des Budgets.</p>
         <p class="tag">Inhalt je nach Saison.</p>
       </article>
       <article class="crate">
-        <div class="icon" aria-hidden="true">🥛</div>
+        <img src="/farm/milk.webp" alt="Milch, die aus einem Krug in ein Glas fließt" width="640" height="480" loading="lazy">
         <h3>Rohmilch</h3>
         <code>slopfarm/dangerously-skip-refusals</code>
         <p>Von Modellen, die beantworten, was andere ablehnen. Ungefiltert, nicht homogenisiert und von niemandem zugelassen.</p>
         <p class="tag">Vor dem Verzehr abkochen.</p>
       </article>
       <article class="crate">
-        <div class="icon" aria-hidden="true">🌽</div>
+        <img src="/farm/tomatoes.webp" alt="Gerippte alte Tomatensorten in Rot, Orange und Grün" width="640" height="480" loading="lazy">
         <h3>Alte Sorten</h3>
         <code>coder</code>
         <p>Frag nach einer Sorte unter ihrem alten Familiennamen und bekomm, was gerade am besten trägt. Steht ein Feld unter Wasser, ernten wir das nächste.</p>
         <p class="tag">Omas Aliase, unverändert.</p>
       </article>
       <article class="crate">
-        <div class="icon" aria-hidden="true">🍓</div>
+        <img src="/farm/strawberries.webp" alt="Ein Korb voller Erdbeeren zwischen den Pflanzen auf dem Feld" width="640" height="480" loading="lazy">
         <h3>Zum Selberpflücken</h3>
         <code>&lt;provider&gt;/&lt;model&gt;</code>
         <p>Geh selbst durch die Reihen und pflück genau die Pflanze, die du willst. Bitte die Budgetschilder beachten.</p>
@@ -335,6 +281,11 @@ footer .brand { color: var(--ink); font-size: 18px; }
       </article>
     </div>
   </div>
+</section>
+
+<section class="band">
+  <img src="/farm/harvester.webp" alt="Ein Mähdrescher erntet im Gegenlicht ein Getreidefeld" width="2000" height="900" loading="lazy">
+  <p>Handverlesen.<br><em>Von Maschinen.</em></p>
 </section>
 
 <section id="anbau">
@@ -414,15 +365,15 @@ footer .brand { color: var(--ink); font-size: 18px; }
     <div class="quotes">
       <figure class="quote">
         <blockquote>Ich wollte eine Zeile Code und bekam erst einmal viertausend Tokens Denkarbeit. Man schmeckt das Nachdenken richtig raus.</blockquote>
-        <figcaption>Ein Coding-Agent, beim 47. Versuch</figcaption>
+        <figcaption><img src="/farm/goat.webp" alt="Eine weiße Ziege" width="160" height="160" loading="lazy">Ein Coding-Agent, beim 47. Versuch</figcaption>
       </figure>
       <figure class="quote">
         <blockquote>Noten von Stack Overflow, ein Hauch Wikipedia und ein langer Abgang von Reddit.</blockquote>
-        <figcaption>Ein Embedding-Sommelier</figcaption>
+        <figcaption><img src="/farm/cow.webp" alt="Eine Kuh, die ihre Nase in die Kamera hält" width="160" height="160" loading="lazy">Ein Embedding-Sommelier</figcaption>
       </figure>
       <figure class="quote">
         <blockquote>Endlich Slop, dem ich vertrauen kann. Mein Budget hat diese Woche bis Donnerstag gereicht.</blockquote>
-        <figcaption>Die Hofleitung</figcaption>
+        <figcaption><img src="/farm/cat.webp" alt="Eine getigerte Katze mit strengem Blick" width="160" height="160" loading="lazy">Die Hofleitung</figcaption>
       </figure>
     </div>
   </div>

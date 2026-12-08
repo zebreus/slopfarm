@@ -40,8 +40,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
   `password` in the state directory, which slopfarm creates with a random password; any
   user name will do. The data and code that the dashboard loads ask for it too.
-- `GET /`: a farm page in German, a bit of satire about organically harvested tokens. It
-  shows no data.
+- `GET /`: a farm page in German, a bit of satire about organically harvested tokens, with
+  its photos below `/farm/`. It shows no data.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
 routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,

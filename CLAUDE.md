@@ -40,7 +40,7 @@ files changed, and asks once per set of changes to fit them into the project.
   compressed, its bodies (`bodies.rs`), and the OpenTelemetry metrics (`metrics.rs`)
   and traces (`trace.rs`).
   `app`: command line, server, logging and the OTLP export (`telemetry.rs`), the Dioxus
-  dashboard at `/stats` behind a password, and the farm page at `/` (`farm.html`).
+  dashboard at `/stats` behind a password, and the farm page at `/` with its photos (`farm/`).
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
 - `grafana/slopfarm.json`: the Grafana dashboard; `crates/core/tests/telemetry.rs` checks
