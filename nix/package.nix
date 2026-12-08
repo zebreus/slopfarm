@@ -28,6 +28,8 @@ let
         (src + "/Cargo.lock")
         (src + "/rustfmt.toml")
         (src + "/crates")
+        # The dashboard, whose metric names a test checks.
+        (src + "/grafana")
       ];
     };
     pname = "slopfarm";

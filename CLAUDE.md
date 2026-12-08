@@ -43,6 +43,8 @@ files changed, and asks once per set of changes to fit them into the project.
   Dioxus dashboard.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
+- `grafana/slopfarm.json`: the Grafana dashboard; `crates/core/tests/telemetry.rs` checks
+  that it queries only metrics that slopfarm exports.
 - The database schema: `crates/core/src/migrations/<n>_<name>.sql`, listed in
   `MIGRATIONS` in `journal.rs`. A change to the schema is a new migration; a pushed one
   never changes.

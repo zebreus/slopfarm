@@ -1,13 +1,16 @@
 //! What the gateway reports to OpenTelemetry: metrics of each request and each attempt,
 //! the tokens and costs of answers, and the budgets and the cooldowns when metrics are
 //! collected; a trace of each request with a span for each attempt, which its log line
-//! carries. A binary of its own, since the instruments come from the global providers.
+//! carries. The Grafana dashboard queries the metrics by their names in Prometheus. A
+//! binary of its own, since the instruments come from the global providers.
 
 mod common;
 
+use std::collections::HashSet;
+
 use axum::Router;
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post};
 use opentelemetry::KeyValue;
 use opentelemetry::logs::AnyValue;
 use opentelemetry::trace::{SpanKind, Status};
@@ -16,11 +19,12 @@ use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use regex::Regex;
 use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use common::{Setup, completion, json, serve, temp_dir};
+use common::{Setup, completion, json, serve, temp_dir, text};
 
 #[tokio::test]
 async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
@@ -45,8 +49,11 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let mock = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
     let failing = || async { StatusCode::INTERNAL_SERVER_ERROR };
     let broken = serve(Router::new().route("/v1/chat/completions", post(failing))).await;
+    let free = json!({"data": {"free_model_daily_requests": {"used": 5, "limit": 50, "remaining": 45}}});
+    let limited = serve(Router::new().route("/v1/key", get(move || async move { axum::Json(free) }))).await;
     let config = format!(
         "[providers.broken]\nbase_url = \"{broken}\"\n[providers.mock]\nbase_url = \"{mock}\"\n\
+         [providers.limited]\nbase_url = \"{limited}\"\ndialect = \"openrouter\"\n\
          [prices]\n\"*\" = {{ input = 1, output = 2 }}\n\
          [aliases]\nsmart = [\"broken/m\", \"mock/m\"]\n\
          [budgets.downstream]\nsmart = {{ \"1h\" = 10 }}\n\
@@ -100,6 +107,38 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         .unwrap();
     let trace = line.record.trace_context().map(|context| context.trace_id);
     assert_eq!(trace, Some(request.span_context.trace_id()));
+
+    // A stream for the time to its first token, and the providers' limits.
+    text(setup.chat(Some(&setup.key("agent")), "smart", true).await).await;
+    setup.limits.status().await;
+    meters.force_flush().unwrap();
+    let mut names = HashSet::new();
+    let exported = exporter.get_finished_metrics().unwrap();
+    for metric in exported.last().unwrap().scope_metrics().flat_map(ScopeMetrics::metrics) {
+        let unit = match metric.unit() {
+            "s" => "_seconds",
+            "1" => "_ratio",
+            _ => "",
+        };
+        let name = format!("{}{unit}", metric.name().replace('.', "_"));
+        let series: &[&str] = match metric.data() {
+            AggregatedMetrics::F64(MetricData::Histogram(_)) => &["_bucket", "_count", "_sum"],
+            AggregatedMetrics::F64(MetricData::Sum(_)) | AggregatedMetrics::U64(MetricData::Sum(_)) => &["_total"],
+            _ => &[""],
+        };
+        names.extend(series.iter().map(|suffix| format!("{name}{suffix}")));
+    }
+    let dashboard = include_str!("../../../grafana/slopfarm.json");
+    let queried: HashSet<_> = Regex::new("slopfarm_[a-z_]+")
+        .unwrap()
+        .find_iter(dashboard)
+        .map(|m| m.as_str().to_owned())
+        .collect();
+    assert!(
+        queried.is_subset(&names),
+        "the dashboard queries {queried:?}, but slopfarm exports {names:?}"
+    );
+    assert!(!queried.is_empty());
 }
 
 /// Attributes as `key=value`, by key.

@@ -577,6 +577,20 @@ the request carries its trace, so Grafana links one to the other. In Tempo,
 `{resource.service.name="slopfarm" && kind = server && status = error}` finds the
 failed requests; without `kind = server`, also those that a fallback saved.
 
+[`grafana/slopfarm.json`](grafana/slopfarm.json) is a dashboard of all three: the
+requests, failures, tokens and cost of the time range; requests by model and status,
+times to the first token and durations; attempts by provider, tokens and costs; the
+budgets, the providers' limits and the cooldowns; the latest and the failed requests as
+traces, and the logs. Import it in Grafana (Dashboards, New, Import) and pick a
+Prometheus, a Loki and a Tempo datasource, or on NixOS, provision it from the flake's
+input:
+
+```nix
+services.grafana.provision.dashboards.settings.providers = [
+  { name = "slopfarm"; options.path = "${slopfarm}/grafana"; }
+];
+```
+
 The metrics, with the names that Prometheus gives them:
 
 | Metric | Kind | What it measures |
