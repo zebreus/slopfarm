@@ -343,45 +343,49 @@ that does worse in use than its score says; the dashboard then names its setting
 "muse-spark-1.3" = { points = -5 }
 ```
 
-Free models come first, the best score first, since free tiers limit requests rather
-than tokens. Then come models on a plan, then models paid by use, each group the
-cheapest first for the request: what it is expected to cost on that target. That is its
-input at the price of cached input, since a conversation keeps its model and its later
-requests read the input from the provider's cache, and an answer as long as the
-model's answers of the last 7 days in the journal on average, at any provider, at the
-price of output. A model without answers counts at every model's average, and while the
-journal has none, the input alone counts. The prices are the target's: the configured
-or published price, else the one in the provider's model list (OpenRouter's and
-OpenCode's, with cached input), else Artificial Analysis's; times the provider's
-`cost_multiplier`, and for OpenCode Go times how much of the plan the model's API price
-uses (10 USD over the model's monthly limit at API prices). A model is free when its
-price is 0, and on a plan when its provider has `plan = true` or is OpenCode Go. Since
-a conversation keeps its model, this decides only at a pick.
+A request is expected to cost on each target its input at the price of cached input,
+since a conversation keeps its model and its later requests read the input from the
+provider's cache, and an answer as long as the model's answers of the last 7 days in the
+journal on average, at any provider, at the price of output. A model without answers
+counts at every model's average, and while the journal has none, the input alone counts.
+The prices are the target's: the configured or published price, else the one in the
+provider's model list (OpenRouter's and OpenCode's, with cached input), else Artificial
+Analysis's; times the provider's `cost_multiplier`, and for OpenCode Go times how much
+of the plan the model's API price uses (10 USD over the model's monthly limit at API
+prices). A model is free when its price is 0, and on a plan when its provider has
+`plan = true` or is OpenCode Go.
 
-A new conversation gets one at random, of the first group with a model that can answer.
-Of free models, each with the top score is as likely. Of the others, a model's chance
-falls with how many times the cheapest it costs: hardly for a little more, to half for
-twice as much, to a fifth for three times, and with the square of it beyond. It falls
-again with how many times it costs the cheapest model of its provider that scores as
-high: its provider's frontier of score and cost. So models that cost about the same
-share the picks, and one that its provider has better and much cheaper gets few. With
-`score_preference`, a model's chance grows near that score: to twice at it, and little
-beyond 5 points from it.
+A new conversation gets one at random of the free models and those on a plan that can
+answer, or of the free models and those paid by use while none on a plan can. A
+model's chance falls with how many times the cheapest it costs: hardly for a little
+more, to half for twice as much, to a fifth for three times, and with the square of it
+beyond. A free model counts at half the cheapest that costs something, so it is twice as
+likely as that one. The chance falls again with how far the model is from its
+provider's frontier of score and cost: with how many times it costs the cheapest model
+of its provider that scores as high, and with how many points it scores less than the
+best model of its provider that costs no more, to half for 5 points. So models that cost
+about the same share the picks, and one that its provider has better for less gets few.
+With `score_preference`, a model's chance grows near that score: to twice at it, and
+little beyond 5 points from it.
 
 ```toml
 [artificial_analysis]
 api_key_file = "/run/secrets/artificial-analysis"
 score_floor = 30
 score_preference = 45
-``` A conversation keeps its model for 5 minutes after its last request,
-unless a model of a cheaper group can answer again; after that it gets a new pick, so
-the load moves between models and accounts. 5 minutes is the shortest common life of a prompt cache; MiniMax
-keeps its cache longer. slopfarm tells conversations apart by `prompt_cache_key`, else
-by the messages up to the first from the user. So an agent's compaction that rewrites
-these messages, as opencode's and Pi's do, gets a new pick; opencode's summary request
-repeats the conversation and keeps the model, and Hermes keeps its first exchange and so
-its model. Models past a limit their provider reports, past an upstream budget or
-cooling down come last, and are skipped like the targets of an alias.
+```
+
+A conversation keeps its model for 5 minutes after its last request, unless the model
+cannot answer, or is paid by use while one on a plan can answer again; after that it
+gets a new pick, so the load moves between models and accounts. Since a conversation
+keeps its model, the cost decides only at a pick. 5 minutes is the shortest common life
+of a prompt cache; MiniMax keeps its cache longer. slopfarm tells conversations apart by
+`prompt_cache_key`, else by the messages up to the first from the user. So an agent's
+compaction that rewrites these messages, as opencode's and Pi's do, gets a new pick;
+opencode's summary request repeats the conversation and keeps the model, and Hermes
+keeps its first exchange and so its model. Models past a limit their provider reports,
+past an upstream budget or cooling down come last, and are skipped like the targets of
+an alias.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings

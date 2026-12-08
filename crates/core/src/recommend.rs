@@ -1,21 +1,20 @@
 //! The routing models `slopfarm/recommended-option` and
 //! `slopfarm/dangerously-skip-refusals`. Each picks among the models of the providers
 //! that name it, of those that Artificial Analysis scores at their best setting: over a
-//! floor, 30 by default, for the recommended option, whatever the score for the other.
-//! It picks a free one
-//! before one on a plan before one paid by use. Free ones go by score, since free tiers
-//! limit requests, not tokens; the others by what a request is expected to cost: its input
-//! at the provider's price for cached input, and an answer as long as the model's answers
-//! of the last 7 days on average, at its price for output. A model that Artificial
-//! Analysis does not list counts if it is rated like one it lists.
+//! floor, 30 by default, for the recommended option, whatever the score for the other. A
+//! model that Artificial Analysis does not list counts if it is rated like one it lists.
+//! A new conversation gets one at random of the free models and those on a plan, or
+//! those paid by use while none on a plan can answer. A model's chance falls with what a
+//! request is expected to cost on it: its input at the provider's price for cached input,
+//! and an answer as long as the model's answers of the last 7 days on average, at its
+//! price for output. It falls again with how far the model is from its provider's
+//! frontier of score and cost, and grows near a preferred score if one is set.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
 //! A conversation keeps its model while the provider's prompt cache lasts; after that it
-//! gets a new pick at random, by a chance that falls with how much more a model costs
-//! than the cheapest, and than the cheapest of its provider's that scores as high, and
-//! that grows near a preferred score if one is set.
+//! gets a new pick.
 //! Requests take at most 350,000 tokens of input. Answers name the model the same
 //! whichever provider answers, and count against the routing model's budgets what they
 //! cost; a free model's at its list price. Each routing model has its own catalog and
@@ -73,6 +72,9 @@ const MAX_INPUT_TOKENS: u64 = 350_000;
 const PINNED: Duration = Duration::from_secs(5 * 60);
 /// How many points from the preferred score a model's chance still grows by much.
 const NEAR: f64 = 5.0;
+/// How many points less than the best of its provider at no more cost halve a model's
+/// chance, as twice the cost does.
+const POINTS: f64 = 5.0;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// What an image, audio or file part counts as, in tokens.
@@ -397,9 +399,10 @@ pub enum Usability {
     Unusable { until: Option<SystemTime>, reason: String },
 }
 
-/// Every candidate with whether it can answer now: those that can, best first for a
-/// request with `tokens` of input; then the others, so that the last is the one that can
-/// answer again soonest. One that does not say when counts as the latest.
+/// Every candidate with whether it can answer now: those that can, free ones first, then
+/// those on a plan, then those paid by use, each the cheapest first for a request with
+/// `tokens` of input; then the others, so that the last is the one that can answer again
+/// soonest. One that does not say when counts as the latest.
 fn order(
     candidates: &[Candidate],
     usability: impl Fn(&Candidate) -> Usability,
@@ -435,41 +438,76 @@ fn preferred(score: f64, preference: Option<f64>) -> f64 {
     preference.map_or(1.0, |preference| 1.0 + (-((score - preference) / NEAR).powi(2)).exp())
 }
 
+/// Which ordered candidates a new conversation may get: of those that can answer, the
+/// free ones and those of the first tier that is not free.
+fn pickable(ordered: &[(&Candidate, Usability)]) -> impl Fn(&Candidate, &Usability) -> bool {
+    let paid = (ordered.iter())
+        .filter(|(c, u)| *u == Usability::Usable && c.tier != Tier::Free)
+        .map(|(c, _)| c.tier)
+        .min();
+    move |c, u| *u == Usability::Usable && (c.tier == Tier::Free || Some(c.tier) == paid)
+}
+
 /// The chance of each ordered candidate that a new conversation with `tokens` of input
-/// gets it: only those that can answer, of the first tier, have one. Free ones with the
-/// top score are equally likely. Of the others, a model's chance falls with how many
-/// times the cheapest it costs, and again with how many times it costs the cheapest model
-/// of its provider that scores as high, since models off their provider's frontier of
-/// score and cost are poor value; and it grows near the `preference`.
+/// gets it, of those it may get. A model's chance falls with how many times the cheapest
+/// it costs; and again with how far it is from its provider's frontier of score and cost,
+/// since models off it are poor value: with how many times it costs the cheapest of its
+/// provider's that scores as high, and with how many points it scores less than the best
+/// of its provider's that costs no more. It grows near the `preference`. A model that
+/// costs nothing counts at half the cheapest that costs something, which makes it twice
+/// as likely as that one rather than infinitely.
 fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<f64>) -> Vec<f64> {
-    let Some((first, Usability::Usable)) = ordered.first() else {
+    let pickable = pickable(ordered);
+    let group: Vec<&Candidate> = (ordered.iter())
+        .filter(|(c, u)| pickable(c, u))
+        .map(|(c, _)| *c)
+        .collect();
+    if group.is_empty() {
         return vec![0.0; ordered.len()];
+    }
+    let least = (group.iter())
+        .filter_map(|c| expected(c, tokens))
+        .filter(|cost| *cost > 0.0)
+        .reduce(f64::min);
+    let cost = |c: &Candidate| {
+        let cost = expected(c, tokens)?;
+        Some(least.filter(|_| cost == 0.0).map_or(cost, |least| least / 2.0))
     };
-    let picks = |(c, u): &&(&Candidate, Usability)| *u == Usability::Usable && c.tier == first.tier;
-    let cheapest = expected(first, tokens);
-    let one_if = |equal: bool| if equal { 1.0 } else { 0.0 };
-    let weight = |c: &Candidate| match (first.tier, expected(c, tokens), cheapest) {
-        (Tier::Free, ..) => one_if(c.intelligence == first.intelligence),
-        (_, Some(cost), Some(cheapest)) if cost > 0.0 => {
-            let frontier = (ordered.iter().filter(picks))
-                .filter(|(other, _)| other.provider == c.provider && other.intelligence >= c.intelligence)
-                .filter_map(|(other, _)| expected(other, tokens))
-                .fold(cost, f64::min);
-            falloff(cost / cheapest) * falloff(cost / frontier) * preferred(c.intelligence, preference)
-        }
-        // Free of cost, or without prices like the cheapest.
-        (_, cost, cheapest) => one_if(cost == cheapest) * preferred(c.intelligence, preference),
+    let cheapest = group.iter().filter_map(|c| cost(c)).reduce(f64::min);
+    let weight = |c: &Candidate| {
+        let (Some(own), Some(cheapest)) = (cost(c), cheapest) else {
+            // Without a price, it has a chance only if no model has one.
+            return if cheapest.is_none() {
+                preferred(c.intelligence, preference)
+            } else {
+                0.0
+            };
+        };
+        let times = |low: f64| if own > 0.0 { own / low } else { 1.0 };
+        let peers = || {
+            (group.iter())
+                .filter(|o| o.provider == c.provider)
+                .filter_map(|o| Some((o.intelligence, cost(o)?)))
+        };
+        let frontier_cost =
+            (peers().filter(|(score, _)| *score >= c.intelligence)).fold(own, |low, (_, cost)| low.min(cost));
+        let frontier_score =
+            (peers().filter(|(_, cost)| *cost <= own)).fold(c.intelligence, |high, (score, _)| high.max(score));
+        falloff(times(cheapest))
+            * falloff(times(frontier_cost))
+            * falloff(1.0 + (frontier_score - c.intelligence) / POINTS)
+            * preferred(c.intelligence, preference)
     };
     let weights: Vec<f64> = (ordered.iter())
-        .map(|pair| if picks(&pair) { weight(pair.0) } else { 0.0 })
+        .map(|(c, u)| if pickable(c, u) { weight(c) } else { 0.0 })
         .collect();
     let total: f64 = weights.iter().sum();
     weights.into_iter().map(|w| w / total).collect()
 }
 
 /// The candidates to try in order for a request with `tokens` of input: the pinned one
-/// while it can answer and no cheaper tier can, else one picked at random by [`chances`];
-/// then the others as [`order`] has them.
+/// while a new conversation may get it, else one picked at random by [`chances`]; then
+/// the others as [`order`] has them.
 fn rank<'a>(
     candidates: &'a [Candidate],
     usability: impl Fn(&Candidate) -> Usability,
@@ -484,9 +522,9 @@ fn rank<'a>(
         left -= chance;
         left < 0.0
     });
+    let pickable = pickable(&ordered);
+    let kept = (ordered.iter()).position(|(c, u)| pickable(c, u) && pinned == Some(c.target().as_str()));
     let mut ranked: Vec<&Candidate> = ordered.iter().map(|(c, _)| *c).collect();
-    let kept = (ordered.iter().take_while(|(_, u)| *u == Usability::Usable))
-        .position(|(c, _)| pinned == Some(c.target().as_str()) && c.tier == ranked[0].tier);
     if let Some(at) = kept.or(picked) {
         let chosen = ranked.remove(at);
         ranked.insert(0, chosen);
@@ -1454,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn free_comes_first_then_plans_then_usage_cheapest_first() {
+    fn free_and_plan_models_are_picked_by_cost_and_score() {
         let candidates = today();
         let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
@@ -1472,24 +1510,42 @@ mod tests {
             ]
         );
 
-        // Free tiers limit requests, not tokens: the free model that scores best is the best.
-        let picks: Vec<_> = (randoms.iter())
-            .map(|random| rank(&candidates, all_usable, 0, None, None, *random)[0].target())
-            .collect();
-        assert!(picks.iter().all(|t| t == "router/lab/free-two:free"), "{picks:?}");
+        let chances_for =
+            |candidates: &[Candidate], usability: &dyn Fn(&Candidate) -> Usability, tokens, preference| {
+                let ordered = order(candidates, usability, tokens);
+                let chances = chances(&ordered, tokens, preference);
+                assert!((chances.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+                (ordered.iter().zip(chances))
+                    .filter(|(_, chance)| *chance > 0.0)
+                    .map(|((c, _), chance)| (c.target(), (chance * 1000.0).round() / 1000.0))
+                    .collect::<Vec<_>>()
+            };
+        let chance = |target: &str, chance: f64| (target.to_owned(), chance);
+
+        // Free models and those on a plan, not those paid by use. The free ones count at
+        // half the cheapest that costs something, MiniMax's 0.00062 USD, which is half as
+        // likely; Free One scores 5 less than Free Two, at the same cost, and is too. Go's
+        // Kimi costs 5.4 times the free ones, for a weight of 0.05.
+        assert_eq!(
+            chances_for(&candidates, &all_usable, 0, None),
+            [
+                chance("router/lab/free-two:free", 0.481),
+                chance("router/lab/free-one:free", 0.241),
+                chance("minimax/MiniMax-M4", 0.241),
+                chance("go/kimi-k3.1-pro", 0.024),
+                chance("go/minimax-m4", 0.014),
+                chance("go/gemini-4-argon", 0.0),
+            ]
+        );
+
+        let ranked = targets(rank(&candidates, all_usable, 0, None, Some("go/kimi-k3.1-pro"), 0));
+        assert_eq!(
+            ranked[0], "go/kimi-k3.1-pro",
+            "free models can answer too, but it is kept"
+        );
 
         // Without the free models, the plans: the cheaper, the likelier.
         let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.tier != Tier::Free).collect();
-        let chances_for = |paid: &[Candidate], usability: &dyn Fn(&Candidate) -> Usability, tokens, preference| {
-            let ordered = order(paid, usability, tokens);
-            let chances = chances(&ordered, tokens, preference);
-            assert!((chances.iter().sum::<f64>() - 1.0).abs() < 1e-12);
-            (ordered.iter().zip(chances))
-                .filter(|(_, chance)| *chance > 0.0)
-                .map(|((c, _), chance)| (c.target(), (chance * 1000.0).round() / 1000.0))
-                .collect::<Vec<_>>()
-        };
-        let chance = |target: &str, chance: f64| (target.to_owned(), chance);
         // MiniMax costs 0.00062 USD, Go's Kimi 0.00167: 2.7 times, for a weight of 0.26.
         // Go's MiniMax-M4 costs 0.00207: 3.3 times the cheapest, for 0.155, and 1.24 times
         // Go's Kimi, which scores as high, for 0.95 of that. Gemini 4 Argon costs 21.5

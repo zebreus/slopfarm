@@ -370,10 +370,10 @@ async fn a_used_up_account_leaves_the_other() {
 }
 
 #[tokio::test]
-async fn free_models_come_first_and_count_at_their_list_price() {
-    // The routing model may spend 0.002 USD a day; a request costs 0.0011 at the list
-    // price of 1 USD a million tokens.
-    let setup = setup(benchmarks(), &[], true, 0.002).await;
+async fn free_models_count_at_their_list_price() {
+    // Both Go accounts are used up: the free model answers. The routing model may spend
+    // 0.002 USD a day; a request costs 0.0011 at the list price of 1 USD a million tokens.
+    let setup = setup(benchmarks(), &["go-1", "go-2"], true, 0.002).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let answer = json(response).await;
