@@ -5,11 +5,10 @@ mod common;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, chunks, serve, sse, streamed_text, temp_dir};
+use common::{Seen, Setup, chunks, completion, serve, sse, streamed_text, temp_dir};
 
 /// A provider that answers with the text of the last message, streamed in pieces of
 /// five characters, and keeps every request it gets.
@@ -28,11 +27,7 @@ fn echo(seen: Seen) -> Router {
                 .map(|piece| chunk(json!({"index": 0, "delta": {"content": piece.iter().collect::<String>()}})))
                 .chain([chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop"}))]));
         }
-        axum::Json(
-            json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}]}),
-        )
-        .into_response()
+        completion("m", &text, Value::Null)
     };
     Router::new().route("/v1/chat/completions", post(answer))
 }

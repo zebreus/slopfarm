@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, text};
+use common::{Setup, artificial_analysis, benchmark, chunks, completion, json, serve, sse, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -57,12 +57,7 @@ fn answer(body: &Value, reported: Value) -> Response {
         let choices = json!([{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]);
         return sse([chunk(choices, Value::Null), chunk(json!([]), usage)]);
     }
-    axum::Json(
-        json!({"id": "x", "object": "chat.completion", "created": 1, "model": model,
-        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
-        "usage": usage}),
-    )
-    .into_response()
+    completion(model, "ok", usage)
 }
 
 /// An OpenCode Go account, below `/inference/go`, with its 5 hours used up if `used_up`.

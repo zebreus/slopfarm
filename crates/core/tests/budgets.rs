@@ -18,7 +18,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, sse, temp_dir};
+use common::{Setup, completion, json, serve, sse, temp_dir};
 
 /// The text of every answer: 50 characters.
 const TEXT: &str = "fifty characters of text, which take half a second";
@@ -45,11 +45,7 @@ fn provider(reports: bool) -> Router {
             }
             return sse(events);
         }
-        axum::Json(
-            json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m", "usage": usage,
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": TEXT}}]}),
-        )
-        .into_response()
+        completion("m", TEXT, usage)
     };
     Router::new().route("/v1/chat/completions", post(answer))
 }
@@ -280,12 +276,8 @@ async fn copies_that_answered_count_for_their_target_when_another_fails() {
             let error = json!({"error": {"message": "saturated", "type": "rate_limit_error"}});
             return (StatusCode::TOO_MANY_REQUESTS, axum::Json(error)).into_response();
         }
-        axum::Json(
-            json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m",
-            "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000},
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": TEXT}}]}),
-        )
-        .into_response()
+        let usage = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
+        completion("m", TEXT, usage)
     };
     let flaky = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
     let backup = serve(provider(false)).await;

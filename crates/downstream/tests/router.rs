@@ -35,10 +35,8 @@ impl Service for Echo {
         Ok(Model::new(id, caller))
     }
 
-    async fn stored(&self, caller: String, request: Stored) -> Result<Bytes, Error> {
-        let echo = json!({"caller": caller, "method": request.method.as_str(), "path": request.path,
-                          "query": request.query, "body": String::from_utf8_lossy(&request.body)});
-        Ok(echo.to_string().into())
+    async fn stored(&self, _: String, _: Stored) -> Result<Bytes, Error> {
+        Err(Error::not_found("nothing stored"))
     }
 }
 

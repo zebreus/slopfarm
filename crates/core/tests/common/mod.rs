@@ -33,6 +33,13 @@ pub fn sse(events: impl IntoIterator<Item = impl Display>) -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], body + "data: [DONE]\n\n").into_response()
 }
 
+/// A provider's whole answer: `content` from `model`, and its `usage`, if not null.
+pub fn completion(model: impl serde::Serialize, content: &str, usage: Value) -> Response {
+    let answer = json!({"id": "up", "object": "chat.completion", "created": 1, "model": model, "usage": usage,
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}]});
+    axum::Json(answer).into_response()
+}
+
 /// What a mock provider received: the headers and body of each request.
 #[derive(Clone, Default)]
 pub struct Seen(pub Arc<Mutex<Vec<(HeaderMap, Value)>>>);
@@ -185,11 +192,16 @@ impl<M> Setup<M> {
         std::fs::read_to_string(self.dir.join(file)).unwrap().trim().to_owned()
     }
 
+    /// Asks a model to say hi, with a client's key if given.
+    pub async fn chat(&self, key: Option<&str>, model: &str, stream: bool) -> Response {
+        let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "Say hi"}]});
+        self.post(key, &body).await
+    }
+
     /// Asks a model to say hi, without a key, and reads the whole answer, which finishes
     /// the request and charges its cost.
     pub async fn complete(&self, model: &str, stream: bool) -> Response {
-        let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "Say hi"}]});
-        let (parts, body) = self.post(None, &body).await.into_parts();
+        let (parts, body) = self.chat(None, model, stream).await.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();
         Response::from_parts(parts, Body::from(bytes))
     }

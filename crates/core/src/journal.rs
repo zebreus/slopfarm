@@ -727,7 +727,11 @@ pub(crate) fn millis(time: SystemTime) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
+    use slopfarm_upstream::Exchange;
+
     use super::*;
+    use crate::bodies::Place;
 
     async fn migrations(store: &Store) -> Vec<i64> {
         let conn = store.connect().unwrap();
@@ -764,32 +768,43 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[tokio::test]
-    async fn models_and_targets_total_tokens_failures_and_speed() {
-        let dir = crate::temp_dir();
-        let store = Store::open(&dir.join("journal.db")).await.unwrap();
-        let answered = Record {
-            at: SystemTime::now(),
+    /// A request for `model` at `at` that `p/m` answered at once, with nothing else known.
+    fn record(at: SystemTime, model: &str) -> Record {
+        Record {
+            at,
             client: None,
             endpoint: "/chat/completions".into(),
-            model: "m".into(),
+            model: model.into(),
             provider: "p".into(),
-            upstream_model: "x".into(),
+            upstream_model: "m".into(),
             stream: false,
             status: 200,
             error: None,
-            prompt_tokens: Some(100),
-            completion_tokens: Some(10),
+            prompt_tokens: None,
+            completion_tokens: None,
             cached_tokens: None,
             cache_write_tokens: None,
             reasoning_tokens: None,
             ttft: None,
-            duration: Duration::from_millis(500),
+            duration: Duration::ZERO,
             attempts: 1,
             response_id: None,
             cost: None,
             charged: None,
             throttled: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn models_and_targets_total_tokens_failures_and_speed() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let answered = Record {
+            upstream_model: "x".into(),
+            prompt_tokens: Some(100),
+            completion_tokens: Some(10),
+            duration: Duration::from_millis(500),
+            ..record(SystemTime::now(), "m")
         };
         let stream = |ttft, duration, completion| Record {
             stream: true,
@@ -916,5 +931,94 @@ mod tests {
         );
         assert_eq!(store.totals(since).await.unwrap().errors, 2);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn old_records_are_pruned() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        // Each request went to a provider, and both sides' bodies are kept.
+        let trail = Trail {
+            attempts: vec![Attempt {
+                provider: "p".into(),
+                model: "m".into(),
+                effort: None,
+                status: 200,
+                error: None,
+                duration: Duration::ZERO,
+                cost: None,
+                charged: None,
+                exchanges: vec![Exchange {
+                    request: Bytes::from_static(b"{\"to\": \"provider\"}"),
+                    response: b"{}".to_vec(),
+                }],
+            }],
+            consumer: Exchange {
+                request: Bytes::from_static(b"{\"from\": \"consumer\"}"),
+                response: b"{}".to_vec(),
+            },
+        };
+        let day = Duration::from_secs(86_400);
+        let retention = |records, bodies| Retention {
+            records,
+            bodies,
+            body_limit: u64::MAX,
+        };
+        let (journal, writer) = store.journal(retention(None, 10 * day)).unwrap();
+        for age in [3 * day, day / 2, 2 * day] {
+            journal.record(
+                record(SystemTime::now() - age, &format!("{}s old", age.as_secs())),
+                trail.clone(),
+            );
+        }
+        drop(journal);
+        writer.await;
+        let ids: Vec<_> = store.recent(10).await.unwrap().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(ids.len(), 3);
+        let store = &store;
+        let kept = |id| async move {
+            let attempts = store.attempts(id).await.unwrap().len();
+            let place = Place {
+                request: id,
+                attempt: 0,
+                exchange: 0,
+                answer: false,
+            };
+            (attempts, String::from_utf8(store.body(place).await.unwrap()).unwrap())
+        };
+        assert_eq!(kept(ids[0]).await, (1, "{\"from\": \"consumer\"}".into()));
+
+        // Records go after two and a half days, and their attempts and bodies with them: the
+        // configuration keeps bodies no longer than records.
+        let prune = |records, bodies| async move {
+            let (journal, writer) = store.journal(retention(Some(records), bodies)).unwrap();
+            drop(journal);
+            writer.await;
+        };
+        prune(2 * day + day / 2, 2 * day + day / 2).await;
+        let left: Vec<_> = store
+            .recent(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, r)| r.model)
+            .collect();
+        assert_eq!(left, ["172800s old", "43200s old"]);
+        assert_eq!(
+            kept(ids[2]).await,
+            (0, String::new()),
+            "the attempts and bodies of a pruned record"
+        );
+        assert_eq!(store.body_usage().await.unwrap().requests, 2);
+
+        // Bodies go after a day and a half; the records stay.
+        prune(2 * day + day / 2, day + day / 2).await;
+        assert_eq!(
+            kept(ids[0]).await,
+            (1, String::new()),
+            "the bodies of a 2-day-old request"
+        );
+        assert_eq!(kept(ids[1]).await, (1, "{\"from\": \"consumer\"}".into()));
+        assert_eq!(store.body_usage().await.unwrap().requests, 1);
     }
 }

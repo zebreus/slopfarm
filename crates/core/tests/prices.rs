@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, json, serve, sse, temp_dir};
+use common::{Setup, artificial_analysis, benchmark, completion, json, serve, sse, temp_dir};
 
 /// What a request below costs at Codex-Gpt-2, the dearer of the key's two groups that
 /// serve gpt-6.1-terra: 123 prompt tokens at 0.5 × 2 USD per million, 3968 cached ones
@@ -61,11 +61,7 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
                 last,
             ]);
         }
-        axum::Json(
-            json!({"id": "up", "object": "chat.completion", "created": 1, "model": model, "usage": usage,
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}]}),
-        )
-        .into_response()
+        completion(model, "hi", usage)
     };
     let models =
         || async { axum::Json(json!({"object": "list", "data": [{"id": "gpt-6.1-terra", "object": "model"}]})) };

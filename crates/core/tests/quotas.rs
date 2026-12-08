@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, json, serve, sse, temp_dir, text};
+use common::{Setup, completion, json, serve, sse, temp_dir, text};
 
 /// An OpenRouter whose key has its free-model requests for the day used up, or one
 /// that refuses the key.
@@ -29,12 +29,7 @@ fn openrouter(refuses: bool) -> Router {
             axum::Json(json!({"data": {"effective_budget": null, "free_model_daily_requests": free}})),
         )
     };
-    let answer = |axum::Json(body): axum::Json<Value>| async move {
-        axum::Json(
-            json!({"id": "x", "object": "chat.completion", "created": 1, "model": body["model"],
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}),
-        )
-    };
+    let answer = |axum::Json(body): axum::Json<Value>| async move { completion(&body["model"], "ok", Value::Null) };
     Router::new()
         .route("/v1/key", get(key))
         .route("/v1/chat/completions", post(answer))
@@ -118,11 +113,7 @@ fn flaky() -> Router {
                 "choices": [{"index": 0, "delta": {"content": "and then"}}]}),
                 json!({"error": {"message": "the model crashed", "type": "server_error"}}),
             ]),
-            model => axum::Json(
-                json!({"id": "x", "object": "chat.completion", "created": 1, "model": model,
-                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}),
-            )
-            .into_response(),
+            model => completion(model, "ok", Value::Null),
         }
     };
     Router::new().route("/v1/chat/completions", post(answer))
@@ -330,10 +321,7 @@ fn ablitron(used: f64) -> Router {
     let answer = |axum::Json(body): axum::Json<Value>| async move {
         let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000,
             "prompt_tokens_details": {"cached_tokens": 400_000}});
-        axum::Json(
-            json!({"id": "x", "object": "chat.completion", "created": 1, "model": body["model"], "usage": usage,
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}),
-        )
+        completion(&body["model"], "ok", usage)
     };
     Router::new()
         .route("/v1/usage", get(move || async move { axum::Json(usage) }))
@@ -409,12 +397,7 @@ fn minimax() -> Router {
             return (StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
         }
         let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000});
-        axum::Json(
-            json!({"id": "x", "object": "chat.completion", "created": 1, "model": body["model"],
-            "usage": usage, "choices": [{"index": 0, "finish_reason": "stop",
-            "message": {"role": "assistant", "content": "ok"}}]}),
-        )
-        .into_response()
+        completion(&body["model"], "ok", usage)
     };
     Router::new()
         .route(

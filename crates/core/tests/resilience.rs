@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -14,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Attempt, Place, Record, Retention, Store, Trail};
 
 use common::{Setup, events, json, serve, sse, temp_dir, text};
 
@@ -197,13 +196,6 @@ async fn setup(extra: &str) -> Setup<Mock> {
          picky = [\"mock/invalid\", \"mock/ok\"]\n{extra}"
     );
     Setup::new(mock, dir, &config).await
-}
-
-impl Setup<Mock> {
-    async fn chat(&self, key: Option<&str>, model: &str, stream: bool) -> Response {
-        let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
-        self.post(key, &body).await
-    }
 }
 
 #[tokio::test]
@@ -546,115 +538,6 @@ async fn consumers_that_leave_a_slow_request_are_recorded() {
         (records[0].status, records[0].error.as_deref()),
         (499, Some("the consumer went away"))
     );
-}
-
-#[tokio::test]
-async fn old_records_are_pruned() {
-    let dir = temp_dir();
-    let store = Store::open(&dir.join("journal.db")).await.unwrap();
-    let record = |age: Duration| Record {
-        at: SystemTime::now() - age,
-        client: None,
-        endpoint: "/chat/completions".into(),
-        model: format!("{}s old", age.as_secs()),
-        provider: "p".into(),
-        upstream_model: "m".into(),
-        stream: false,
-        status: 200,
-        error: None,
-        prompt_tokens: None,
-        completion_tokens: None,
-        cached_tokens: None,
-        cache_write_tokens: None,
-        reasoning_tokens: None,
-        ttft: None,
-        duration: Duration::ZERO,
-        attempts: 1,
-        response_id: None,
-        cost: None,
-        charged: None,
-        throttled: false,
-    };
-    // Each request went to a provider, and both sides' bodies are kept.
-    let trail = Trail {
-        attempts: vec![Attempt {
-            provider: "p".into(),
-            model: "m".into(),
-            effort: None,
-            status: 200,
-            error: None,
-            duration: Duration::ZERO,
-            cost: None,
-            charged: None,
-            exchanges: vec![slopfarm_upstream::Exchange {
-                request: Bytes::from_static(b"{\"to\": \"provider\"}"),
-                response: b"{}".to_vec(),
-            }],
-        }],
-        consumer: slopfarm_upstream::Exchange {
-            request: Bytes::from_static(b"{\"from\": \"consumer\"}"),
-            response: b"{}".to_vec(),
-        },
-    };
-    let day = Duration::from_secs(86_400);
-    let retention = |records, bodies| Retention {
-        records,
-        bodies,
-        body_limit: u64::MAX,
-    };
-    let (journal, writer) = store.journal(retention(None, 10 * day)).unwrap();
-    for age in [3 * day, day / 2, 2 * day] {
-        journal.record(record(age), trail.clone());
-    }
-    drop(journal);
-    writer.await;
-    let ids: Vec<_> = store.recent(10).await.unwrap().into_iter().map(|(id, _)| id).collect();
-    assert_eq!(ids.len(), 3);
-    let store = &store;
-    let kept = |id| async move {
-        let attempts = store.attempts(id).await.unwrap().len();
-        let place = Place {
-            request: id,
-            attempt: 0,
-            exchange: 0,
-            answer: false,
-        };
-        (attempts, String::from_utf8(store.body(place).await.unwrap()).unwrap())
-    };
-    assert_eq!(kept(ids[0]).await, (1, "{\"from\": \"consumer\"}".into()));
-
-    // Records go after two and a half days, and their attempts and bodies with them: the
-    // configuration keeps bodies no longer than records.
-    let prune = |records, bodies| async move {
-        let (journal, writer) = store.journal(retention(Some(records), bodies)).unwrap();
-        drop(journal);
-        writer.await;
-    };
-    prune(2 * day + day / 2, 2 * day + day / 2).await;
-    let left: Vec<_> = store
-        .recent(10)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|(_, r)| r.model)
-        .collect();
-    assert_eq!(left, ["172800s old", "43200s old"]);
-    assert_eq!(
-        kept(ids[2]).await,
-        (0, String::new()),
-        "the attempts and bodies of a pruned record"
-    );
-    assert_eq!(store.body_usage().await.unwrap().requests, 2);
-
-    // Bodies go after a day and a half; the records stay.
-    prune(2 * day + day / 2, day + day / 2).await;
-    assert_eq!(
-        kept(ids[0]).await,
-        (1, String::new()),
-        "the bodies of a 2-day-old request"
-    );
-    assert_eq!(kept(ids[1]).await, (1, "{\"from\": \"consumer\"}".into()));
-    assert_eq!(store.body_usage().await.unwrap().requests, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
