@@ -356,7 +356,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A new conversation gets one at random of the first group that can answer: of free ones, one with the top score; of the others, each by a chance that falls with the square of how many times the cheapest it costs, and again with that of how many times it costs the cheapest of its provider's that scores as high. "
                 "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
-                "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. "
+                "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -5. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
                 "Candidates worked out {built}."
             }

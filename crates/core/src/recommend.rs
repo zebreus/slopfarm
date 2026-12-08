@@ -270,7 +270,7 @@ struct Seller {
 /// effort that the provider's list names, at any effort if the list names none, and at
 /// a provider that takes no effort only if it is the model's default. A rated model that
 /// Artificial Analysis does not score has the settings of the model it is rated like,
-/// with its points added.
+/// with its points added; a rating that names no model adds them to the model's own.
 fn catalog(
     benchmarks: &[Benchmark],
     ratings: &BTreeMap<String, Rating>,
@@ -283,11 +283,15 @@ fn catalog(
     for seller in sellers {
         for offer in &seller.offers {
             let name = key(&offer.model);
-            let rated = || {
-                let rating = *ratings.get(&name)?;
-                Some((scored.get(&key(&rating.like))?, Some(rating)))
-            };
-            let Some((measured, rating)) = scored.get(&name).map(|own| (own, None)).or_else(rated) else {
+            let rating = ratings.get(&name).copied();
+            let like = rating.and_then(|r| r.like.as_deref());
+            // A model's own scores count before those of one it is rated like, with the
+            // points of a rating that names none.
+            let Some((measured, rating)) = (match (scored.get(&name), like) {
+                (Some(own), Some(_)) => Some((own, None)),
+                (Some(own), None) => Some((own, rating)),
+                (None, like) => like.and_then(|like| scored.get(&key(like))).map(|like| (like, rating)),
+            }) else {
                 continue;
             };
             if offer.context.is_some_and(|context| context < MAX_INPUT_TOKENS) {
@@ -337,8 +341,9 @@ impl Seller {
             output: p.output * share,
             cached_input: p.cached_input.map(|cached| cached * share),
         });
-        // A rated model has no list price of its own at Artificial Analysis.
-        let price = (benchmark.price).filter(|p| tier == Tier::Free && rating.is_none() && p.input + p.output > 0.0);
+        // A model rated like another has no list price of its own at Artificial Analysis.
+        let own = rating.is_none_or(|r| r.like.is_none());
+        let price = (benchmark.price).filter(|p| tier == Tier::Free && own && p.input + p.output > 0.0);
         let points = rating.map_or(0.0, |r| r.points);
         Candidate {
             provider: self.provider.clone(),
@@ -873,12 +878,12 @@ impl Recommender {
         }
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
-            .filter(|(_, rating)| !scored.is_empty() && !scored.contains_key(&key(&rating.like)))
-            .map(|(model, rating)| {
-                format!(
-                    "{model} is rated like {}, which Artificial Analysis does not list",
-                    rating.like
-                )
+            .filter(|(model, rating)| {
+                !scored.is_empty() && !scored.contains_key(&key(rating.like.as_deref().unwrap_or(model)))
+            })
+            .map(|(model, rating)| match &rating.like {
+                Some(like) => format!("{model} is rated like {like}, which Artificial Analysis does not list"),
+                None => format!("{model} is rated, but Artificial Analysis does not list it"),
             });
         let mut catalog = lock(&self.0.catalog);
         catalog.errors = (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
@@ -1310,7 +1315,7 @@ mod tests {
         ];
         let ratings = |points: f64| {
             let rating = |like: &str| Rating {
-                like: like.into(),
+                like: Some(like.into()),
                 points,
                 effort: None,
             };
@@ -1364,6 +1369,66 @@ mod tests {
         };
         assert_eq!(targets(-2.0), ["ablitron/kimi-k3.1-pro"]);
         assert_eq!(targets(9.0), ["ablitron/ablitron-pro", "ablitron/kimi-k3.1-pro"]);
+    }
+
+    #[test]
+    fn a_rating_without_a_model_corrects_the_models_own_score() {
+        let benchmarks = [benchmark(
+            "Muse Spark 1.3 (Max)",
+            "muse-spark-1-3",
+            37.0,
+            0.5,
+            (0.1, 0.2),
+        )];
+        let ratings = BTreeMap::from([(
+            "muse-spark-1.3".to_owned(),
+            Rating {
+                like: None,
+                points: -5.0,
+                effort: None,
+            },
+        )]);
+        let seller = Seller {
+            provider: "go".into(),
+            plan: false,
+            multiplier: 1.0,
+            offers: vec![
+                offer(
+                    "muse-spark-1.3-contributor",
+                    Some((0.1, 0.2)),
+                    Some(&["minimal", "low", "medium", "high", "xhigh"]),
+                    Some(10.0 / 60.0),
+                ),
+                offer("muse-spark-1.3-free", Some((0.0, 0.0)), None, None),
+            ],
+        };
+        let rated = |floor| {
+            (catalog(&benchmarks, &ratings, floor, std::slice::from_ref(&seller)).into_iter())
+                .map(|c| (c.target(), c.benchmark, c.intelligence, c.effort, c.price))
+                .collect::<Vec<_>>()
+        };
+        let setting = |target: &str, effort, price| {
+            (
+                target.to_owned(),
+                "Muse Spark 1.3 (Max) -5".to_owned(),
+                32.0,
+                effort,
+                price,
+            )
+        };
+        assert_eq!(
+            rated(Some(30.0)),
+            [
+                setting("go/muse-spark-1.3-contributor", Some(ReasoningEffort::Xhigh), None),
+                // A free model still counts at its own list price.
+                setting(
+                    "go/muse-spark-1.3-free",
+                    Some(ReasoningEffort::Max),
+                    Some(price((0.1, 0.2)))
+                ),
+            ]
+        );
+        assert!(rated(Some(35.0)).is_empty(), "32 is not over 35");
     }
 
     #[test]

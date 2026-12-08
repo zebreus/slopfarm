@@ -164,6 +164,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         [artificial_analysis.ratings]
         "ablitron-pro" = {{ like = "glm-5.3", points = -2, effort = "high" }}
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
+        "muse-spark-9" = {{ points = -5 }}
         [providers.go-1]
         base_url = "{}/inference/go/openai/v1"
         dialect = "opencode"
@@ -674,7 +675,10 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -2", 30.0)]);
     assert_eq!(
         status.errors,
-        ["ablitron-max is rated like glm-6, which Artificial Analysis does not list"]
+        [
+            "ablitron-max is rated like glm-6, which Artificial Analysis does not list",
+            "muse-spark-9 is rated, but Artificial Analysis does not list it"
+        ]
     );
 
     // Each keeps the conversation's pick for itself.

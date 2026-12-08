@@ -335,6 +335,14 @@ With `effort`, the model runs at that effort unless the request asks for one, an
 counts at its best setting. Ablitron answers with at most 16,384 tokens, and GLM-5.3's
 best setting, `max`, can reason through nearly all of them.
 
+A rating without `like` adds its points to the model's own scores, such as for a model
+that does worse in use than its score says; the dashboard then names its setting
+`Muse Spark 1.3 (Max) -5`:
+
+```toml
+"muse-spark-1.3" = { points = -5 }
+```
+
 Free models come first, the best score first, since free tiers limit requests rather
 than tokens. Then come models on a plan, then models paid by use, each group the
 cheapest first for the request: what it is expected to cost on that target. That is its

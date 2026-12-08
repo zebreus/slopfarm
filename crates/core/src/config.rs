@@ -90,18 +90,21 @@ pub struct ArtificialAnalysis {
     pub api_key_file: PathBuf,
     /// Where its API is; `https://artificialanalysis.ai/api/v2` if not set.
     pub base_url: Option<String>,
-    /// Ratings of models that it does not list, by model name, for the routing models.
+    /// Ratings of models by model name, for the routing models: of models that it does not
+    /// list, like one that it does; of models that it lists, corrections of their scores.
     #[serde(default)]
     pub ratings: BTreeMap<String, Rating>,
 }
 
 /// A model rated like one that Artificial Analysis lists: at that model's settings, with
-/// its tokens per task, and with points added to its score.
+/// its tokens per task, and with points added to its score. Without `like`, the model's
+/// own scores count with the points, such as for one that does worse in use than they say.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rating {
-    /// The model's name, such as `glm-5.3`.
-    pub like: String,
+    /// The name of the model it is like, such as `glm-5.3`. A model's own scores count
+    /// before those of another.
+    pub like: Option<String>,
     /// How many points of the Intelligence Index it scores more; fewer if negative.
     pub points: f64,
     /// The effort it runs at unless the request asks for one, instead of that of its best
@@ -487,7 +490,7 @@ mod tests {
             examples.providers["ollama"].dialect(),
             slopfarm_upstream::Dialect::Ollama
         );
-        assert_eq!(examples.artificial_analysis.unwrap().ratings.len(), 1);
+        assert_eq!(examples.artificial_analysis.unwrap().ratings.len(), 2);
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.clients["alice"].models.len(), 3);
     }
