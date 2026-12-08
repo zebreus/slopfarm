@@ -18,7 +18,7 @@ use crate::quota::Api;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
-use crate::{Capabilities, Chunks, Dialect, Error, Price, Quota, Tape, Wire, price};
+use crate::{Capabilities, Chunks, Dialect, Error, Price, Tape, Window, Wire, price};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -207,16 +207,12 @@ impl Client {
     }
 
     /// The usage limits of the key, if the provider reports them.
-    pub async fn quota(&self) -> Result<Option<Quota>, Error> {
+    pub async fn quota(&self) -> Result<Option<Vec<Window>>, Error> {
         let Some((api, url)) = Api::of(self.dialect, &self.base) else {
             return Ok(None);
         };
         timed(LOOKUP, async {
-            let mut quota = api.read(&self.get(&url).await?, SystemTime::now())?;
-            if let Some(models) = api.models_url(&url) {
-                quota.models = api.read_models(&quota.windows, &self.get(&models).await?)?;
-            }
-            Ok(Some(quota))
+            Ok(Some(api.read(&self.get(&url).await?, SystemTime::now())?))
         })
         .await
     }

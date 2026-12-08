@@ -269,28 +269,23 @@ impl State {
                 .status()
                 .await
                 .into_iter()
-                .map(|p| {
-                    let quota = p.quota.as_ref().map(|(_, quota)| quota);
-                    LimitsRow {
-                        age: p.quota.as_ref().map(|(at, _)| secs(*at, now)),
-                        error: p.error,
-                        windows: (quota.into_iter().flat_map(|q| &q.windows))
-                            .map(|w| WindowRow {
-                                name: w.name.clone(),
-                                used: w.used,
-                                detail: w.detail.clone(),
-                                resets_in: w
-                                    .resets_at
-                                    .and_then(|at| at.duration_since(now).ok())
-                                    .map(|d| d.as_secs()),
-                                exhausted: w.exhausted,
-                            })
-                            .collect(),
-                        models: (quota.into_iter().flat_map(|q| &q.models))
-                            .map(|m| (m.model.clone(), m.usd, m.window.clone()))
-                            .collect(),
-                        provider: p.provider,
-                    }
+                .map(|p| LimitsRow {
+                    age: p.windows.as_ref().map(|(at, _)| secs(*at, now)),
+                    error: p.error,
+                    windows: (p.windows.iter().flat_map(|(_, windows)| windows))
+                        .map(|w| WindowRow {
+                            name: w.name.clone(),
+                            used: w.used,
+                            detail: w.detail.clone(),
+                            resets_in: w
+                                .resets_at
+                                .and_then(|at| at.duration_since(now).ok())
+                                .map(|d| d.as_secs()),
+                            exhausted: w.exhausted,
+                        })
+                        .collect(),
+                    models: (p.models.into_iter()).map(|m| (m.model, m.usd, m.window)).collect(),
+                    provider: p.provider,
                 })
                 .collect(),
             fetched: (self.fetched.status().into_iter())

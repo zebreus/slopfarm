@@ -179,9 +179,9 @@ impl Gateway {
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
-        let quotas = Arc::new(Quotas::new(providers.values(), prices.clone()));
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
+        let quotas = Arc::new(Quotas::new(providers.values(), prices.clone(), models.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
         let benchmarks = match &config.artificial_analysis {
             Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),

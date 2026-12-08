@@ -151,7 +151,7 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     assert_eq!(seen, [("down", None, true), ("lux", Some(1), false)]);
     let limits = setup.limits.status().await;
     let lux = limits.iter().find(|l| l.provider == "lux").unwrap();
-    let spent = &lux.quota.as_ref().unwrap().1.windows[0];
+    let spent = &lux.windows.as_ref().unwrap().1[0];
     assert_eq!(
         (spent.name.as_str(), spent.detail.as_deref()),
         ("spent", Some("0.0013 USD"))

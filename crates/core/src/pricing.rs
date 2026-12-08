@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
-use slopfarm_types::{PromptTokensDetails, Usage};
-use slopfarm_upstream::{Dialect, ModelLeft, Price, Window};
+use slopfarm_types::{Model, PromptTokensDetails, Usage};
+use slopfarm_upstream::{Dialect, Price, Window};
 
 use crate::cache::Latest;
 use crate::config::{Config, CostMultiplier, matches};
@@ -15,6 +15,7 @@ use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
+use crate::quota::ModelLeft;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
@@ -119,29 +120,40 @@ impl Prices {
         })
     }
 
-    /// What a provider's windows leave of each model that its dialect knows a share of, at
-    /// its API price, as far as slopfarm learned what the windows hold.
-    pub(crate) fn left(&self, provider: &Provider, windows: &[Window]) -> Vec<ModelLeft> {
+    /// What a provider's windows leave of each model whose share of the plan the model
+    /// list states or the dialect knows, at its API price: of the windows that limit the
+    /// model and say what they hold, or taught slopfarm, the one that leaves the least.
+    pub(crate) fn left(&self, provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
         let held = lock(&self.held);
-        let Some(held) = held.get(&provider.name) else {
-            return Vec::new();
-        };
-        (provider.dialect.plan_shares().iter())
+        let learned = held.get(&provider.name);
+        let holds = |window: &Window| window.holds.or_else(|| learned?.get(&window.name)?.1);
+        let listed = models.iter().filter_map(|model| {
+            let offer = provider.dialect.offer(model);
+            Some((offer.model, offer.plan_share?))
+        });
+        let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
+        let mut left: Vec<_> = (listed.chain(known))
             .filter_map(|(model, share)| {
-                (windows.iter())
-                    .filter(|window| window.limits(model))
+                let (usd, window) = (windows.iter())
+                    .filter(|window| window.limits(&model))
                     .filter_map(|window| {
-                        let holds = held.get(&window.name)?.1?;
-                        Some(((1.0 - window.used) * holds / share, &window.name))
+                        let unused = if window.exhausted {
+                            0.0
+                        } else {
+                            (1.0 - window.used).max(0.0)
+                        };
+                        Some((unused * holds(window)? / share, &window.name))
                     })
-                    .min_by(|(a, _), (b, _)| a.total_cmp(b))
-                    .map(|(usd, window)| ModelLeft {
-                        model: (*model).into(),
-                        usd,
-                        window: window.clone(),
-                    })
+                    .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+                Some(ModelLeft {
+                    model,
+                    usd,
+                    window: window.clone(),
+                })
             })
-            .collect()
+            .collect();
+        left.sort_by(|a, b| a.model.cmp(&b.model));
+        left
     }
 
     /// Learns what the windows of a provider's plan hold from limits just read, where its

@@ -56,7 +56,12 @@ impl Dialect {
                         }
                     });
                 offer.efforts = (extra.get("capabilities")).and_then(|c| efforts(&c["reasoning"]["effort"]));
-                offer.plan_share = (extra.get("go"))
+                // The plan covers chat models; the list also limits embedding models.
+                let chat = extra
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|kind| kind == "chat");
+                offer.plan_share = (extra.get("go").filter(|_| chat))
                     .and_then(|go| number(&go["monthly_usage"]["go"]))
                     .filter(|limit| *limit > 0.0)
                     .map(|limit| GO_PRICE / limit);

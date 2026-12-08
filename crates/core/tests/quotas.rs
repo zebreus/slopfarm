@@ -64,7 +64,7 @@ async fn used_up_limits_skip_their_targets() {
     let seen: Vec<_> = limits.iter().map(|p| p.provider.as_str()).collect();
     assert_eq!(seen, ["refusing", "router"], "backup reports no limits");
     assert!(limits[0].error.as_ref().unwrap().contains("invalid key"));
-    let window = &limits[1].quota.as_ref().unwrap().1.windows[0];
+    let window = &limits[1].windows.as_ref().unwrap().1[0];
     assert_eq!(
         (window.name.as_str(), window.detail.as_deref(), window.exhausted),
         ("free models per day", Some("50 of 50 requests"), true)
@@ -217,7 +217,7 @@ async fn a_failed_fetch_keeps_the_limits() {
         limits = setup.limits.status().await;
     }
     assert_eq!(reads.load(Ordering::Relaxed), 2);
-    assert!(limits[0].quota.as_ref().unwrap().1.windows[0].exhausted);
+    assert!(limits[0].windows.as_ref().unwrap().1[0].exhausted);
     let refused = setup.complete("router/x:free", false).await;
     assert_eq!(
         json(refused).await["error"]["code"],
@@ -251,32 +251,50 @@ async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
     assert_eq!(attempts, [1, 1]);
 }
 
-/// An OpenCode Go account with 40% of its 5 hours used, and two models.
-fn go() -> Router {
-    let meter = |percent: u32| json!({"status": "ok", "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});
-    let usage = json!({"usage": {"rolling": meter(40), "weekly": meter(10), "monthly": meter(5)}});
+/// An OpenCode Go account with 40% of its 5 hours used, and its week used up if `spent`,
+/// with two models that draw on the plan, a free one and an embedding model.
+fn go(spent: bool) -> Router {
+    let meter = |status: &str, percent: u32| json!({"status": status, "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});
+    let week = if spent {
+        meter("rate-limited", 100)
+    } else {
+        meter("ok", 10)
+    };
+    let usage = json!({"usage": {"rolling": meter("ok", 40), "weekly": week, "monthly": meter("ok", 5)}});
     let model = |id: &str, limit: u32| json!({"id": id, "type": "chat", "go": {"monthly_usage": {"go": limit}}});
-    let models = json!({"object": "list", "data": [model("kimi-k3", 15), model("glm-5.3", 200)]});
+    let models = json!({"object": "list", "data": [
+        model("kimi-k3", 15), model("glm-5.3", 200),
+        {"id": "beam-contributor", "type": "chat"},
+        {"id": "text-embedding-3-small", "type": "embedding", "go": {"monthly_usage": {"go": 10}}},
+    ]});
     Router::new()
         .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
         .route(
-            "/inference/go/v1/models",
+            "/inference/go/openai/v1/models",
             get(move || async move { axum::Json(models) }),
         )
 }
 
 #[tokio::test]
 async fn opencode_go_shows_what_each_model_has_left() {
-    let base = serve(go()).await.replace("/v1", "/inference/go/openai/v1");
-    let config = format!("[providers.go]\nbase_url = \"{base}\"\ndialect = \"opencode\"");
+    let account = |name: &str, base: String| {
+        let base = base.replace("/v1", "/inference/go/openai/v1");
+        format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n")
+    };
+    let config = account("go", serve(go(false)).await) + &account("spent", serve(go(true)).await);
     let setup = Setup::new((), temp_dir(), &config).await;
     let limits = setup.limits.status().await;
-    let (_, quota) = limits[0].quota.as_ref().unwrap();
-    let left: Vec<_> = (quota.models.iter())
-        .map(|m| (m.model.as_str(), (m.usd * 100.0).round() / 100.0, m.window.as_str()))
+    let left: Vec<Vec<_>> = (limits.iter())
+        .map(|p| {
+            (p.models.iter())
+                .map(|m| (m.model.as_str(), (m.usd * 100.0).round() / 100.0, m.window.as_str()))
+                .collect()
+        })
         .collect();
-    // 60% of the 5 hours are left, a fifth of the month: 12% of each model's monthly limit.
-    assert_eq!(left, [("glm-5.3", 24.0, "5 hours"), ("kimi-k3", 1.8, "5 hours")]);
+    // 60% of the 5 hours are left, a fifth of the month: 12% of each chat model's monthly
+    // limit. Free models have none.
+    assert_eq!(left[0], [("glm-5.3", 24.0, "5 hours"), ("kimi-k3", 1.8, "5 hours")]);
+    assert_eq!(left[1], [("glm-5.3", 0.0, "week"), ("kimi-k3", 0.0, "week")]);
 }
 
 /// An Ablitron plan with a share of its 5 hours used, which resets in an hour, and answers
@@ -323,7 +341,7 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
     let limits = setup.limits.status().await;
     let seen: Vec<_> = (limits.iter())
         .map(|p| {
-            let windows = &p.quota.as_ref().unwrap().1.windows;
+            let (_, windows) = p.windows.as_ref().unwrap();
             let windows: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
             (p.provider.as_str(), windows)
         })
@@ -411,7 +429,7 @@ async fn a_minimax_plan_learns_what_its_week_holds() {
     let mut left = Vec::new();
     for _ in 0..200 {
         let limits = setup.limits.status().await;
-        left = (limits.iter().flat_map(|p| p.quota.iter().flat_map(|(_, q)| &q.models)))
+        left = (limits.iter().flat_map(|p| &p.models))
             .map(|m| (m.model.clone(), (m.usd * 100.0).round() / 100.0, m.window.clone()))
             .collect();
         if !left.is_empty() {
@@ -422,7 +440,7 @@ async fn a_minimax_plan_learns_what_its_week_holds() {
     let left: Vec<_> = left.iter().map(|(m, usd, w)| (m.as_str(), *usd, w.as_str())).collect();
     assert_eq!(
         left,
-        [("MiniMax-M4", 9.99, "week"), ("MiniMax-M3.1-Flash", 46.35, "week")]
+        [("MiniMax-M3.1-Flash", 46.35, "week"), ("MiniMax-M4", 9.99, "week")]
     );
 
     // A week of the plan is 55 USD times 0.23 of a month: 12.65, over the 4.995 it holds.

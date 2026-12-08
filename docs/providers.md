@@ -515,7 +515,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
   `percent` and `resetsAt`, which slopfarm shows and skips Go at. With the monthly
   limits of the model list, `go.monthly_usage.go` on the Go plan, slopfarm shows what is
-  left of each model: the 5 hours hold a fifth of the month and the week half of it, so
+  left of each chat model (the list limits embedding models too): the 5 hours hold a fifth of the month and the week half of it, so
   with 40 % of the 5 hours used, 12 % of the month is left, 1.80 USD of Kimi K3 at API
   prices and 24 USD of GLM-5.3. The meters also count what was used outside
   slopfarm. Free models, which do not draw on the allowance, are

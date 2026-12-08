@@ -36,6 +36,6 @@ pub use http::Method;
 pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
-pub use quota::{ModelLeft, Quota, Window};
+pub use quota::Window;
 pub use stream::Chunks;
 pub use tape::{Exchange, Tape};
