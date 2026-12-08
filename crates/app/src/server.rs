@@ -96,7 +96,7 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     let store = Store::open(&config.database_path()).await?;
     let (journal, writer) = store.journal(config.retention())?;
     let writer = tokio::spawn(writer);
-    let gateway = Gateway::new(&config, journal, store.clone())?;
+    let gateway = Gateway::new(&config, journal, store.clone()).await?;
     let state = Arc::new(State::new(&config, &source, store, &gateway));
     let app = dioxus::server::router(crate::ui::App)
         .layer(Extension(state))
@@ -488,7 +488,7 @@ mod tests {
             let config = Config::parse(&format!("{benchmarks}{providers}"), Source::Builtin).unwrap();
             let store = Store::open(&dir.join(format!("{at}.db"))).await.unwrap();
             let (journal, _) = store.journal(config.retention()).unwrap();
-            let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
+            let gateway = Gateway::new(&config, journal, store.clone()).await.unwrap();
             let state = State::new(&config, &Source::Builtin, store, &gateway);
             let shown: Vec<_> = (state.setup.providers.into_iter())
                 .map(|p| (p.plan, p.routing_models))

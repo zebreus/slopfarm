@@ -111,6 +111,15 @@ impl<T: Clone + Send + 'static> Cache<T> {
         self.latest()
     }
 
+    /// Waits until no fetch runs.
+    #[cfg(test)]
+    pub(crate) async fn settled(&self) {
+        let mut fetched = self.fetched.subscribe();
+        while lock(&self.state).fetching {
+            let _ = fetched.changed().await;
+        }
+    }
+
     /// Fetches again at the next look, also when a fetch runs, such as after the provider
     /// refused a request.
     pub(crate) fn outdate(&self) {

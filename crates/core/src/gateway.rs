@@ -135,8 +135,8 @@ impl Caller {
 
 impl Gateway {
     /// Sets up the providers and clients of `config`, reading their secrets and
-    /// creating missing client keys.
-    pub fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, ConfigError> {
+    /// creating missing client keys, and reads what the store kept for them.
+    pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, ConfigError> {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
             let base = base_client(name, provider)?;
@@ -178,7 +178,7 @@ impl Gateway {
         }
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
-        let prices = Prices::new(config.prices.clone(), store.clone());
+        let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let quotas = Arc::new(Quotas::new(providers.values(), prices.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
         let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {

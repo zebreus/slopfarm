@@ -142,7 +142,7 @@ impl<M> Setup<M> {
         let config = Config::parse(&config, Source::Builtin).unwrap();
         let store = Store::open(&dir.join("journal.db")).await.unwrap();
         let (journal, writer) = store.journal(config.retention()).unwrap();
-        let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
+        let gateway = Gateway::new(&config, journal, store.clone()).await.unwrap();
         Self {
             limits: gateway.limits(),
             prices: gateway.fetched_prices(),

@@ -277,7 +277,7 @@ async fn a_missing_key_file_stops_the_start() {
     let config = Config::parse(config, Source::Builtin).unwrap();
     let store = Store::open(&temp_dir().join("db")).await.unwrap();
     let (journal, _writer) = store.journal(config.retention()).unwrap();
-    let error = Gateway::new(&config, journal, store).unwrap_err().to_string();
+    let error = Gateway::new(&config, journal, store).await.unwrap_err().to_string();
     assert!(error.contains("/nonexistent"), "{error}");
 }
 
