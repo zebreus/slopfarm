@@ -291,15 +291,15 @@ each model: the share of the month that the tightest window leaves, times the mo
 monthly limit, in USD at API prices.
 
 MiniMax publishes no allowance for its plans, so slopfarm learns it from the requests it
-sent, where OpenCode Go's model list states it. On a MiniMax plan, a request counts at
-the share of the plan that its model took when seen live on Explore, per USD of its API
-price: 0.45 for MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. Each time slopfarm reads
-the limits, a window that says when it began and is 5% used holds what slopfarm spent in
-it since then, at those shares, over the share used. With `plan_price`, what the plan
-costs a month, a request counts at the plan's price for as much of a month as its
-longest window lasts (the week, 0.23), over what that window holds, times the model's
-share, once slopfarm learned it. The week, not the 5 hours, since it caps what a month
-of 5 hours could hold. That corrects the shares for any tier, and when MiniMax changes
+sent, where OpenCode Go's model list states it, and a MiniMax plan needs `plan_price`,
+what it costs a month, rather than `plan = true`. A request counts at the share of the
+plan that its model took when seen live on Explore, per USD of its API price: 0.45 for
+MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. Each time slopfarm reads the limits, a
+window that says when it began and is 5% used holds what slopfarm spent in it since
+then, at those shares, over the share used. Once slopfarm learned that, a request counts
+at the plan's price for as much of a month as its longest window lasts (the week, 0.23),
+over what that window holds, times the model's share. The week, not the 5 hours, since
+it caps what a month of 5 hours could hold. That corrects the shares for any tier, and when MiniMax changes
 its limits. The dashboard shows what the windows leave of each model, as for OpenCode
 Go. What the key is used for outside slopfarm fills the windows too, and so makes
 requests look dearer.

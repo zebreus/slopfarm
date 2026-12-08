@@ -335,6 +335,11 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
     {
         return Err(invalid("a plan price is not a number over 0".into()));
     }
+    if provider.plan && provider.plan_price.is_none() && !provider.dialect().plan_shares().is_empty() {
+        return Err(invalid(
+            "the provider publishes no allowance for its plans, so a plan needs `plan_price`: what it costs a month in USD".into(),
+        ));
+    }
     let mut base = slopfarm_upstream::Client::new(&provider.base_url)
         .map_err(|e| invalid(e.to_string()))?
         .timeout(Duration::from_secs(provider.timeout))
@@ -1206,6 +1211,9 @@ mod tests {
             [providers.go]
             base_url = "https://opencode.ai/inference/go/openai/v1"
             api_key_file = "$DIR/missing.key"
+            [providers.minimax]
+            base_url = "https://api.minimax.io/v1"
+            plan_price = 55
             [aliases]
             coder = ["go/glm-5.3"]
             [clients.alice]
@@ -1236,6 +1244,10 @@ mod tests {
             (
                 "[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }",
                 "cost multiplier",
+            ),
+            (
+                "[providers.minimax]\nbase_url = \"https://api.minimax.io/v1\"\nplan = true",
+                "needs `plan_price`",
             ),
         ] {
             let error = check(wrong).unwrap_err();

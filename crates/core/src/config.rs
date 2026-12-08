@@ -205,12 +205,13 @@ pub struct Provider {
     pub cost_multiplier: CostMultiplier,
     /// Whether a subscription pays for the requests, such as a coding plan. The routing
     /// models prefer such providers to those paid by use. OpenCode Go's models count as
-    /// on a plan without it.
+    /// on a plan without it; a provider that publishes no allowance needs `plan_price`.
     #[serde(default)]
     pub plan: bool,
-    /// What the plan costs a month in USD, where the provider publishes no allowance, such
-    /// as MiniMax. It puts the provider on a plan. slopfarm counts a request at the share
-    /// of the plan seen live, which it corrects by what it learns the plan's windows hold.
+    /// What the plan costs a month in USD, which a plan needs where the provider publishes
+    /// no allowance, such as MiniMax. It puts the provider on a plan. slopfarm counts a
+    /// request at the share of the plan seen live, which it corrects by what it learns the
+    /// plan's windows hold.
     pub plan_price: Option<f64>,
     /// The routing models that may pick the provider's models; `[]` keeps it out of all.
     #[serde(default = "recommended")]
