@@ -24,7 +24,8 @@ files changed, and asks once per set of changes to fit them into the project.
 
 ## Where things go
 
-- `types`: the OpenAI wire types. `upstream`: the provider client; `Dialect` holds what each
+- `types`: the OpenAI wire types. `upstream`: the provider client, and the web client
+  for everything else slopfarm fetches; `Dialect` holds what each
   provider lacks, how it spells the API and whether it reports costs, `quota.rs` reads
   the usage limits a provider reports, `offer.rs` what its model list says about each
   model, `price.rs` what models cost and the price lists a provider publishes for a key,

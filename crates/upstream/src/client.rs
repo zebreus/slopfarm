@@ -6,9 +6,10 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 use http::{HeaderMap, Method, Request, Response, Uri};
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::{Body, Incoming};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use slopfarm_types::ModelList;
@@ -33,9 +34,38 @@ const LOOKUP: Duration = Duration::from_secs(30);
 ///
 /// Cloning is cheap; clones share the connection pool. Connections use HTTP/2 when
 /// the server offers it and Nagle's algorithm is off, so small chunks are not delayed.
+/// A client for GET requests to the web, such as for images, over http or https.
+pub type Web = Http<Empty<Bytes>>;
+
+/// An HTTP client for http and https URLs that sends bodies of type `B`.
+type Http<B> = legacy::Client<HttpsConnector<HttpConnector>, B>;
+
+/// A new client for the web.
+pub fn web() -> Web {
+    http()
+}
+
+fn http<B: Body + Send>() -> Http<B>
+where
+    B::Data: Send,
+{
+    let mut connector = HttpConnector::new();
+    connector.enforce_http(false);
+    connector.set_nodelay(true);
+    connector.set_connect_timeout(Some(Duration::from_secs(10)));
+    let connector = HttpsConnectorBuilder::new()
+        .with_webpki_roots()
+        .https_or_http()
+        .enable_all_versions()
+        .wrap_connector(connector);
+    legacy::Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(90))
+        .build(connector)
+}
+
 #[derive(Debug, Clone)]
 pub struct Client {
-    http: hyper_util::client::legacy::Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    http: Http<Full<Bytes>>,
     base: Arc<str>,
     headers: HeaderMap,
     timeout: Duration,
@@ -62,20 +92,8 @@ impl Client {
                 "base URL {base_url:?} is not an http(s) URL without query"
             )));
         }
-        let mut connector = HttpConnector::new();
-        connector.enforce_http(false);
-        connector.set_nodelay(true);
-        connector.set_connect_timeout(Some(Duration::from_secs(10)));
-        let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
-            .https_or_http()
-            .enable_all_versions()
-            .wrap_connector(connector);
-        let http = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
-            .pool_idle_timeout(Duration::from_secs(90))
-            .build(connector);
         let client = Self {
-            http,
+            http: http(),
             base: base.into(),
             headers: HeaderMap::from_iter([(
                 USER_AGENT,

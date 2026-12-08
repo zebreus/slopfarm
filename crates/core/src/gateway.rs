@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Window};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Web, Window, web};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -18,7 +18,7 @@ use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture
 use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
-use crate::images::{Web, inline, web};
+use crate::images::inline;
 use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};

@@ -1,39 +1,19 @@
-//! A client for the web, and image URLs fetched with it for providers that take images
-//! only inline.
+//! Image URLs fetched for providers that take images only inline.
 
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::header::{CONTENT_TYPE, LOCATION, USER_AGENT};
 use hyper::{Request, StatusCode};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use slopfarm_upstream::Web;
 use url::Url;
 
 /// The largest image slopfarm fetches, OpenAI's limit for one image.
 const MAX_BYTES: usize = 20 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const REDIRECTS: usize = 5;
-
-/// A client for GET requests to the web, over http or https.
-pub(crate) type Web = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
-
-pub(crate) fn web() -> Web {
-    let mut connector = HttpConnector::new();
-    connector.enforce_http(false);
-    let connector = HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_or_http()
-        .enable_http1()
-        .enable_http2()
-        .wrap_connector(connector);
-    Client::builder(TokioExecutor::new()).build(connector)
-}
 
 /// The image at an http(s) URL as a data URL.
 pub(crate) async fn inline(web: &Web, url: &str) -> Result<String, String> {

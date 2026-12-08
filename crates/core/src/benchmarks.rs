@@ -21,11 +21,11 @@ use http_body_util::{BodyExt, Empty, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
 use serde::Deserialize;
-use slopfarm_upstream::Price;
+use slopfarm_upstream::{Price, Web, web};
 
 use crate::cache::{Cache, Fetch};
-use crate::images::{Web, web};
 use crate::journal::{Store, first, millis, time};
+use crate::secret::read_secret;
 
 /// The API; below it, the list of language models has time per task for Pro keys, and
 /// below `/free` without it for all keys.
@@ -198,14 +198,13 @@ impl Source {
 
     /// Every page of the list: the Pro one, else the free one.
     async fn fetch(&self, mut free: bool) -> Result<Fetched, Failure> {
-        let key = std::fs::read_to_string(&self.key_file)
-            .map_err(|e| Failure::from(format!("cannot read {}: {e}", self.key_file.display())))?;
+        let key = read_secret(&self.key_file).map_err(|e| Failure::from(e.to_string()))?;
         let mut fetched = Fetched::default();
         let mut page = 1;
         while page <= PAGES {
             let url = format!("{}{}?page={page}", self.api, if free { "/free" } else { "" });
             let request = Request::get(url)
-                .header("x-api-key", key.trim())
+                .header("x-api-key", &key)
                 .header(USER_AGENT, "slopfarm")
                 .body(Empty::new())
                 .map_err(|e| Failure::from(e.to_string()))?;

@@ -102,7 +102,7 @@ fn read_all(files: &[PathBuf]) -> Result<Vec<String>, ConfigError> {
 }
 
 /// Reads a secret from a file, without surrounding whitespace.
-fn read_secret(path: &Path) -> Result<String, ConfigError> {
+pub(crate) fn read_secret(path: &Path) -> Result<String, ConfigError> {
     let secret = fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_owned(),
         source,
