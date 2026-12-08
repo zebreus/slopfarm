@@ -100,6 +100,7 @@ pub struct ArtificialAnalysis {
     pub base_url: Option<String>,
     /// Ratings of models by model name, for the routing models: of models that it does not
     /// list, like one that it does; of models that it lists, corrections of their scores.
+    /// They replace slopfarm's own of the same models, such as Muse Spark 1.3's -6.
     #[serde(default)]
     pub ratings: BTreeMap<String, Rating>,
     /// The score that the models of `slopfarm/recommended-option` must have at least at

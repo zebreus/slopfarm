@@ -98,6 +98,16 @@ const EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::Xhigh,
     ReasoningEffort::Max,
 ];
+/// Ratings that count unless the configuration rates the model itself: Muse Spark 1.3
+/// does worse in use than its score says.
+static RATINGS: [(&str, Rating); 1] = [(
+    "muse-spark-1.3",
+    Rating {
+        like: None,
+        points: -6.0,
+        effort: None,
+    },
+)];
 
 /// How the requests to a model are paid, cheapest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -274,6 +284,7 @@ struct Seller {
 /// a provider that takes no effort only if it is the model's default. A rated model that
 /// Artificial Analysis does not score has the settings of the model it is rated like,
 /// with its points added; a rating that names no model adds them to the model's own.
+/// The `ratings` of the configuration replace the [`RATINGS`] of the same models.
 fn catalog(
     benchmarks: &[Benchmark],
     ratings: &BTreeMap<String, Rating>,
@@ -281,7 +292,9 @@ fn catalog(
     sellers: &[Seller],
 ) -> Vec<Candidate> {
     let scored = by_model(benchmarks);
-    let ratings: HashMap<_, _> = ratings.iter().map(|(model, rating)| (key(model), rating)).collect();
+    let ratings: HashMap<_, _> = (RATINGS.iter().map(|(model, rating)| (key(model), rating)))
+        .chain(ratings.iter().map(|(model, rating)| (key(model), rating)))
+        .collect();
     let mut candidates = Vec::new();
     for seller in sellers {
         for offer in &seller.offers {
@@ -1403,8 +1416,8 @@ mod tests {
                 offer("muse-spark-1.3-free", Some((0.0, 0.0)), None, None),
             ],
         };
-        let rated = |floor| {
-            (catalog(&benchmarks, &ratings, floor, std::slice::from_ref(&seller)).into_iter())
+        let rated = |ratings: &BTreeMap<String, Rating>, floor| {
+            (catalog(&benchmarks, ratings, floor, std::slice::from_ref(&seller)).into_iter())
                 .map(|c| (c.target(), c.benchmark, c.intelligence, c.effort, c.price))
                 .collect::<Vec<_>>()
         };
@@ -1418,7 +1431,7 @@ mod tests {
             )
         };
         assert_eq!(
-            rated(Some(30.0)),
+            rated(&ratings, Some(30.0)),
             [
                 setting("go/muse-spark-1.3-contributor", Some(ReasoningEffort::Xhigh), None),
                 // A free model still counts at its own list price.
@@ -1429,7 +1442,11 @@ mod tests {
                 ),
             ]
         );
-        assert!(rated(Some(35.0)).is_empty(), "32 is not over 35");
+        assert!(rated(&ratings, Some(35.0)).is_empty(), "32 is not over 35");
+
+        // Without a rating in the configuration, the built-in one counts.
+        let builtin = rated(&BTreeMap::new(), None);
+        assert_eq!((builtin[0].1.as_str(), builtin[0].2), ("Muse Spark 1.3 (Max) -6", 31.0));
     }
 
     #[test]

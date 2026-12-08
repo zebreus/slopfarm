@@ -363,11 +363,12 @@ counts at its best setting. Ablitron answers with at most 16,384 tokens, and GLM
 best setting, `max`, can reason through nearly all of them.
 
 A rating without `like` adds its points to the model's own scores, such as for a model
-that does worse in use than its score says; the dashboard then names its setting
-`Muse Spark 1.3 (Max) -6`:
+that does worse in use than its score says. slopfarm rates Muse Spark 1.3 so, at -6, and
+the dashboard names its setting `Muse Spark 1.3 (Max) -6`. A rating of the same model in
+the configuration replaces slopfarm's, such as one that counts its own score:
 
 ```toml
-"muse-spark-1.3" = { points = -6 }
+"muse-spark-1.3" = { points = 0 }
 ```
 
 A request is expected to cost on each target its input at the price of cached input,
