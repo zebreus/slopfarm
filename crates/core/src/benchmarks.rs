@@ -3,7 +3,8 @@
 //! time of one task of the index (time only with a Pro key).
 //!
 //! The list is fetched when someone asks for it, at most every 10 minutes and no more
-//! often than the daily quota allows with a fifth to spare. The database keeps every model
+//! often than the daily quota allows with a fifth to spare, also across restarts. The
+//! database keeps every model
 //! ever listed and each value from the time it changed. Models drop out of the list, and
 //! Artificial Analysis rescales its index now and then. So that values stay comparable,
 //! each change is measured on the models listed before and after it, as the median ratio
@@ -13,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt, Empty, Limited};
@@ -21,11 +22,10 @@ use hyper::Request;
 use hyper::header::USER_AGENT;
 use serde::Deserialize;
 use slopfarm_upstream::Price;
-use tokio::sync::{OnceCell, watch};
 
+use crate::cache::{Cache, Fetch};
 use crate::images::{Web, web};
-use crate::journal::{Store, millis, time};
-use crate::lock;
+use crate::journal::{Store, first, millis, time};
 
 /// The API; below it, the list of language models has time per task for Pro keys, and
 /// below `/free` without it for all keys.
@@ -34,6 +34,8 @@ const API: &str = "https://artificialanalysis.ai/api/v2";
 const OFTEN: Duration = Duration::from_secs(10 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a caller waits for the first list.
+const WAIT: Duration = Duration::from_secs(60);
 /// The most pages and bytes a fetch reads.
 const PAGES: u32 = 50;
 const PAGE_BYTES: usize = 32 << 20;
@@ -86,15 +88,45 @@ pub struct BenchmarkStatus {
 pub struct Benchmarks(Arc<Source>);
 
 impl Benchmarks {
-    pub(crate) fn new(api: Option<&str>, key_file: PathBuf, store: Store) -> Self {
+    /// The benchmarks that the database keeps, fetched again when the next fetch is due.
+    pub(crate) async fn new(api: Option<&str>, key_file: PathBuf, store: Store) -> Self {
         let models = format!("{}/language/models", api.unwrap_or(API).trim_end_matches('/'));
-        Self(Arc::new(Source::new(models, key_file, store)))
+        let kept = load(&store).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the benchmarks");
+            History::default()
+        });
+        let listed = kept.models.iter().map(|m| m.last_seen).max().map(time);
+        let due = due(&store).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read when the benchmarks are due");
+            None
+        });
+        // Without a time kept, the list is due 10 minutes after the latest one.
+        let due = due.or(listed.map(|at| at + OFTEN)).unwrap_or(UNIX_EPOCH);
+        let list = listed.map(|at| (at, Arc::new(Listing::new(&kept, None, false))));
+        Self(Arc::new(Source {
+            api: models,
+            key_file,
+            web: web(),
+            list: Cache::new(list, due),
+            store,
+        }))
     }
 
     /// The benchmarks as they stand; fetches the list in the background when it is due,
     /// and waits for it while none is known.
     pub async fn status(&self) -> BenchmarkStatus {
-        self.0.status().await
+        let source = &self.0;
+        let latest = (source.list)
+            .wait(|before| Arc::clone(source).refresh(before), WAIT)
+            .await;
+        let (fetched, listing) = latest.value.unzip();
+        let listing = listing.unwrap_or_default();
+        BenchmarkStatus {
+            models: listing.models.clone(),
+            fetched,
+            version: listing.version,
+            error: latest.error,
+        }
     }
 }
 
@@ -104,109 +136,64 @@ struct Source {
     key_file: PathBuf,
     store: Store,
     web: Web,
-    /// Set once the benchmarks in the database are read.
-    loaded: OnceCell<()>,
-    state: Mutex<State>,
-    /// Tells those that wait for a fetch that it ended.
-    fetched: watch::Sender<()>,
+    list: Arc<Cache<Arc<Listing>>>,
 }
 
+/// What the database holds, with what the latest fetch said about the list.
 #[derive(Debug, Default)]
-struct State {
-    status: BenchmarkStatus,
+struct Listing {
+    /// Every model ever listed, the most intelligent first.
+    models: Vec<Benchmark>,
     /// The latest value of each model's metrics, by ID and metric.
     latest: HashMap<(String, String), f64>,
-    /// When the next fetch may start.
-    next: Option<SystemTime>,
-    fetching: bool,
+    /// The version of the Intelligence Index in the latest list.
+    version: Option<f64>,
     /// Whether the key covers only the free list.
     free: bool,
 }
 
-impl Source {
-    fn new(api: String, key_file: PathBuf, store: Store) -> Self {
+impl Listing {
+    fn new(history: &History, version: Option<f64>, free: bool) -> Self {
+        let latest = latest(&history.values);
         Self {
-            api,
-            key_file,
-            store,
-            web: web(),
-            loaded: OnceCell::new(),
-            state: Mutex::default(),
-            fetched: watch::Sender::new(()),
+            models: benchmarks(history, &latest),
+            latest,
+            version,
+            free,
         }
     }
+}
 
-    async fn status(self: &Arc<Self>) -> BenchmarkStatus {
-        self.loaded
-            .get_or_init(|| async {
-                match load(&self.store).await {
-                    Ok(history) => lock(&self.state).apply(&history),
-                    Err(e) => lock(&self.state).status.error = Some(format!("cannot read the benchmarks: {e}")),
-                }
-            })
-            .await;
-        // Subscribed before the state is read, so that the end of a fetch is not missed.
-        let mut fetched = self.fetched.subscribe();
-        let (due, wait) = {
-            let mut state = lock(&self.state);
-            let due = !state.fetching && state.next.is_none_or(|next| SystemTime::now() >= next);
-            state.fetching |= due;
-            (due, state.fetching && state.status.models.is_empty())
-        };
-        // The fetch runs on its own, so that a caller that gives up does not stop it.
-        if due {
-            let source = Arc::clone(self);
-            tokio::spawn(async move { source.refresh().await });
-        }
-        if wait {
-            let _ = fetched.changed().await;
-        }
-        lock(&self.state).status.clone()
-    }
-
-    /// Fetches the list, keeps what changed, and works out the values again.
-    async fn refresh(&self) {
-        let free = lock(&self.state).free;
-        let fetched = self.fetch(free).await;
+impl Source {
+    /// Fetches the list, keeps what changed, and works out the values again. The next
+    /// fetch is due as the quota allows, and the database keeps when.
+    async fn refresh(self: Arc<Self>, before: Option<Arc<Listing>>) -> Fetch<Arc<Listing>> {
+        let before = before.unwrap_or_default();
         let now = SystemTime::now();
-        let saved = match &fetched {
+        let (listing, due) = match self.fetch(before.free).await {
             Ok(fetched) => {
-                let changed = changes(&lock(&self.state).latest, &fetched.models);
-                save(&self.store, now, &fetched.models, &changed)
-                    .await
-                    .map_err(|e| format!("cannot store the benchmarks: {e}"))
+                let changed = changes(&before.latest, &fetched.models);
+                let listing = async {
+                    let saved = save(&self.store, now, &fetched.models, &changed).await;
+                    saved.map_err(|e| format!("cannot store the benchmarks: {e}"))?;
+                    let history = load(&self.store).await;
+                    let history = history.map_err(|e| format!("cannot read the benchmarks: {e}"))?;
+                    Ok(Listing::new(&history, fetched.version, fetched.free))
+                };
+                (listing.await, next_fetch(now, fetched.pages, fetched.quota.as_ref()))
             }
-            Err(failure) => Err(failure.message.clone()),
+            Err(failure) => (Err(failure.message), now + failure.wait.unwrap_or(OFTEN).max(OFTEN)),
         };
-        let history = match saved {
-            Ok(()) => load(&self.store)
-                .await
-                .map_err(|e| format!("cannot read the benchmarks: {e}")),
-            Err(error) => Err(error),
-        };
-        let mut state = lock(&self.state);
-        state.fetching = false;
-        match fetched {
-            Ok(fetched) => {
-                state.next = Some(next_fetch(now, fetched.pages, fetched.quota.as_ref()));
-                state.free = fetched.free;
-                state.status.version = fetched.version;
-                state.status.fetched = Some(now);
-            }
-            Err(failure) => state.next = Some(now + failure.wait.unwrap_or(OFTEN).max(OFTEN)),
+        if let Err(error) = &listing {
+            tracing::warn!(%error, "cannot refresh the benchmarks");
         }
-        match history {
-            Ok(history) => {
-                state.apply(&history);
-                state.status.error = None;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "cannot refresh the benchmarks");
-                state.status.error = Some(error);
-            }
+        if let Err(error) = keep_due(&self.store, due).await {
+            tracing::warn!(%error, "cannot keep when the benchmarks are due");
         }
-        drop(state);
-        self.fetched.send_replace(());
+        Fetch {
+            value: listing.map(Arc::new),
+            next: due.duration_since(SystemTime::now()).unwrap_or_default(),
+        }
     }
 
     /// Every page of the list: the Pro one, else the free one.
@@ -270,13 +257,6 @@ impl Source {
         }
         fetched.free = free;
         Ok(fetched)
-    }
-}
-
-impl State {
-    fn apply(&mut self, history: &History) {
-        self.latest = latest(&history.values);
-        self.status.models = benchmarks(history, &self.latest);
     }
 }
 
@@ -459,6 +439,21 @@ async fn load(store: &Store) -> Result<History, turso::Error> {
         });
     }
     Ok(history)
+}
+
+/// When the next fetch is due, as the database keeps it.
+async fn due(store: &Store) -> Result<Option<SystemTime>, turso::Error> {
+    let conn = store.connect()?;
+    let row = first(&conn, "SELECT value FROM settings WHERE name = 'benchmarks_due'", ()).await?;
+    let due = row.map(|row| row.get::<String>(0)).transpose()?;
+    Ok(due.and_then(|ms| ms.parse().ok()).map(time))
+}
+
+/// Keeps when the next fetch is due.
+async fn keep_due(store: &Store, due: SystemTime) -> Result<(), turso::Error> {
+    let sql = "INSERT OR REPLACE INTO settings (name, value) VALUES ('benchmarks_due', ?1)";
+    store.connect()?.execute(sql, (millis(due).to_string(),)).await?;
+    Ok(())
 }
 
 /// Notes that the list at `at` had the models, with the values that changed.
@@ -755,14 +750,14 @@ mod tests {
         let serve = |router: axum::Router| async move {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let router = axum::Router::new().nest("/language", router);
             tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            format!("http://{addr}/models")
+            format!("http://{addr}")
         };
 
         let first = serve(api(1.0, &["a", "b", "c", "gone"])).await;
-        let source = Source::new(first, dir.join("aa.key"), store.clone());
-        source.refresh().await;
-        let status = lock(&source.state).status.clone();
+        let benchmarks = Benchmarks::new(Some(&first), dir.join("aa.key"), store.clone()).await;
+        let status = benchmarks.status().await;
         assert_eq!(status.error, None);
         assert_eq!((status.models.len(), status.version), (4, Some(5.0)));
         assert_eq!(status.models[0].intelligence, Some(60.0));
@@ -774,22 +769,34 @@ mod tests {
             cached_input: Some(0.1),
         };
         assert_eq!(status.models[0].price, Some(price));
-        assert!(lock(&source.state).free, "the Pro list refused the key");
-        let next = lock(&source.state)
-            .next
+        assert!(
+            benchmarks.0.list.latest().value.unwrap().1.free,
+            "the Pro list refused the key"
+        );
+        let next = due(&store)
+            .await
             .unwrap()
-            .duration_since(status.fetched.unwrap())
-            .unwrap();
-        assert_eq!(next, Duration::from_secs(36 * 60), "two pages of a quota of 100 a day");
+            .unwrap()
+            .duration_since(status.fetched.unwrap());
+        let next = next.unwrap().as_secs();
+        assert!(
+            (36 * 60 - 5..=36 * 60).contains(&next),
+            "two pages of a quota of 100 a day: {next}"
+        );
 
-        // Later the index is rescaled to half, and `gone` is no longer listed.
+        // After a restart, the list stored last counts, and is not fetched before it is due.
         tokio::time::sleep(Duration::from_millis(5)).await;
         let second = serve(api(0.5, &["a", "b", "c"])).await;
-        let source = Source::new(second, dir.join("aa.key"), store);
-        let history = load(&source.store).await.unwrap();
-        lock(&source.state).apply(&history);
-        source.refresh().await;
-        let status = lock(&source.state).status.clone();
+        let restarted = Benchmarks::new(Some(&second), dir.join("aa.key"), store).await;
+        assert_eq!(restarted.status().await.models.len(), 4);
+        restarted.0.list.settled().await;
+        assert_eq!(restarted.status().await.version, None, "not fetched");
+
+        // Later the index is rescaled to half, and `gone` is no longer listed.
+        restarted.0.list.outdate();
+        restarted.status().await;
+        restarted.0.list.settled().await;
+        let status = restarted.status().await;
         let values: Vec<_> = (status.models.iter())
             .map(|b| (b.id.as_str(), b.current, b.intelligence, b.cost_per_task))
             .collect();
@@ -803,29 +810,6 @@ mod tests {
             ],
             "the model that dropped out is scaled like the others"
         );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_first_fetch_outlasts_a_caller_that_gives_up() {
-        let dir = crate::temp_dir();
-        std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
-        let store = Store::open(&dir.join("db")).await.unwrap();
-        let slow = api(1.0, &["a", "b"]).layer(axum::middleware::from_fn(
-            |request, next: axum::middleware::Next| async move {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                next.run(request).await
-            },
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, slow).await.unwrap() });
-        let source = Arc::new(Source::new(format!("http://{addr}/models"), dir.join("aa.key"), store));
-
-        let gave_up = tokio::time::timeout(Duration::from_millis(10), source.status()).await;
-        assert!(gave_up.is_err());
-        let status = source.status().await;
-        assert_eq!(status.models.len(), 2, "the next caller waits for the fetch under way");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

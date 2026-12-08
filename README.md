@@ -310,7 +310,9 @@ Index, and the cost and time of one task of the index (the time needs a Pro key)
 fetches the list at most every 10 minutes, and no more often than the key's daily quota
 allows with a fifth to spare: about every 72 minutes for a free key, whose quota is 100
 requests a day, while the list has four pages (777 models on 2026-12-06). The database
-keeps every model ever listed and each value from when it changed. When Artificial Analysis rescales its index, or a model drops
+keeps when the next fetch is due, so that a restart does not fetch sooner, and every model
+ever listed with each value from when it changed. When Artificial Analysis rescales its
+index, or a model drops
 out of the list, the values stay comparable: each change is measured on the models listed
 before and after it, as the median ratio of new to old values, and a model that is no
 longer listed keeps its last value times the ratios of every change since.

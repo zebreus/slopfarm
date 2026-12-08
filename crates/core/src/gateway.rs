@@ -183,9 +183,13 @@ impl Gateway {
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let cooldowns = Arc::<Cooldowns>::default();
-        let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {
+        let benchmarks = match &config.artificial_analysis {
+            Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),
+            None => None,
+        };
+        let shared = (config.artificial_analysis.as_ref().zip(benchmarks)).map(|(aa, benchmarks)| Shared {
             prices: prices.clone(),
-            benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()),
+            benchmarks,
             ratings: aa.ratings.clone(),
             floor: aa.score_floor,
             preference: aa.score_preference,
