@@ -4,12 +4,13 @@ An OpenAI-compatible LLM gateway. Consumers send requests to one endpoint; slopf
 passes each request to the provider that the model name selects and passes the answer
 back, chunk by chunk as it arrives. On the way it emulates what a provider lacks, hides
 secrets from providers and keeps models and providers within rolling budgets and the
-limits that providers report. A read-only dashboard shows the configuration, the
-budgets, the providers' limits and prices, benchmarks of models, what requests cost and
-the latest requests, with the providers they went to and their bodies on both sides. For
-each model, it shows how its tokens split into new input, cache reads, cache writes and
-output, and how fast and how reliably it answered. Its metrics, logs and traces can go
-to Grafana, or anything else that takes OpenTelemetry.
+limits that providers report. A read-only dashboard at `/stats`, behind a password,
+shows the configuration, the budgets, the providers' limits and prices, benchmarks of
+models, what requests cost and the latest requests, with the providers they went to and
+their bodies on both sides. For each model, it shows how its tokens split into new
+input, cache reads, cache writes and output, and how fast and how reliably it answered.
+Its metrics, logs and traces can go to Grafana, or anything else that takes
+OpenTelemetry.
 
 ## Use
 
@@ -36,7 +37,11 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   in the background once it is 10 minutes old, and the database keeps it as fetched last.
   For a client of the routing models alone, the list does not wait for the providers'
   lists.
-- `GET /`: the dashboard.
+- `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
+  `password` in the state directory, which slopfarm creates with a random password; any
+  user name will do. The data and code that the dashboard loads ask for it too.
+- `GET /`: a farm page, a bit of satire about organically harvested tokens. It shows no
+  data.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
 routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,
@@ -142,6 +147,7 @@ creating the files it names.
 listen = "127.0.0.1:8484"
 log = "info"                                # a tracing filter
 otlp = "http://127.0.0.1:4318"              # metrics, logs, traces over OTLP; default: none
+password_file = "/run/secrets/slopfarm"     # of the dashboard; default: created
 
 [database]
 keep_days = 90                              # default: keep records forever
@@ -624,7 +630,7 @@ sum by (provider) (increase(slopfarm_cost_usd_total[1d]))
 | [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
 | [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |
-| [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging and OTLP export, server and dashboard. |
+| [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging and OTLP export, server, dashboard and farm page. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or
 channels on the way: hyper body → `EventStream` (SSE decoding, normalization) →
@@ -709,10 +715,11 @@ the service, which reads them below `/run/credentials/slopfarm.service/`:
 ```
 
 systemd copies the credentials when the service starts, so after a key changes, run
-`systemctl restart slopfarm`. The database and the keys that slopfarm creates live in
-`/var/lib/slopfarm`. Consumers use `http://127.0.0.1:8484/v1` with a client's key.
+`systemctl restart slopfarm`. The database, the keys and the password that slopfarm
+creates live in `/var/lib/slopfarm`. Consumers use `http://127.0.0.1:8484/v1` with a
+client's key.
 
-The dashboard has no authentication, and it shows the bodies of requests, secrets
-included. Expose slopfarm only behind a reverse proxy that protects `/` and passes
-`/v1`. slopfarm disables proxy buffering for streams with
-`X-Accel-Buffering: no`.
+The dashboard asks for the password in `/var/lib/slopfarm/password`. It shows the
+bodies of requests, secrets included, and browsers send the password with every
+request, so expose slopfarm only over HTTPS, behind a reverse proxy. slopfarm disables
+proxy buffering for streams with `X-Accel-Buffering: no`.

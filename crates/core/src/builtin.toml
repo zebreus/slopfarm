@@ -17,6 +17,11 @@
 # trace of each request.
 # otlp = "http://127.0.0.1:4318"
 
+# The file with the password of the dashboard at /stats; any user name will do. Without
+# it, slopfarm creates `password` in the state directory with a random password. A new
+# password in the file takes effect within a second.
+# password_file = "/run/secrets/slopfarm-password"
+
 # Secrets that slopfarm finds in requests, such as API keys, reach providers only as
 # placeholders of the same format, and answers get them back. The database keeps the
 # replacements.

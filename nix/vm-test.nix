@@ -41,7 +41,13 @@ self:
     assert machine.succeed(request + " -H 'Authorization: Bearer alice-secret'") == "502"
     assert machine.succeed(request.replace("fast", "nowhere/x") + f" -H 'Authorization: Bearer {bob}'") == "403"
     assert "fast" in machine.succeed("curl -sf http://127.0.0.1:8484/v1/models -H 'Authorization: Bearer alice-secret'")
-    assert "slopfarm" in machine.succeed("curl -sf http://127.0.0.1:8484/")
+    # The farm is open; the dashboard asks for the password that slopfarm created.
+    assert "organically harvested" in machine.succeed("curl -sf http://127.0.0.1:8484/")
+    password = machine.succeed("cat /var/lib/slopfarm/password").strip()
+    assert machine.succeed("stat -c %a /var/lib/slopfarm/password").strip() == "600"
+    stats = "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8484/stats"
+    assert machine.succeed(stats) == "401"
+    assert machine.succeed(stats + f" -u farmer:{password}") == "200"
 
     machine.wait_until_succeeds("journalctl -u slopfarm.service -o cat | grep -q 'chat/completions 502'")
     machine.succeed("test -s /var/lib/slopfarm/slopfarm.db")

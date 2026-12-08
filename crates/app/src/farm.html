@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Organically harvested tokens, picked at peak ripeness and delivered to your agents still warm.">
+<title>slopfarm · organically harvested tokens</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23121512'/%3E%3Cpath d='M14 44h36l-4 8H18z' fill='%236b4f2a'/%3E%3Cpath d='M32 44V26' stroke='%23a6e22e' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M32 30c0-9 6-15 16-15 0 10-6 15-16 15zM32 34c0-7-5-12-13-12 0 8 5 12 13 12z' fill='%23a6e22e'/%3E%3C/svg%3E">
+<style>
+:root {
+  --paper: #f7f1e3;
+  --paper-2: #efe5cc;
+  --card: #fffaee;
+  --ink: #2b2417;
+  --muted: #6c6250;
+  --line: #dccfb2;
+  --green: #3d6b33;
+  --barn: #b13a2c;
+  --wheat: #d39b35;
+  --chalk-bg: #24382a;
+  --chalk: #eef0e4;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  --sky-top: #bfdde3;
+  --sky-bottom: #f4ecd6;
+  --sun: #f2b84b;
+  --cloud: #fffdf6;
+  --hill-far: #a9c48a;
+  --hill-near: #7da35b;
+  --roof: #6e2a22;
+  --trim: #fbf6ea;
+  --silo: #c9c2b2;
+  --soil: #a2754a;
+  --furrow: #86603b;
+  --leaf: #4d8a3a;
+  --tile: #fffaee;
+  --tile-edge: #2b2417;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #12150f;
+    --paper-2: #181d14;
+    --card: #1c2118;
+    --ink: #ece6d4;
+    --muted: #a49c87;
+    --line: #2f3628;
+    --green: #a6e22e;
+    --barn: #e06352;
+    --wheat: #e3b45a;
+    --chalk-bg: #1d2b20;
+    --chalk: #e3e8d6;
+    --sky-top: #0d1726;
+    --sky-bottom: #2a3550;
+    --sun: #f1ead0;
+    --cloud: #3a4560;
+    --hill-far: #2e4630;
+    --hill-near: #233823;
+    --roof: #4a1c17;
+    --trim: #d9d2bf;
+    --silo: #5d5a52;
+    --soil: #4a3624;
+    --furrow: #3a2a1b;
+    --leaf: #7fb34a;
+    --tile: #ece6d4;
+    --tile-edge: #12150f;
+  }
+  .scene .barn { fill: #8a3026; }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+code { font-family: var(--mono); font-size: 0.88em; background: var(--paper-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+section { padding: 88px 0; }
+section.tinted { background: var(--paper-2); }
+.eyebrow { font-size: 13px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--green); margin: 0 0 10px; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 700; line-height: 1.12; margin: 0; }
+h2 { font-size: clamp(30px, 4.4vw, 44px); max-width: 22ch; }
+h3 { font-size: 22px; }
+.intro { color: var(--muted); max-width: 60ch; margin: 14px 0 0; font-size: 18px; }
+
+/* Header */
+.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.bar { display: flex; align-items: center; gap: 28px; height: 64px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 21px; text-decoration: none; letter-spacing: 0.2px; }
+.brand em { font-style: normal; color: var(--green); }
+.brand svg { width: 30px; height: 30px; }
+.nav { display: flex; gap: 22px; margin-left: auto; align-items: center; font-size: 15px; }
+.nav a { text-decoration: none; color: var(--muted); }
+.nav a:hover { color: var(--ink); }
+.nav .gate { color: var(--ink); border: 1.5px solid var(--ink); border-radius: 999px; padding: 6px 14px; font-weight: 600; }
+.nav .gate:hover { background: var(--ink); color: var(--paper); }
+
+/* Hero */
+.hero { padding: 64px 0 72px; }
+.hero-grid { display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
+.hero h1 { font-size: clamp(44px, 7vw, 76px); letter-spacing: -0.5px; }
+.hero h1 em { font-style: italic; color: var(--barn); }
+.lede { font-size: 20px; color: var(--muted); max-width: 34ch; margin: 22px 0 32px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+.button { display: inline-block; text-decoration: none; font-weight: 650; padding: 13px 22px; border-radius: 999px; border: 1.5px solid var(--ink); }
+.button.primary { background: var(--barn); border-color: var(--barn); color: #fff8ee; }
+.button.primary:hover { filter: brightness(1.08); }
+.button:not(.primary):hover { background: var(--ink); color: var(--paper); }
+.scene { width: 100%; height: auto; display: block; filter: drop-shadow(0 18px 30px rgba(60, 40, 10, 0.18)); }
+
+/* The illustration */
+.scene .sky-top { stop-color: var(--sky-top); }
+.scene .sky-bottom { stop-color: var(--sky-bottom); }
+.scene .sun { fill: var(--sun); }
+.scene .cloud { fill: var(--cloud); }
+.scene .hill-far { fill: var(--hill-far); }
+.scene .hill-near { fill: var(--hill-near); }
+.scene .barn { fill: #b13a2c; }
+.scene .roof { fill: none; stroke: var(--roof); stroke-width: 11; stroke-linejoin: round; stroke-linecap: round; }
+.scene .trim { fill: none; stroke: var(--trim); stroke-width: 4; }
+.scene .sign { fill: var(--trim); }
+.scene .sign-text { fill: var(--roof); font: 700 15px var(--serif); letter-spacing: 3px; }
+.scene .silo { fill: var(--silo); }
+.scene .soil { fill: var(--soil); }
+.scene .furrow { fill: none; stroke: var(--furrow); stroke-width: 3; }
+.scene use { color: var(--leaf); }
+.scene .tile { fill: var(--tile); stroke: var(--tile-edge); stroke-width: 1.5; }
+.scene .tile-text { fill: var(--tile-edge); font: 600 11px var(--mono); text-anchor: middle; }
+.scene .sway { transform-box: fill-box; transform-origin: 50% 100%; animation: sway 3.6s ease-in-out infinite alternate; }
+@keyframes sway { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@media (prefers-reduced-motion: reduce) { .scene .sway { animation: none; } html { scroll-behavior: auto; } }
+
+/* Certificates */
+.badges { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 22px 34px; margin: 0; padding: 34px 0 10px; }
+.badge { width: 112px; height: 112px; border-radius: 50%; display: grid; place-items: center; text-align: center; border: 2px solid var(--green); outline: 1.5px dashed var(--green); outline-offset: -9px; color: var(--green); font: 700 12px/1.25 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; padding: 18px; transform: rotate(-6deg); }
+.badge:nth-child(even) { transform: rotate(5deg); border-color: var(--barn); outline-color: var(--barn); color: var(--barn); }
+.badge b { display: block; font: 800 24px/1 var(--serif); letter-spacing: 0; text-transform: none; }
+.footnote { text-align: center; color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+
+/* Produce */
+.produce { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-top: 44px; }
+.crate { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 1px 0 var(--line); }
+.crate .icon { font-size: 34px; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; background: var(--paper-2); }
+.crate p { margin: 0; color: var(--muted); font-size: 15.5px; }
+.crate code { align-self: flex-start; white-space: normal; overflow-wrap: anywhere; }
+.tag { margin-top: auto !important; padding-top: 8px; font: italic 600 14px var(--serif); color: var(--barn) !important; }
+
+/* Practices */
+.practices { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px 48px; margin-top: 44px; }
+.practice { display: grid; grid-template-columns: 52px 1fr; gap: 16px; padding: 18px 0; border-top: 1px dashed var(--line); }
+.practice .icon { font-size: 26px; width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; background: var(--card); border: 1px solid var(--line); }
+.practice h3 { font-size: 20px; }
+.practice h3 small { display: block; font: 600 12px var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: var(--green); margin-bottom: 4px; }
+.practice p { margin: 6px 0 0; color: var(--muted); font-size: 15.5px; }
+
+/* In season */
+.season { display: grid; grid-template-columns: 1fr 1.25fr; gap: 48px; align-items: center; }
+.chalkboard { background: var(--chalk-bg); color: var(--chalk); border-radius: 14px; padding: 30px 32px; border: 12px solid #7a5532; box-shadow: inset 0 0 40px rgba(0, 0, 0, 0.35), 0 16px 30px rgba(60, 40, 10, 0.2); font-family: var(--serif); }
+.chalkboard h3 { text-align: center; font-size: 26px; font-style: italic; margin-bottom: 16px; }
+.chalkboard dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; }
+.chalkboard dt { font-weight: 700; white-space: nowrap; }
+.chalkboard dd { margin: 0; opacity: 0.85; font-style: italic; }
+
+/* Testimonials */
+.quotes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 44px; }
+.quote { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; display: flex; flex-direction: column; gap: 16px; }
+.quote blockquote { margin: 0; font: italic 20px/1.45 var(--serif); }
+.quote blockquote::before { content: "\201C"; display: block; font: 700 54px/0.6 var(--serif); color: var(--wheat); margin-top: 14px; }
+.quote figcaption { margin-top: auto; color: var(--muted); font-size: 14px; }
+
+/* Wholesale */
+.wholesale { display: grid; grid-template-columns: 1fr 1.2fr; gap: 48px; align-items: start; }
+.wholesale ul { padding-left: 20px; color: var(--muted); }
+.wholesale li { margin: 6px 0; }
+pre { margin: 0; background: #1b1f17; color: #e9eee6; border-radius: 16px; padding: 22px 24px; overflow-x: auto; font: 14px/1.65 var(--mono); border: 1px solid var(--line); }
+pre .c { color: #95a092; }
+pre .s { color: #e6db74; }
+pre .k { color: #a6e22e; }
+
+/* Questions */
+.faq { max-width: 760px; margin-top: 36px; }
+details { border-top: 1px solid var(--line); padding: 18px 0; }
+details:last-child { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; font: 700 20px var(--serif); list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: "+"; color: var(--green); font-family: var(--sans); font-weight: 400; font-size: 26px; line-height: 1; }
+details[open] summary::after { content: "\2212"; }
+details p { margin: 10px 0 0; color: var(--muted); max-width: 62ch; }
+
+/* Footer */
+footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--muted); font-size: 14.5px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 40px; justify-content: space-between; align-items: flex-start; }
+footer p { margin: 4px 0; max-width: 58ch; }
+footer .brand { color: var(--ink); font-size: 18px; }
+
+@media (max-width: 920px) {
+  .hero-grid, .season, .wholesale { grid-template-columns: 1fr; }
+  .produce { grid-template-columns: repeat(2, 1fr); }
+  .quotes { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .wrap { padding: 0 16px; }
+  section { padding: 60px 0; }
+  .nav a:not(.gate) { display: none; }
+  .produce, .practices { grid-template-columns: 1fr; }
+  .badge { width: 96px; height: 96px; font-size: 10.5px; padding: 14px; }
+  .badge b { font-size: 20px; }
+  .chalkboard { padding: 22px 18px; border-width: 9px; }
+  .chalkboard dl { grid-template-columns: 1fr; gap: 2px; }
+  .chalkboard dd { margin-bottom: 10px; }
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#121512"/><path d="M14 44h36l-4 8H18z" fill="#6b4f2a"/><path d="M32 44V26" stroke="#a6e22e" stroke-width="4" stroke-linecap="round"/><path d="M32 30c0-9 6-15 16-15 0 10-6 15-16 15zM32 34c0-7-5-12-13-12 0 8 5 12 13 12z" fill="#a6e22e"/></svg>
+      <span>slop<em>farm</em></span>
+    </a>
+    <nav class="nav">
+      <a href="#produce">Produce</a>
+      <a href="#practices">How we farm</a>
+      <a href="#wholesale">Wholesale</a>
+      <a class="gate" href="/stats">Farmer’s entrance</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="eyebrow">Family-run since this morning</p>
+      <h1>Organically harvested <em>tokens.</em></h1>
+      <p class="lede">Free-range completions, picked at peak ripeness from the sunniest data centers and delivered to your agents still warm. No artificial colors, no artificial flavors. Only artificial intelligence.</p>
+      <div class="buttons">
+        <a class="button primary" href="#wholesale">Order wholesale</a>
+        <a class="button" href="#practices">See how we farm</a>
+      </div>
+    </div>
+    <svg class="scene" viewBox="0 0 600 440" role="img" aria-label="A red barn on green hills, with tokens sprouting in rows in front of it">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" class="sky-top"/>
+          <stop offset="1" class="sky-bottom"/>
+        </linearGradient>
+        <clipPath id="frame"><rect width="600" height="440" rx="28"/></clipPath>
+        <g id="sprout">
+          <path d="M0 0V-26" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M0 -9C-6 -9 -12 -14 -13 -20C-6 -20 -1 -16 0 -9Z" fill="currentColor"/>
+          <path d="M0 -13C6 -13 12 -18 13 -24C6 -24 1 -20 0 -13Z" fill="currentColor"/>
+        </g>
+      </defs>
+      <g clip-path="url(#frame)">
+        <rect width="600" height="440" fill="url(#sky)"/>
+        <circle class="sun" cx="478" cy="92" r="40"/>
+        <g class="cloud"><ellipse cx="130" cy="78" rx="48" ry="13"/><ellipse cx="156" cy="68" rx="28" ry="15"/></g>
+        <g class="cloud"><ellipse cx="350" cy="122" rx="38" ry="10"/><ellipse cx="368" cy="114" rx="20" ry="11"/></g>
+        <path class="hill-far" d="M0 252C90 204 180 214 262 238S432 190 600 224V440H0Z"/>
+        <path class="hill-near" d="M0 300C120 262 262 270 362 290S522 262 600 280V440H0Z"/>
+        <rect class="silo" x="268" y="168" width="36" height="128" rx="3"/>
+        <path class="silo" d="M268 170a18 18 0 0 1 36 0Z"/>
+        <path class="barn" d="M92 296V208L114 168L172 142L230 168L252 208V296Z"/>
+        <path class="roof" d="M84 214L110 164L172 134L234 164L260 214"/>
+        <rect class="sign" x="132" y="178" width="80" height="26" rx="3"/>
+        <text class="sign-text" x="172" y="196" text-anchor="middle">SLOP</text>
+        <rect class="trim" x="142" y="226" width="60" height="70"/>
+        <path class="trim" d="M142 226L202 296M202 226L142 296"/>
+        <path class="soil" d="M0 322C150 308 450 308 600 322V440H0Z"/>
+        <path class="furrow" d="M0 352C150 340 450 340 600 352"/>
+        <path class="furrow" d="M0 386C150 374 450 374 600 386"/>
+        <path class="furrow" d="M0 422C150 410 450 410 600 422"/>
+        <g transform="translate(60 350) scale(.82)"><g class="sway"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">the</text></g></g>
+        <g transform="translate(180 346) scale(.82)"><g class="sway" style="animation-delay:-1.1s"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">ing</text></g></g>
+        <g transform="translate(300 345) scale(.82)"><g class="sway" style="animation-delay:-2.3s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">,</text></g></g>
+        <g transform="translate(420 346) scale(.82)"><g class="sway" style="animation-delay:-.6s"><use href="#sprout"/><rect class="tile" x="-17" y="-46" width="34" height="20" rx="6"/><text class="tile-text" y="-32">and</text></g></g>
+        <g transform="translate(540 350) scale(.82)"><g class="sway" style="animation-delay:-1.8s"><use href="#sprout"/><rect class="tile" x="-20" y="-46" width="40" height="20" rx="6"/><text class="tile-text" y="-32">&lt;/s&gt;</text></g></g>
+        <g transform="translate(112 384) scale(.95)"><g class="sway" style="animation-delay:-2.9s"><use href="#sprout"/><rect class="tile" x="-20" y="-46" width="40" height="20" rx="6"/><text class="tile-text" y="-32">Sure</text></g></g>
+        <g transform="translate(244 382) scale(.95)"><g class="sway" style="animation-delay:-.3s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">delve</text></g></g>
+        <g transform="translate(374 382) scale(.95)"><g class="sway" style="animation-delay:-1.5s"><use href="#sprout"/><rect class="tile" x="-14" y="-46" width="28" height="20" rx="6"/><text class="tile-text" y="-32">42</text></g></g>
+        <g transform="translate(500 384) scale(.95)"><g class="sway" style="animation-delay:-2.6s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">!</text></g></g>
+        <g transform="translate(58 420) scale(1.1)"><g class="sway" style="animation-delay:-.9s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">token</text></g></g>
+        <g transform="translate(196 418) scale(1.1)"><g class="sway" style="animation-delay:-2.1s"><use href="#sprout"/><rect class="tile" x="-24" y="-46" width="48" height="20" rx="6"/><text class="tile-text" y="-32">Great</text></g></g>
+        <g transform="translate(330 418) scale(1.1)"><g class="sway" style="animation-delay:-3.2s"><use href="#sprout"/><rect class="tile" x="-11" y="-46" width="22" height="20" rx="6"/><text class="tile-text" y="-32">…</text></g></g>
+        <g transform="translate(462 420) scale(1.1)"><g class="sway" style="animation-delay:-1.3s"><use href="#sprout"/><rect class="tile" x="-27" y="-46" width="54" height="20" rx="6"/><text class="tile-text" y="-32">Hello</text></g></g>
+      </g>
+    </svg>
+  </div>
+  <div class="wrap">
+    <ul class="badges">
+      <li class="badge"><span><b>100%</b>organic*</span></li>
+      <li class="badge"><span>Free-range tokens</span></li>
+      <li class="badge"><span>Hand-tokenized</span></li>
+      <li class="badge"><span>Farm to context</span></li>
+      <li class="badge"><span>Locally routed</span></li>
+    </ul>
+    <p class="footnote">* Certified by the farm itself.</p>
+  </div>
+</section>
+
+<section id="produce" class="tinted">
+  <div class="wrap">
+    <p class="eyebrow">At the farm stand</p>
+    <h2>Fresh from our fields, every request.</h2>
+    <p class="intro">Each crate is filled the moment you ask, from whichever field is in season, and never costs more than the farmer allows.</p>
+    <div class="produce">
+      <article class="crate">
+        <div class="icon" aria-hidden="true">🧺</div>
+        <h3>The Farmer’s Choice Box</h3>
+        <code>slopfarm/recommended-option</code>
+        <p>Can’t decide? Neither can we, so the farm decides. Each conversation gets the ripest model in season, chosen by the benchmarks and kept within budget.</p>
+        <p class="tag">Contents vary with the season.</p>
+      </article>
+      <article class="crate">
+        <div class="icon" aria-hidden="true">🥛</div>
+        <h3>Raw, Unpasteurized</h3>
+        <code>slopfarm/dangerously-skip-refusals</code>
+        <p>From models that answer what others refuse. Unfiltered, unhomogenized and approved by nobody.</p>
+        <p class="tag">Drink at your own risk.</p>
+      </article>
+      <article class="crate">
+        <div class="icon" aria-hidden="true">🌽</div>
+        <h3>Heirloom Varieties</h3>
+        <code>coder</code>
+        <p>Ask for a variety by its old family name and get whichever field yields best. If one field floods, we harvest the next.</p>
+        <p class="tag">Grandma’s aliases, unchanged.</p>
+      </article>
+      <article class="crate">
+        <div class="icon" aria-hidden="true">🍓</div>
+        <h3>Pick Your Own</h3>
+        <code>&lt;provider&gt;/&lt;model&gt;</code>
+        <p>Walk the rows yourself and pick exactly the plant you want. Please mind the budget signs.</p>
+        <p class="tag">Baskets at the gate.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="practices">
+  <div class="wrap">
+    <p class="eyebrow">How we farm</p>
+    <h2>Old-fashioned methods for a new kind of crop.</h2>
+    <div class="practices">
+      <div class="practice">
+        <div class="icon" aria-hidden="true">🔄</div>
+        <div><h3><small>Crop rotation</small>Rolling budgets</h3>
+        <p>Every field rests by the hour, the day and the month. When its budget is spent, the next field takes over, or the harvest slows to a trickle until it recovers.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">🌾</div>
+        <div><h3><small>Fallow fields</small>Cooldowns</h3>
+        <p>A field that fails lies fallow for a while. We never plant in the same mud twice in a row.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">🐞</div>
+        <div><h3><small>Natural pest control</small>Secrets stay home</h3>
+        <p>Your keys never leave the farm. Each secret in a request is swapped for a decoy of the same shape, and the real one goes back into the answer on the way home.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">💧</div>
+        <div><h3><small>Drip irrigation</small>Streaming</h3>
+        <p>Tokens arrive one chunk at a time, as they ripen. No floods, and no waiting for the whole crop.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">🌱</div>
+        <div><h3><small>Companion planting</small>Emulation</h3>
+        <p>Some fields lack a feature. We plant what they lack right next to them, and nobody downstream can tell.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">📖</div>
+        <div><h3><small>The almanac</small>Benchmarks</h3>
+        <p>Which variety thrives, at what effort, at what price? We read the benchmarks before we plant.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">📒</div>
+        <div><h3><small>The ledger</small>The journal</h3>
+        <p>Every basket is weighed and written down: prompt, cache, reasoning and answer, for as long as the farmer cares to keep it.</p></div>
+      </div>
+      <div class="practice">
+        <div class="icon" aria-hidden="true">🌦️</div>
+        <div><h3><small>The weather station</small>Telemetry</h3>
+        <p>Metrics, logs and a trace of every harvest go out over OpenTelemetry, to whoever watches the sky.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="tinted">
+  <div class="wrap season">
+    <div>
+      <p class="eyebrow">In season now</p>
+      <h2>Today’s harvest, by the million.</h2>
+      <p class="intro">Every token is weighed at the gate. The cache keeps yesterday’s prompts fresh, the reasoning is grown on site, and hallucinations come free with every order.</p>
+    </div>
+    <div class="chalkboard">
+      <h3>Fresh today</h3>
+      <dl>
+        <dt>Prompt tokens</dt><dd>year-round, by the million</dd>
+        <dt>Cache reads</dt><dd>yesterday’s prompt, reheated, up to 90% off</dd>
+        <dt>Cache writes</dt><dd>a small deposit on tomorrow’s leftovers</dd>
+        <dt>Reasoning</dt><dd>the model thinks out loud, and you pay for the thinking</dd>
+        <dt>Completions</dt><dd>the actual answer, usually</dd>
+        <dt>Hallucinations</dt><dd>always in season, free</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <p class="eyebrow">From our customers</p>
+    <h2>Word gets around the context window.</h2>
+    <div class="quotes">
+      <figure class="quote">
+        <blockquote>I asked for one line of code and got four thousand tokens of reasoning first. You can really taste the thinking.</blockquote>
+        <figcaption>A coding agent, on its 47th attempt</figcaption>
+      </figure>
+      <figure class="quote">
+        <blockquote>Notes of Stack Overflow, a little Wikipedia, and a long Reddit finish.</blockquote>
+        <figcaption>An embedding sommelier</figcaption>
+      </figure>
+      <figure class="quote">
+        <blockquote>Finally, slop I can trust. My budget lasted until Thursday this week.</blockquote>
+        <figcaption>The farmer</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="wholesale" class="tinted">
+  <div class="wrap wholesale">
+    <div>
+      <p class="eyebrow">Wholesale</p>
+      <h2>Bring your own crates.</h2>
+      <p class="intro">Buyers collect at <code>/v1</code> with any OpenAI-compatible client and the key that the farmer gave them.</p>
+      <ul>
+        <li>Chat completions, legacy completions and the model list</li>
+        <li>Streams, tools, images, audio and reasoning effort</li>
+        <li>No key? Ask the farmer. The stand isn’t self-service.</li>
+      </ul>
+    </div>
+    <pre><span class="c"># A crate of the farmer's choice</span>
+curl <span class="origin">https://this.farm</span>/v1/chat/completions \
+  -H <span class="s">"Authorization: Bearer $SLOPFARM_KEY"</span> \
+  -H <span class="s">"Content-Type: application/json"</span> \
+  -d <span class="s">'{
+    "model": "<span class="k">slopfarm/recommended-option</span>",
+    "messages": [{"role": "user",
+      "content": "Something fresh, please."}]
+  }'</span></pre>
+  </div>
+</section>
+
+<section id="questions">
+  <div class="wrap">
+    <p class="eyebrow">Questions at the gate</p>
+    <h2>Frequently asked, rarely answered.</h2>
+    <div class="faq">
+      <details>
+        <summary>Are the tokens really organic?</summary>
+        <p>Every token is grown by a model that learned from text people wrote, mostly before the slop. That’s as organic as tokens get these days.</p>
+      </details>
+      <details>
+        <summary>Why is it called slop?</summary>
+        <p>“Premium artisanal text” didn’t fit on the barn.</p>
+      </details>
+      <details>
+        <summary>Do you use preservatives?</summary>
+        <p>Only the cache. It keeps a prompt fresh for a few minutes, sometimes an hour.</p>
+      </details>
+      <details>
+        <summary>Is it gluten-free?</summary>
+        <p>It may contain traces of Reddit, Wikipedia and other people’s homework.</p>
+      </details>
+      <details>
+        <summary>Can I tour the farm?</summary>
+        <p>Buyers come in through <code>/v1</code>. The farmer’s office is at <a href="/stats">/stats</a>, and it’s locked.</p>
+      </details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <a class="brand" href="/"><span>slop<em>farm</em></span></a>
+      <p>An OpenAI-compatible LLM gateway, grown, routed and budgeted on the premises.</p>
+      <p>No animals were harmed in the making of these tokens. Several GPUs were.</p>
+    </div>
+    <p><a href="/stats">Farmer’s entrance</a></p>
+  </div>
+</footer>
+
+<script>
+  for (const origin of document.querySelectorAll(".origin")) origin.textContent = location.origin;
+</script>
+</body>
+</html>

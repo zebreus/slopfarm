@@ -40,6 +40,7 @@ pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Total
 pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ModelLeft, ProviderQuota};
 pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Tier, Usability};
+pub use secret::Password;
 /// Why the database failed.
 pub use turso::Error as DatabaseError;
 

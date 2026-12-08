@@ -1,14 +1,23 @@
-//! The server: command line, logging, and serving the API next to the dashboard.
+//! The server: command line, logging, and serving the API next to the dashboard and the
+//! farm.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use axum::Extension;
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::{Extension, Router};
 use dioxus::cli_config;
+use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
+use headers::authorization::Basic;
+use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Place, Recommender,
-    Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Password, Place,
+    Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
@@ -18,6 +27,9 @@ use crate::api::{
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
+
+/// The page at `/`.
+const FARM: &str = include_str!("farm.html");
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -86,10 +98,8 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     let (journal, writer) = store.journal(config.retention())?;
     let writer = tokio::spawn(writer);
     let gateway = Gateway::new(&config, journal, store.clone()).await?;
-    let state = Arc::new(State::new(&config, &source, store, &gateway));
-    let app = dioxus::server::router(crate::ui::App)
-        .layer(Extension(state))
-        .merge(slopfarm_downstream::router(gateway));
+    let state = State::new(&config, &source, store, &gateway);
+    let app = router(state, Password::new(&config.password_file())?, gateway);
 
     // Under `dx serve`, dx decides the address and proxies to it.
     let addr = if cli_config::is_cli_enabled() {
@@ -107,6 +117,36 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     writer.await?;
     tracing::info!("stopped");
     Ok(())
+}
+
+/// The farm at `/`, the API below `/v1` and the dashboard at `/stats`. The dashboard and
+/// the data and code that it loads ask for the password.
+fn router(state: State, password: Password, gateway: Gateway) -> Router {
+    let password = Arc::new(password);
+    let dashboard = Router::<FullstackState>::new()
+        .register_server_functions()
+        .serve_static_assets()
+        .route("/stats", get(FullstackState::render_handler))
+        .with_state(FullstackState::new(ServeConfig::new(), crate::ui::App))
+        .layer(Extension(Arc::new(state)))
+        .layer(middleware::from_fn(move |request, next| {
+            guard(password.clone(), request, next)
+        }));
+    Router::new()
+        .route("/", get(|| async { Html(FARM) }))
+        .merge(dashboard)
+        .merge(slopfarm_downstream::router(gateway))
+}
+
+/// Lets a request through that carries the password, with any user name, and else asks
+/// for it.
+async fn guard(password: Arc<Password>, request: Request, next: Next) -> Response {
+    let given = request.headers().typed_get::<Authorization<Basic>>();
+    if given.is_some_and(|given| password.is(given.password())) {
+        return next.run(request).await;
+    }
+    let ask = [(header::WWW_AUTHENTICATE, r#"Basic realm="slopfarm", charset="UTF-8""#)];
+    (StatusCode::UNAUTHORIZED, ask).into_response()
 }
 
 /// Resolves on SIGINT or SIGTERM.
@@ -149,6 +189,7 @@ impl State {
                 .collect(),
             hide_secrets: config.hide_secrets,
             otlp: config.otlp.as_ref().map(ToString::to_string),
+            password_file: config.password_file().display().to_string(),
             clients: config
                 .clients
                 .iter()
@@ -451,7 +492,56 @@ async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> Benchmarks
 
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use tower::ServiceExt;
+
     use super::*;
+
+    /// The farm and the API are open; the dashboard and its data ask for the password,
+    /// with any user name.
+    #[tokio::test]
+    async fn the_dashboard_asks_for_the_password() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-password-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("password"), "secret\n").unwrap();
+        let config = format!("password_file = \"{}/password\"", dir.display());
+        let config = Config::parse(&config, Source::Builtin).unwrap();
+        let store = Store::open(&dir.join("slopfarm.db")).await.unwrap();
+        let (journal, _) = store.journal(config.retention()).unwrap();
+        let gateway = Gateway::new(&config, journal, store.clone()).await.unwrap();
+        let state = State::new(&config, &Source::Builtin, store, &gateway);
+        // Dioxus serves the dashboard's code from `public/` next to the executable.
+        std::fs::create_dir_all(std::env::current_exe().unwrap().with_file_name("public")).unwrap();
+        let app = router(state, Password::new(&config.password_file()).unwrap(), gateway);
+        let get = |path: &str, user: Option<(&str, &str)>| {
+            let mut request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+            if let Some((user, password)) = user {
+                request.headers_mut().typed_insert(Authorization::basic(user, password));
+            }
+            app.clone().oneshot(request)
+        };
+
+        let farm = get("/", None).await.unwrap();
+        assert_eq!(farm.status(), StatusCode::OK);
+        let farm = axum::body::to_bytes(farm.into_body(), usize::MAX).await.unwrap();
+        assert!(String::from_utf8_lossy(&farm).contains("href=\"/stats\""));
+        assert_eq!(get("/v1/models", None).await.unwrap().status(), StatusCode::OK);
+        for path in ["/stats", "/api/dashboard"] {
+            let asked = get(path, None).await.unwrap();
+            assert_eq!(asked.status(), StatusCode::UNAUTHORIZED, "{path}");
+            assert!(
+                asked.headers()[header::WWW_AUTHENTICATE]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("Basic ")
+            );
+            let wrong = get(path, Some(("anyone", "wrong"))).await.unwrap();
+            assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        let data = get("/api/dashboard", Some(("anyone", "secret"))).await.unwrap();
+        assert_eq!(data.status(), StatusCode::OK);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// The Providers card names only the routing models that exist, none without the
     /// benchmarks, and marks the providers on a plan.

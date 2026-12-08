@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use subtle::ConstantTimeEq;
+
 use crate::config::ConfigError;
 
 /// How often files are checked for changes.
@@ -114,6 +116,26 @@ pub(crate) fn read_secret(path: &Path) -> Result<String, ConfigError> {
     Ok(secret.to_owned())
 }
 
+/// The password of the dashboard, from a file that is created with a random password if
+/// it is missing. A changed file takes effect within a second.
+pub struct Password(Watched<String>);
+
+impl Password {
+    pub fn new(path: &Path) -> Result<Self, ConfigError> {
+        if create_key(path)? {
+            tracing::info!(file = %path.display(), "created a new password for the dashboard");
+        }
+        let password = Watched::new(vec![path.to_owned()], |texts| Ok(texts[0].clone()))?;
+        Ok(Self(password))
+    }
+
+    /// Whether `given` is the password. The comparison takes as long whichever bytes
+    /// differ, so its time tells nothing about the password.
+    pub fn is(&self, given: &str) -> bool {
+        self.0.get().as_bytes().ct_eq(given.as_bytes()).into()
+    }
+}
+
 /// Creates the directory of a file that only the owner may read, if it is missing.
 pub(crate) fn private_parent(path: &Path) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new(""));
@@ -175,6 +197,21 @@ mod tests {
         fs::write(&file, "third").unwrap();
         assert_eq!(*watched.reload(), "third");
         assert_eq!(*watched.get(), "third");
+    }
+
+    #[test]
+    fn a_missing_password_is_created_and_an_existing_one_kept() {
+        let dir = crate::temp_dir();
+        let created = dir.join("created");
+        let password = Password::new(&created).unwrap();
+        let text = fs::read_to_string(&created).unwrap();
+        assert!(password.is(text.trim()));
+        assert!(!password.is(&text.trim()[1..]) && !password.is(""));
+
+        let kept = dir.join("kept");
+        fs::write(&kept, "my password\n").unwrap();
+        assert!(Password::new(&kept).unwrap().is("my password"));
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "my password\n");
     }
 
     #[test]

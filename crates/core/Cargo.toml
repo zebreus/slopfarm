@@ -27,6 +27,7 @@ ring = "0.17"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
+subtle = "2.6"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }

@@ -62,6 +62,9 @@ pub struct Config {
     /// below it are `/v1/metrics`, `/v1/logs` and `/v1/traces`.
     #[serde(default, deserialize_with = "plain_http")]
     pub otlp: Option<url::Url>,
+    /// The file with the password of the dashboard at `/stats`; defaults to `password` in
+    /// the state directory, which is created with a random password if it is missing.
+    pub password_file: Option<PathBuf>,
     /// Whether secrets in requests, such as API keys, are replaced by placeholders of
     /// the same format before they reach a provider, and put back in the answers.
     #[serde(default = "yes")]
@@ -376,6 +379,13 @@ impl Config {
         let configured = self.clients.get(client).and_then(|c| c.key_file.clone());
         configured.unwrap_or_else(|| state_dir().join("keys").join(client))
     }
+
+    /// The file with the password of the dashboard.
+    pub fn password_file(&self) -> PathBuf {
+        self.password_file
+            .clone()
+            .unwrap_or_else(|| state_dir().join("password"))
+    }
 }
 
 /// `$XDG_CONFIG_HOME/slopfarm/config.toml`, then `/etc/slopfarm/config.toml`.
@@ -572,6 +582,7 @@ mod tests {
         let config = Config::parse("[clients.alice]", Source::Builtin).unwrap();
         assert!(config.database_path().ends_with("slopfarm/slopfarm.db"));
         assert!(config.key_file("alice").ends_with("slopfarm/keys/alice"));
+        assert!(config.password_file().ends_with("slopfarm/password"));
         let day = Duration::from_secs(86_400);
         let retention = Retention {
             records: None,

@@ -49,6 +49,8 @@ pub struct Setup {
     pub hide_secrets: bool,
     /// Where metrics, logs and traces go over OTLP, if anywhere.
     pub otlp: Option<String>,
+    /// The file with the password of the dashboard.
+    pub password_file: String,
 }
 
 /// What models cost, in USD per million tokens.

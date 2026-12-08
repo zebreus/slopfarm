@@ -138,6 +138,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                     code { "{otlp}" }
                     " over OTLP."
                 }
+                " The password of this page is in "
+                code { "{setup.password_file}" }
+                "."
             }
         }
     }
