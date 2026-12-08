@@ -235,6 +235,11 @@ impl Provider {
             .unwrap_or_else(|| slopfarm_upstream::Dialect::detect(&self.base_url))
     }
 
+    /// Whether the provider is on a plan: with `plan = true` or a `plan_price`.
+    pub fn on_plan(&self) -> bool {
+        self.plan || self.plan_price.is_some()
+    }
+
     /// What the provider supports: what its dialect supports, adjusted by `lacks` and
     /// `supports`.
     pub fn capabilities(&self) -> slopfarm_upstream::Capabilities {

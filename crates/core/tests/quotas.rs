@@ -179,6 +179,31 @@ async fn failing_targets_cool_down() {
     );
 }
 
+/// A target that cools down is tried when the targets before it are skipped.
+#[tokio::test]
+async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
+    let (base, router) = (serve(flaky()).await, serve(openrouter(false)).await);
+    let config = format!(
+        r#"
+        [providers.mock]
+        base_url = "{base}"
+        [providers.router]
+        base_url = "{router}"
+        dialect = "openrouter"
+        [aliases]
+        old = ["mock/gone", "router/x:free"]
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    // The free models are used up, and the gone model cools down after the first request.
+    setup.limits.status().await;
+    setup.complete("old", false).await;
+    let again = setup.complete("old", false).await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND, "the gone model is tried again");
+    let attempts: Vec<_> = setup.records().await.iter().map(|r| r.attempts).collect();
+    assert_eq!(attempts, [1, 1]);
+}
+
 /// An OpenCode Go account with 40% of its 5 hours used, and two models.
 fn go() -> Router {
     let meter = |percent: u32| json!({"status": "ok", "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});

@@ -310,7 +310,11 @@ fn catalog(
             let points = rating.map_or(0.0, |r| r.points);
             let over = |score: f64| floor.is_none_or(|floor| score + points >= floor);
             if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| benchmark.intelligence.is_some_and(over)) {
-                candidates.push(seller.priced(offer, name, benchmark, effort, rating));
+                // A rating's effort runs like a measured one.
+                let rated = rating
+                    .and_then(|r| r.effort.clone())
+                    .and_then(|effort| runs(&Some(effort)));
+                candidates.push(seller.priced(offer, name, benchmark, rated.unwrap_or(effort), rating));
             }
         }
     }
@@ -346,7 +350,7 @@ impl Seller {
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
-            effort: rating.and_then(|r| r.effort.clone()).or(effort),
+            effort,
             efforts: offer.efforts.clone(),
             tier,
             rates,
@@ -1426,6 +1430,14 @@ mod tests {
         };
         assert_eq!(targets(-2.0), ["ablitron/kimi-k3.1-pro"]);
         assert_eq!(targets(9.0), ["ablitron/ablitron-pro", "ablitron/kimi-k3.1-pro"]);
+
+        let mut seller = seller;
+        seller.offers[0].efforts = Some(vec![ReasoningEffort::Low, ReasoningEffort::Medium]);
+        assert_eq!(
+            catalog(&benchmarks, &high, None, std::slice::from_ref(&seller))[0].effort,
+            Some(ReasoningEffort::Medium),
+            "a rating's effort runs at the nearest that the provider takes"
+        );
     }
 
     #[test]

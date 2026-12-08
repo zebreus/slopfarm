@@ -18,7 +18,8 @@ use crate::{Error, Normalize};
 ///
 /// The stream ends after `data: [DONE]` or the end of the body, and after the first
 /// error. It fails with [`Error::Stalled`] when the provider sends nothing for the
-/// idle timeout. Dropping it cancels the upstream request.
+/// idle timeout, and with [`Error::Empty`] when it ends before its first chunk. Dropping
+/// it cancels the upstream request.
 pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 
 /// The chunks of a response that streams server-sent events.
@@ -31,6 +32,8 @@ pub(crate) struct EventStream<T: Normalize> {
     /// What normalization remembers across chunks.
     normal: T::State,
     track: Track,
+    /// Whether a chunk or an error came.
+    yielded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,7 @@ impl<T: Normalize> EventStream<T> {
             state: State::Open,
             normal: T::State::default(),
             track,
+            yielded: false,
         }
     }
 }
@@ -58,6 +62,15 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
     type Item = Result<T, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let next = ready!(self.as_mut().poll_event(cx));
+        let empty = next.is_none() && !self.yielded;
+        self.yielded = true;
+        Poll::Ready(if empty { Some(Err(Error::Empty)) } else { next })
+    }
+}
+
+impl<T: DeserializeOwned + Normalize + Unpin> EventStream<T> {
+    fn poll_event(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<T, Error>>> {
         let Self {
             body,
             decoder,
@@ -66,6 +79,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
             state,
             normal,
             track,
+            ..
         } = &mut *self;
         loop {
             let event = match state {

@@ -31,6 +31,9 @@ pub enum Error {
     /// The endpoint stopped sending in the middle of a stream for the idle timeout.
     #[error("the upstream stream stalled")]
     Stalled,
+    /// The endpoint ended a stream before its first chunk.
+    #[error("the upstream stream ended without an answer")]
+    Empty,
     /// The request uses a feature that the endpoint lacks; nothing was sent.
     #[error("the upstream endpoint does not support {0}")]
     Unsupported(crate::Feature),

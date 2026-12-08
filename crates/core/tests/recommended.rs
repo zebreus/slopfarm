@@ -162,7 +162,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let config = format!(
         r#"{aa}
         [artificial_analysis.ratings]
-        "ablitron-pro" = {{ like = "glm-5.3", points = -2, effort = "high" }}
+        "ablitron-pro" = {{ like = "glm-5.3", points = -4, effort = "high" }}
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
         "muse-spark-9" = {{ points = -5 }}
         [providers.go-1]
@@ -669,8 +669,8 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         assert_eq!(answer["model"], model, "{answer}");
         costs.push(answer["usage"]["cost"].as_f64().unwrap());
     }
-    // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: not over 30, but the other
-    // routing model takes any score. It runs at its rating's effort. Ablitron Core has no
+    // Ablitron Pro scores like GLM-5.3 at max, 32, less 4: under the floor of 29, but the
+    // other routing model takes any score. It runs at its rating's effort. Ablitron Core has no
     // score.
     assert_eq!(
         got(&setup.mock),
@@ -692,7 +692,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
             )
         })
         .collect();
-    assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -2", 30.0)]);
+    assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -4", 28.0)]);
     assert_eq!(
         status.errors,
         [

@@ -108,16 +108,12 @@ pub(crate) fn plan<E: Emulate>(
     }
     let lacks = |feature| !capabilities.supports(feature);
     let structured = used.contains(&Feature::StructuredStreaming) && lacks(Feature::StructuredStreaming);
-    if stream && (lacks(Feature::Streaming) || structured) {
-        if lacks(Feature::WholeAnswers) {
-            return Err(Feature::Streaming);
-        }
+    // The gateway streams a whole answer, or assembles a stream, where the provider can
+    // answer the other way; what it cannot answer is refused below.
+    if stream && (lacks(Feature::Streaming) || structured) && !lacks(Feature::WholeAnswers) {
         plan.mode = Mode::Chunked;
     }
-    if !stream && lacks(Feature::WholeAnswers) {
-        if lacks(Feature::Streaming) {
-            return Err(Feature::WholeAnswers);
-        }
+    if !stream && lacks(Feature::WholeAnswers) && !lacks(Feature::Streaming) {
         plan.mode = Mode::Assembled;
     }
     let mut adapted = request.clone();
@@ -1138,6 +1134,19 @@ mod tests {
         assert_eq!(
             super::plan(&plain, &Capabilities::without([WholeAnswers, Streaming]), false).unwrap_err(),
             WholeAnswers
+        );
+        let structured: ChatRequest = serde_json::from_value(json!({"model": "m",
+            "messages": [{"role": "user", "content": "hi"}], "response_format": {"type": "json_object"}}))
+        .unwrap();
+        assert_eq!(
+            super::plan(
+                &structured,
+                &Capabilities::without([StructuredStreaming, WholeAnswers]),
+                true
+            )
+            .unwrap_err(),
+            StructuredStreaming,
+            "the provider streams, but not structured output"
         );
     }
 

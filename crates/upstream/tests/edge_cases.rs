@@ -55,6 +55,13 @@ async fn silent_stream_stalls() {
 }
 
 #[tokio::test]
+async fn a_stream_without_chunks_fails() {
+    let client = connect(chat(post(|| async { sse([": ping\n\n", "data: [DONE]\n\n"]) }))).await;
+    let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
+    assert!(matches!(chunks.as_slice(), [Err(Error::Empty)]), "{chunks:?}");
+}
+
+#[tokio::test]
 async fn comments_keep_a_stream_alive() {
     let client = connect(chat(post(|| async {
         let pings = futures_util::stream::unfold(0, |n| async move {

@@ -180,7 +180,7 @@ impl State {
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
-                    plan: p.plan,
+                    plan: p.on_plan(),
                     routing_models: (p.routing_models.iter())
                         .filter(|m| routers.iter().any(|router| router.model() == **m))
                         .map(|m| m.name().into())
@@ -472,12 +472,12 @@ async fn benchmarks_view(benchmarks: &Benchmarks, now: SystemTime) -> Benchmarks
 mod tests {
     use super::*;
 
-    /// The Providers card names only the routing models that exist: none without the
-    /// benchmarks.
+    /// The Providers card names only the routing models that exist, none without the
+    /// benchmarks, and marks the providers on a plan.
     #[tokio::test]
-    async fn providers_show_the_routing_models_that_exist() {
+    async fn providers_show_their_plans_and_the_routing_models_that_exist() {
         let dir = std::env::temp_dir().join(format!("slopfarm-server-test-{}", std::process::id()));
-        let providers = "[providers.a]\nbase_url = \"http://a/v1\"\n\
+        let providers = "[providers.a]\nbase_url = \"http://a/v1\"\nplan_price = 55\n\
                          [providers.b]\nbase_url = \"http://b/v1\"\nrouting_models = []\n";
         let benchmarks = format!("[artificial_analysis]\napi_key_file = \"{}/aa.key\"\n", dir.display());
         let recommended = vec!["slopfarm/recommended-option".to_owned()];
@@ -490,8 +490,10 @@ mod tests {
             let (journal, _) = store.journal(config.retention()).unwrap();
             let gateway = Gateway::new(&config, journal, store.clone()).unwrap();
             let state = State::new(&config, &Source::Builtin, store, &gateway);
-            let shown: Vec<_> = state.setup.providers.into_iter().map(|p| p.routing_models).collect();
-            assert_eq!(shown, [expected, vec![]], "{benchmarks}");
+            let shown: Vec<_> = (state.setup.providers.into_iter())
+                .map(|p| (p.plan, p.routing_models))
+                .collect();
+            assert_eq!(shown, [(true, expected), (false, vec![])], "{benchmarks}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

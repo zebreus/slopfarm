@@ -170,7 +170,7 @@ impl Gateway {
                     name: name.as_str().into(),
                     dialect: provider.dialect(),
                     multiplier: provider.cost_multiplier,
-                    plan: provider.plan || provider.plan_price.is_some(),
+                    plan: provider.on_plan(),
                     plan_price: provider.plan_price,
                     client,
                 }),
@@ -585,21 +585,14 @@ impl<E: Emulate> Generate<E> for Gateway {
         };
         ticket.throttle(pace.is_some());
 
-        let mut targets = targets.into_iter().peekable();
+        // Targets that failed recently go last, and only the first of them is tried, since
+        // things change upstream.
+        let now = SystemTime::now();
+        let (fresh, cooling): (Vec<_>, Vec<_>) =
+            (targets.into_iter()).partition(|target| self.cooldowns.of(&target.name(), now).is_none());
+        let mut targets = fresh.into_iter().chain(cooling.into_iter().take(1)).peekable();
         while let Some(next) = targets.next() {
             let target = next.name();
-            // A target that failed recently is skipped while another is left; the last
-            // one is tried, since things change upstream.
-            if targets.peek().is_some()
-                && let Some(cooldown) = self.cooldowns.of(&target, SystemTime::now())
-            {
-                tracing::info!(
-                    target,
-                    reason = cooldown.reason,
-                    "skipping a target that failed recently"
-                );
-                continue;
-            }
             self.prices.fetched().ready(&next.provider).await;
             let pricing = self.prices.pricing(&next.provider, &next.model);
             let uncounted = self.uncounted(&model, &next, &pricing);
@@ -1158,6 +1151,7 @@ pub(crate) fn upstream_error(error: slopfarm_upstream::Error) -> Error {
         Upstream::Unsupported(feature) => unsupported("of this model", feature),
         Upstream::Timeout => Error::gateway_timeout("the provider did not answer in time"),
         Upstream::Stalled => Error::gateway_timeout("the provider stopped sending"),
+        Upstream::Empty => Error::bad_gateway("the provider streamed no answer"),
         other => Error::bad_gateway(chain(&other)),
     }
 }

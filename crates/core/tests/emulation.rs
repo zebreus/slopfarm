@@ -386,7 +386,7 @@ async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
             json!([{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": url}}]);
         request("say", json!({"messages": [{"role": "user", "content": content}]}))
     };
-    json_of(setup.post(None, &with_image(format!("{images}/moved"))).await).await;
+    json_of(setup.post(None, &with_image(format!("{images}/old/moved"))).await).await;
     let (_, sent) = setup.mock.seen.last();
     assert_eq!(
         sent["messages"][0]["content"][1]["image_url"]["url"], "data:image/png;base64,iVBORyBmYWtl",

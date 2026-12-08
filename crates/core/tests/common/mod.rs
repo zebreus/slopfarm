@@ -53,7 +53,8 @@ impl Seen {
     }
 }
 
-/// Serves an image at `/a.png`, a redirect to it at `/moved` and a web page at `/page`;
+/// Serves an image at `/a.png`, a relative redirect to it at `/old/moved` and a web page
+/// at `/page`;
 /// the base URL.
 pub async fn serve_images() -> String {
     use axum::routing::get;
@@ -63,8 +64,8 @@ pub async fn serve_images() -> String {
             get(|| async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG fake"[..]) }),
         )
         .route(
-            "/moved",
-            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/a.png")]) }),
+            "/old/moved",
+            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "../a.png")]) }),
         )
         .route(
             "/page",
