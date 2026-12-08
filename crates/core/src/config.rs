@@ -94,6 +94,12 @@ pub struct ArtificialAnalysis {
     /// list, like one that it does; of models that it lists, corrections of their scores.
     #[serde(default)]
     pub ratings: BTreeMap<String, Rating>,
+    /// The score that the models of `slopfarm/recommended-option` must have more than at
+    /// their best setting; 30 if not set.
+    #[serde(default = "score_floor")]
+    pub score_floor: f64,
+    /// A score that the routing models pick models near more often, if set.
+    pub score_preference: Option<f64>,
 }
 
 /// A model rated like one that Artificial Analysis lists: at that model's settings, with
@@ -419,6 +425,10 @@ fn info() -> String {
     "info".into()
 }
 
+fn score_floor() -> f64 {
+    30.0
+}
+
 fn recommended() -> Vec<RoutingModel> {
     vec![RoutingModel::Recommended]
 }
@@ -490,7 +500,11 @@ mod tests {
             examples.providers["ollama"].dialect(),
             slopfarm_upstream::Dialect::Ollama
         );
-        assert_eq!(examples.artificial_analysis.unwrap().ratings.len(), 2);
+        let aa = examples.artificial_analysis.unwrap();
+        assert_eq!(
+            (aa.ratings.len(), aa.score_floor, aa.score_preference),
+            (2, 30.0, Some(45.0))
+        );
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.clients["alice"].models.len(), 3);
     }

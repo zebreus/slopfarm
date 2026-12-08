@@ -181,6 +181,8 @@ impl Gateway {
             prices: prices.clone(),
             benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()),
             ratings: aa.ratings.clone(),
+            floor: aa.score_floor,
+            preference: aa.score_preference,
             quotas: quotas.clone(),
             budgets: budgets.clone(),
             cooldowns: cooldowns.clone(),

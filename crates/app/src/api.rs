@@ -134,6 +134,8 @@ pub struct RecommendedView {
     pub name: String,
     /// The Intelligence Index that its models score more than; `None` for any score.
     pub floor: Option<f64>,
+    /// The score that models near are picked more often at, if set.
+    pub preference: Option<f64>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
     /// Why providers' model lists or the benchmarks could not be read.

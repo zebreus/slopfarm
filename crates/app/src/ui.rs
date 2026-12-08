@@ -345,6 +345,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
     let over = view.floor.map_or(String::new(), |floor| format!(" over {floor}"));
+    let near = (view.preference).map_or(String::new(), |score| {
+        format!(" A model's chance grows near the preferred score of {score}: to twice at it, and little beyond 5 points from it.")
+    });
     rsx! {
         section { class: "card",
             h2 { "{view.name}" }
@@ -353,7 +356,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest first for the request. "
                 "A request is expected to cost its input at the price of cached input, since a conversation keeps its model, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
-                "A new conversation gets one at random of the first group that can answer: of free ones, one with the top score; of the others, each by a chance that falls with the square of how many times the cheapest it costs, and again with that of how many times it costs the cheapest of its provider's that scores as high. "
+                "A new conversation gets one at random of the first group that can answer: of free ones, one with the top score; of the others, each by a chance that falls with how many times the cheapest it costs, hardly for a little more, to half for twice as much, and with the square of it beyond; and again with how many times it costs the cheapest of its provider's that scores as high.{near} "
                 "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -5. "

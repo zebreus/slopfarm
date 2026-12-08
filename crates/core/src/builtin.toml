@@ -130,22 +130,26 @@ base_url = "http://127.0.0.1:11434/v1"
 # listed, with values scaled through later changes of the index.
 # With them, routing models pick for each conversation one of the models of the
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
-# score at their best setting: over 40 for `slopfarm/recommended-option`, anything for
-# `slopfarm/dangerously-skip-refusals`. Free ones come first, the best score first; then
-# those on a plan, then those paid by use, the cheaper the likelier for the request: its
-# input at the price of cached input, and an answer as long as the model's answers of the
-# last 7 days on average, at the price of output. A model's chance falls with the square
-# of how many times the cheapest it costs, and again with that of how many times it costs
-# the cheapest of its provider's that scores as high. A model's best setting is the one
-# that Artificial Analysis measured with the highest score, of those its provider can
-# run. A model runs there, at the nearest effort its provider takes, unless the request
-# asks for an effort: then at that one, or the nearest its provider takes. Model names
-# match without the date of a version. Downstream budgets of a routing model count
-# what answers cost, and those of a free model at its list price; answers report that as
-# their cost.
+# score at their best setting: over `score_floor` for `slopfarm/recommended-option`,
+# anything for `slopfarm/dangerously-skip-refusals`. Free ones come first, the best
+# score first; then those on a plan, then those paid by use, the cheaper the likelier
+# for the request: its input at the price of cached input, and an answer as long as the
+# model's answers of the last 7 days on average, at the price of output. A model's
+# chance falls with how many times the cheapest it costs: hardly for a little more, to
+# half for twice as much, and with the square of it beyond; and again with how many
+# times it costs the cheapest of its provider's that scores as high. With
+# `score_preference`, it grows near that score: to twice at it, and little beyond 5
+# points from it. A model's best setting is the one that Artificial Analysis measured
+# with the highest score, of those its provider can run. A model runs there, at the
+# nearest effort its provider takes, unless the request asks for an effort: then at that
+# one, or the nearest its provider takes. Model names match without the date of a
+# version. Downstream budgets of a routing model count what answers cost, and those of a
+# free model at its list price; answers report that as their cost.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"
+# score_floor = 30       # default: 30
+# score_preference = 45  # default: none
 # A model that Artificial Analysis does not list counts for the routing models if it is
 # rated like one it lists: at that model's settings, at its own price, and with `points`
 # added to its score. With `effort`, it runs at that effort unless the request asks for

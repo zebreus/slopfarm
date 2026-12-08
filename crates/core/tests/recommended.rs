@@ -358,9 +358,9 @@ async fn a_used_up_account_leaves_the_other() {
     assert_eq!(
         states,
         [
-            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high.
-            ("go-2/kimi-k3.1-pro".into(), true, 87.0),
-            ("go-2/minimax-m4".into(), true, 13.0),
+            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.73 of 0.73.
+            ("go-2/kimi-k3.1-pro".into(), true, 65.0),
+            ("go-2/minimax-m4".into(), true, 35.0),
             // Until the end of 2098, then until the budget's day is over.
             ("go-1/kimi-k3.1-pro".into(), false, 0.0),
             ("go-1/minimax-m4".into(), false, 0.0),
@@ -596,7 +596,8 @@ async fn long_inputs_are_refused_before_any_provider() {
 }
 
 #[tokio::test]
-async fn without_models_over_40_nothing_answers() {
+async fn without_models_over_the_floor_nothing_answers() {
+    // Small Model scores 30, not over the floor of 30.
     let setup = setup(
         json!([benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1))]),
         &[],
@@ -612,6 +613,24 @@ async fn without_models_over_40_nothing_answers() {
     let records = setup.records().await;
     let refused = &records[0];
     assert_eq!((refused.status, &*refused.provider, refused.attempts), (503, "", 0));
+}
+
+#[tokio::test]
+async fn the_floor_and_the_preferred_score_are_set() {
+    let small = benchmark("Small Model", "small-model", 30.0, 0.1, (0.1, 0.1));
+    let (dir, aa) = artificial_analysis(json!([small])).await;
+    let seen = Seen::default();
+    let go = serve(go("go-1", false, seen.clone())).await;
+    let config = format!(
+        "{aa}score_floor = 25\nscore_preference = 45\n\
+        [providers.go-1]\nbase_url = \"{}/inference/go/openai/v1\"\ndialect = \"opencode\"\n",
+        go.trim_end_matches("/v1"),
+    );
+    let setup = Setup::new(seen, dir, &config).await;
+    let response = setup.post(None, &ask("one", None)).await;
+    assert_eq!(json(response).await["model"], "small-model", "30 is over 25");
+    let router = setup.router(RECOMMENDED);
+    assert_eq!((router.floor(), router.preference()), (Some(25.0), Some(45.0)));
 }
 
 #[tokio::test]
@@ -649,7 +668,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         assert_eq!(answer["model"], model, "{answer}");
         costs.push(answer["usage"]["cost"].as_f64().unwrap());
     }
-    // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: not over 40, but the other
+    // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: not over 30, but the other
     // routing model takes any score. It runs at its rating's effort. Ablitron Core has no
     // score.
     assert_eq!(

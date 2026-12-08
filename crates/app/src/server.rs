@@ -392,7 +392,8 @@ impl State {
         let usage = self.store.targets(model.name(), day).await?;
         Ok(RecommendedView {
             name: model.name().into(),
-            floor: model.floor(),
+            floor: recommender.floor(),
+            preference: recommender.preference(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),

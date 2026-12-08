@@ -1,7 +1,8 @@
 //! The routing models `slopfarm/recommended-option` and
 //! `slopfarm/dangerously-skip-refusals`. Each picks among the models of the providers
-//! that name it, of those that Artificial Analysis scores at their best setting: over 40
-//! for the recommended option, whatever the score for the other. It picks a free one
+//! that name it, of those that Artificial Analysis scores at their best setting: over a
+//! floor, 30 by default, for the recommended option, whatever the score for the other.
+//! It picks a free one
 //! before one on a plan before one paid by use. Free ones go by score, since free tiers
 //! limit requests, not tokens; the others by what a request is expected to cost: its input
 //! at the provider's price for cached input, and an answer as long as the model's answers
@@ -13,7 +14,8 @@
 //! one, or the nearest its provider takes.
 //! A conversation keeps its model while the provider's prompt cache lasts; after that it
 //! gets a new pick at random, by a chance that falls with how much more a model costs
-//! than the cheapest, and than the cheapest of its provider's that scores as high.
+//! than the cheapest, and than the cheapest of its provider's that scores as high, and
+//! that grows near a preferred score if one is set.
 //! Requests take at most 350,000 tokens of input. Answers name the model the same
 //! whichever provider answers, and count against the routing model's budgets what they
 //! cost; a free model's at its list price. Each routing model has its own catalog and
@@ -62,14 +64,6 @@ impl RoutingModel {
             Self::SkipRefusals => "slopfarm/dangerously-skip-refusals",
         }
     }
-
-    /// The Intelligence Index that its models must score more than; `None` for any score.
-    pub fn floor(self) -> Option<f64> {
-        match self {
-            Self::Recommended => Some(40.0),
-            Self::SkipRefusals => None,
-        }
-    }
 }
 
 /// The most tokens of input a request may take; models must take at least as many.
@@ -77,8 +71,8 @@ const MAX_INPUT_TOKENS: u64 = 350_000;
 /// How long a conversation keeps its model after its last request: the shortest common
 /// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
 const PINNED: Duration = Duration::from_secs(5 * 60);
-/// How steeply the chance of a model to be picked falls with how much more it costs.
-const FALLOFF: i32 = 2;
+/// How many points from the preferred score a model's chance still grows by much.
+const NEAR: f64 = 5.0;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// What an image, audio or file part counts as, in tokens.
@@ -429,13 +423,25 @@ fn order(
     ordered
 }
 
+/// How a model's chance falls when it costs `times` as much as another: hardly for a
+/// little more, to half for twice as much, and with the square of it beyond.
+fn falloff(times: f64) -> f64 {
+    1.0 / (1.0 + (times - 1.0).powi(2))
+}
+
+/// How a model's chance grows with its score near the preferred one, if one is set: to
+/// twice at it, and little beyond 5 points from it.
+fn preferred(score: f64, preference: Option<f64>) -> f64 {
+    preference.map_or(1.0, |preference| 1.0 + (-((score - preference) / NEAR).powi(2)).exp())
+}
+
 /// The chance of each ordered candidate that a new conversation with `tokens` of input
 /// gets it: only those that can answer, of the first tier, have one. Free ones with the
-/// top score are equally likely. Of the others, a model's chance falls with the square of
-/// how many times the cheapest it costs, and again with the square of how many times it
-/// costs the cheapest model of its provider that scores as high: models off their
-/// provider's frontier of score and cost are poor value.
-fn chances(ordered: &[(&Candidate, Usability)], tokens: u64) -> Vec<f64> {
+/// top score are equally likely. Of the others, a model's chance falls with how many
+/// times the cheapest it costs, and again with how many times it costs the cheapest model
+/// of its provider that scores as high, since models off their provider's frontier of
+/// score and cost are poor value; and it grows near the `preference`.
+fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<f64>) -> Vec<f64> {
     let Some((first, Usability::Usable)) = ordered.first() else {
         return vec![0.0; ordered.len()];
     };
@@ -449,10 +455,10 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64) -> Vec<f64> {
                 .filter(|(other, _)| other.provider == c.provider && other.intelligence >= c.intelligence)
                 .filter_map(|(other, _)| expected(other, tokens))
                 .fold(cost, f64::min);
-            (cheapest * frontier / (cost * cost)).powi(FALLOFF)
+            falloff(cost / cheapest) * falloff(cost / frontier) * preferred(c.intelligence, preference)
         }
         // Free of cost, or without prices like the cheapest.
-        (_, cost, cheapest) => one_if(cost == cheapest),
+        (_, cost, cheapest) => one_if(cost == cheapest) * preferred(c.intelligence, preference),
     };
     let weights: Vec<f64> = (ordered.iter())
         .map(|pair| if picks(&pair) { weight(pair.0) } else { 0.0 })
@@ -468,12 +474,13 @@ fn rank<'a>(
     candidates: &'a [Candidate],
     usability: impl Fn(&Candidate) -> Usability,
     tokens: u64,
+    preference: Option<f64>,
     pinned: Option<&str>,
     random: u64,
 ) -> Vec<&'a Candidate> {
     let ordered = order(candidates, usability, tokens);
     let mut left = random as f64 / u64::MAX as f64;
-    let picked = (chances(&ordered, tokens).into_iter()).position(|chance| {
+    let picked = (chances(&ordered, tokens, preference).into_iter()).position(|chance| {
         left -= chance;
         left < 0.0
     });
@@ -548,8 +555,12 @@ pub struct Recommender(Arc<Inner>);
 pub(crate) struct Shared {
     pub(crate) prices: Prices,
     pub(crate) benchmarks: Benchmarks,
-    /// Ratings of models that Artificial Analysis does not score, by model name.
+    /// Ratings of models, by model name.
     pub(crate) ratings: BTreeMap<String, Rating>,
+    /// The score that the recommended option's models must have more than.
+    pub(crate) floor: f64,
+    /// A score that models near are picked more often at, if set.
+    pub(crate) preference: Option<f64>,
     pub(crate) quotas: Arc<Quotas>,
     pub(crate) budgets: Arc<Budgets>,
     pub(crate) cooldowns: Arc<Cooldowns>,
@@ -622,6 +633,20 @@ impl Recommender {
         self.0.model
     }
 
+    /// The score that its models must have more than at their best setting: the configured
+    /// floor for the recommended option; `None` for any score.
+    pub fn floor(&self) -> Option<f64> {
+        match self.0.model {
+            RoutingModel::Recommended => Some(self.0.shared.floor),
+            RoutingModel::SkipRefusals => None,
+        }
+    }
+
+    /// The score that models near are picked more often at, if set.
+    pub fn preference(&self) -> Option<f64> {
+        self.0.shared.preference
+    }
+
     /// Its entry in the model list, with the input it takes.
     pub(crate) fn listed(&self) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
@@ -655,12 +680,13 @@ impl Recommender {
             &candidates,
             |c| self.usability(c, now),
             tokens,
+            self.preference(),
             pinned.as_deref(),
             getrandom::u64().unwrap_or_default(),
         );
         let Some(first) = ranked.first() else {
             let errors = lock(&self.0.catalog).errors.join("; ");
-            let over = (self.0.model.floor()).map_or(String::new(), |floor| format!(" over {floor}"));
+            let over = self.floor().map_or(String::new(), |floor| format!(" over {floor}"));
             let message =
                 format!("no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens. {errors}");
             return Err(
@@ -696,7 +722,7 @@ impl Recommender {
         let now = SystemTime::now();
         let tokens = self.0.tokens.load(Atomic::Relaxed);
         let ordered = order(&candidates, |c| self.usability(c, now), tokens);
-        let chances = chances(&ordered, tokens);
+        let chances = chances(&ordered, tokens, self.preference());
         let pins = self.0.pins.count(now);
         let catalog = lock(&self.0.catalog);
         Ok(RecommendedStatus {
@@ -865,7 +891,7 @@ impl Recommender {
                 }
             })
             .collect();
-        let mut candidates = catalog(&benchmarks.models, ratings, self.0.model.floor(), &sellers);
+        let mut candidates = catalog(&benchmarks.models, ratings, self.floor(), &sellers);
         // A budget of the routing model counts a free model at its list price; one without
         // is no candidate.
         candidates.retain(|c| c.tier != Tier::Free || c.price.is_some() || !budgeted);
@@ -1097,12 +1123,7 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         };
-        let mut candidates = catalog(
-            &benchmarks,
-            &BTreeMap::new(),
-            RoutingModel::Recommended.floor(),
-            &[go, minimax, router],
-        );
+        let mut candidates = catalog(&benchmarks, &BTreeMap::new(), Some(40.0), &[go, minimax, router]);
         for candidate in &mut candidates {
             candidate.answer = 1000.0;
         }
@@ -1242,15 +1263,9 @@ mod tests {
                 ],
             ),
         ];
-        let best: Vec<_> = (catalog(
-            &benchmarks,
-            &BTreeMap::new(),
-            RoutingModel::Recommended.floor(),
-            &sellers,
-        )
-        .into_iter())
-        .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
-        .collect();
+        let best: Vec<_> = (catalog(&benchmarks, &BTreeMap::new(), Some(40.0), &sellers).into_iter())
+            .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
+            .collect();
         let setting = |target: &str, effort: Option<&str>, benchmark: &str| {
             (target.to_owned(), effort.map(Into::into), benchmark.to_owned())
         };
@@ -1272,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn each_routing_model_takes_the_scores_over_its_floor() {
+    fn routing_models_take_the_scores_over_their_floor() {
         let benchmarks = [
             benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4)),
             Benchmark {
@@ -1289,21 +1304,13 @@ mod tests {
                 offer("unscored", Some((1.0, 1.0)), None, None),
             ],
         };
-        let targets = |model: RoutingModel| {
-            let candidates = catalog(
-                &benchmarks,
-                &BTreeMap::new(),
-                model.floor(),
-                std::slice::from_ref(&seller),
-            );
+        let targets = |floor| {
+            let candidates = catalog(&benchmarks, &BTreeMap::new(), floor, std::slice::from_ref(&seller));
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
         };
-        assert!(targets(RoutingModel::Recommended).is_empty(), "32 is not over 40");
-        assert_eq!(
-            targets(RoutingModel::SkipRefusals),
-            ["p/glm-5.3"],
-            "whatever the score, but not without one"
-        );
+        assert!(targets(Some(40.0)).is_empty(), "32 is not over 40");
+        assert_eq!(targets(Some(30.0)), ["p/glm-5.3"]);
+        assert_eq!(targets(None), ["p/glm-5.3"], "whatever the score, but not without one");
     }
 
     #[test]
@@ -1449,11 +1456,11 @@ mod tests {
     #[test]
     fn free_comes_first_then_plans_then_usage_cheapest_first() {
         let candidates = today();
-        let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 9, u64::MAX - 1_000_000];
+        let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
         assert_eq!(
-            targets(rank(&candidates, all_usable, 0, None, 0)),
+            targets(rank(&candidates, all_usable, 0, None, None, 0)),
             [
                 "router/lab/free-two:free",
                 "router/lab/free-one:free",
@@ -1467,15 +1474,15 @@ mod tests {
 
         // Free tiers limit requests, not tokens: the free model that scores best is the best.
         let picks: Vec<_> = (randoms.iter())
-            .map(|random| rank(&candidates, all_usable, 0, None, *random)[0].target())
+            .map(|random| rank(&candidates, all_usable, 0, None, None, *random)[0].target())
             .collect();
         assert!(picks.iter().all(|t| t == "router/lab/free-two:free"), "{picks:?}");
 
         // Without the free models, the plans: the cheaper, the likelier.
         let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.tier != Tier::Free).collect();
-        let chances_for = |paid: &[Candidate], usability: &dyn Fn(&Candidate) -> Usability, tokens| {
+        let chances_for = |paid: &[Candidate], usability: &dyn Fn(&Candidate) -> Usability, tokens, preference| {
             let ordered = order(paid, usability, tokens);
-            let chances = chances(&ordered, tokens);
+            let chances = chances(&ordered, tokens, preference);
             assert!((chances.iter().sum::<f64>() - 1.0).abs() < 1e-12);
             (ordered.iter().zip(chances))
                 .filter(|(_, chance)| *chance > 0.0)
@@ -1483,20 +1490,21 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let chance = |target: &str, chance: f64| (target.to_owned(), chance);
-        // MiniMax costs 0.00062 USD, Go's Kimi 0.00167: 2.7 times, for a weight of 0.138.
-        // Go's MiniMax-M4 costs 0.00207: 3.3 times the cheapest, and 1.24 times Go's Kimi,
-        // which scores as high, for 0.0585. Gemini 4 Argon costs 21.5 times the cheapest.
+        // MiniMax costs 0.00062 USD, Go's Kimi 0.00167: 2.7 times, for a weight of 0.26.
+        // Go's MiniMax-M4 costs 0.00207: 3.3 times the cheapest, for 0.155, and 1.24 times
+        // Go's Kimi, which scores as high, for 0.95 of that. Gemini 4 Argon costs 21.5
+        // times the cheapest, for 0.0024.
         assert_eq!(
-            chances_for(&paid, &all_usable, 0),
+            chances_for(&paid, &all_usable, 0, None),
             [
-                chance("minimax/MiniMax-M4", 0.834),
-                chance("go/kimi-k3.1-pro", 0.115),
-                chance("go/minimax-m4", 0.049),
+                chance("minimax/MiniMax-M4", 0.71),
+                chance("go/kimi-k3.1-pro", 0.184),
+                chance("go/minimax-m4", 0.104),
                 chance("go/gemini-4-argon", 0.002),
             ]
         );
         let picks: Vec<_> = (randoms.iter())
-            .map(|random| rank(&paid, all_usable, 0, None, *random)[0].target())
+            .map(|random| rank(&paid, all_usable, 0, None, None, *random)[0].target())
             .collect();
         assert_eq!(
             picks,
@@ -1510,10 +1518,10 @@ mod tests {
         // With much input, the cheapest cached input counts most: 300,000 tokens cost 0.01
         // USD on Go's Kimi, 0.048 on MiniMax.
         assert_eq!(
-            chances_for(&paid, &all_usable, 300_000),
+            chances_for(&paid, &all_usable, 300_000, None),
             [
-                chance("go/kimi-k3.1-pro", 0.945),
-                chance("minimax/MiniMax-M4", 0.054),
+                chance("go/kimi-k3.1-pro", 0.917),
+                chance("minimax/MiniMax-M4", 0.083),
                 chance("go/minimax-m4", 0.0),
                 chance("go/gemini-4-argon", 0.0),
             ]
@@ -1536,26 +1544,56 @@ mod tests {
             },
             _ => Usability::Usable,
         };
+        // Go's MiniMax-M4 costs 1.24 times Kimi, which scores as high: 0.95 of 0.95.
+        // Gemini 4 Argon costs 8 times as much: 0.02.
         assert_eq!(
-            chances_for(&two, &used_up, 0),
+            chances_for(&two, &used_up, 0, None),
             [
-                chance("go-2/kimi-k3.1-pro", 0.41),
-                chance("go/kimi-k3.1-pro", 0.41),
-                chance("go/minimax-m4", 0.173),
-                chance("go/gemini-4-argon", 0.006),
+                chance("go-2/kimi-k3.1-pro", 0.343),
+                chance("go/kimi-k3.1-pro", 0.343),
+                chance("go/minimax-m4", 0.307),
+                chance("go/gemini-4-argon", 0.007),
             ]
         );
-        let ranked = targets(rank(&two, used_up, 0, Some("go/gemini-4-argon"), 0));
+        // Preferring 51, Gemini 4 Argon counts twice, the others 4 points away 1.53 times.
+        assert_eq!(
+            chances_for(&two, &used_up, 0, Some(51.0)),
+            [
+                chance("go-2/kimi-k3.1-pro", 0.342),
+                chance("go/kimi-k3.1-pro", 0.342),
+                chance("go/minimax-m4", 0.306),
+                chance("go/gemini-4-argon", 0.009),
+            ]
+        );
+        let ranked = targets(rank(&two, used_up, 0, None, Some("go/gemini-4-argon"), 0));
         assert_eq!(ranked[0], "go/gemini-4-argon", "a conversation keeps its model");
         assert_eq!(
             ranked[ranked.len() - 2..],
             ["router/moonshotai/kimi-k3.1-pro", "minimax/MiniMax-M4"],
             "what cannot answer comes last, what can again soonest at the end"
         );
-        let ranked = targets(rank(&two, used_up, 0, Some("minimax/MiniMax-M4"), 0));
+        let ranked = targets(rank(&two, used_up, 0, None, Some("minimax/MiniMax-M4"), 0));
         assert_eq!(ranked[0], "go-2/kimi-k3.1-pro", "unless its model cannot answer");
-        let ranked = targets(rank(&paid, all_usable, 0, Some("router/moonshotai/kimi-k3.1-pro"), 0));
+        let ranked = targets(rank(
+            &paid,
+            all_usable,
+            0,
+            None,
+            Some("router/moonshotai/kimi-k3.1-pro"),
+            0,
+        ));
         assert_eq!(ranked[0], "minimax/MiniMax-M4", "or a cheaper tier can");
+    }
+
+    #[test]
+    fn chances_fall_with_cost_and_grow_near_the_preferred_score() {
+        let near = |x: f64, y: f64| (x - y).abs() < 1e-3;
+        assert!(near(falloff(1.0), 1.0) && near(falloff(1.2), 0.962) && near(falloff(1.6), 0.735));
+        assert!(near(falloff(2.0), 0.5) && near(falloff(3.0), 0.2) && near(falloff(11.0), 0.0099));
+        assert_eq!(preferred(30.0, None), 1.0);
+        assert!(near(preferred(45.0, Some(45.0)), 2.0));
+        assert!(near(preferred(40.0, Some(45.0)), 1.368) && near(preferred(50.0, Some(45.0)), 1.368));
+        assert!(near(preferred(35.0, Some(45.0)), 1.018));
     }
 
     #[test]

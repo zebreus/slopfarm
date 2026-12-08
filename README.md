@@ -307,8 +307,8 @@ api_key_file = "/run/secrets/artificial-analysis"
 With the benchmarks, slopfarm also offers routing models. Each picks among the models of
 the providers that name it in `routing_models`, of those that Artificial Analysis scores
 in its Intelligence Index at their best setting and that take 350,000 tokens of input:
-- `slopfarm/recommended-option` takes models that score over 40. It is the one a
-  provider names if `routing_models` is not set.
+- `slopfarm/recommended-option` takes models that score over `score_floor`, 30 by
+  default. It is the one a provider names if `routing_models` is not set.
 - `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of
   models that answer what others refuse, such as Ablitron's.
 
@@ -360,11 +360,20 @@ a conversation keeps its model, this decides only at a pick.
 
 A new conversation gets one at random, of the first group with a model that can answer.
 Of free models, each with the top score is as likely. Of the others, a model's chance
-falls with the square of how many times the cheapest it costs, and again with the square
-of how many times it costs the cheapest model of its provider that scores as high: its
-provider's frontier of score and cost. So a model that costs twice the cheapest gets a
-quarter of the cheapest's chance, and one that its provider has better and cheaper
-gets less still. A conversation keeps its model for 5 minutes after its last request,
+falls with how many times the cheapest it costs: hardly for a little more, to half for
+twice as much, to a fifth for three times, and with the square of it beyond. It falls
+again with how many times it costs the cheapest model of its provider that scores as
+high: its provider's frontier of score and cost. So models that cost about the same
+share the picks, and one that its provider has better and much cheaper gets few. With
+`score_preference`, a model's chance grows near that score: to twice at it, and little
+beyond 5 points from it.
+
+```toml
+[artificial_analysis]
+api_key_file = "/run/secrets/artificial-analysis"
+score_floor = 30
+score_preference = 45
+``` A conversation keeps its model for 5 minutes after its last request,
 unless a model of a cheaper group can answer again; after that it gets a new pick, so
 the load moves between models and accounts. 5 minutes is the shortest common life of a prompt cache; MiniMax
 keeps its cache longer. slopfarm tells conversations apart by `prompt_cache_key`, else
