@@ -1,6 +1,10 @@
 //! Logs to the systemd journal or stdout, and with an OTLP endpoint, metrics and logs to
 //! it too.
 
+use std::ffi::OsString;
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
+
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{ExporterBuildError, LogExporter, MetricExporter, WithExportConfig};
 use opentelemetry_sdk::Resource;
@@ -59,8 +63,8 @@ impl Otlp {
 pub fn init(filter: &str, otlp: Option<&str>) -> Result<Option<Otlp>, String> {
     let filter = EnvFilter::try_new(filter).map_err(|error| format!("invalid log filter {filter:?}: {error}"))?;
     let otlp = (otlp.map(Otlp::new).transpose()).map_err(|error| format!("cannot send OTLP: {error}"))?;
-    // systemd sets JOURNAL_STREAM when it connects stderr to the journal.
-    let journald = std::env::var_os("JOURNAL_STREAM").and_then(|_| tracing_journald::layer().ok());
+    let journal = to_journal(std::env::var_os("JOURNAL_STREAM"));
+    let journald = journal.then(tracing_journald::layer).and_then(Result::ok);
     let stdout = journald.is_none().then(tracing_subscriber::fmt::layer);
     tracing_subscriber::registry()
         .with(filter)
@@ -75,8 +79,20 @@ pub fn init(filter: &str, otlp: Option<&str>) -> Result<Option<Otlp>, String> {
     Ok(otlp)
 }
 
+/// Whether stderr is the stream to the journal that `stream`, the value of
+/// `JOURNAL_STREAM`, names: `<device>:<inode>`. A process that a service starts inherits
+/// the variable, but maybe not the stream.
+fn to_journal(stream: Option<OsString>) -> bool {
+    let stderr = std::io::stderr().as_fd().try_clone_to_owned().map(std::fs::File::from);
+    let Ok(stderr) = stderr.and_then(|stderr| stderr.metadata()) else {
+        return false;
+    };
+    stream.is_some_and(|stream| stream == format!("{}:{}", stderr.dev(), stderr.ino()).as_str())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
     use std::sync::{Arc, Mutex};
 
     use axum::Router;
@@ -86,7 +102,17 @@ mod tests {
     use opentelemetry::metrics::MeterProvider;
     use tracing_subscriber::layer::SubscriberExt;
 
-    use super::Otlp;
+    use super::{Otlp, to_journal};
+
+    #[test]
+    fn logs_go_to_the_journal_only_if_stderr_is_its_stream() {
+        let stderr = std::fs::metadata("/proc/self/fd/2").unwrap();
+        assert!(to_journal(Some(format!("{}:{}", stderr.dev(), stderr.ino()).into())));
+        assert!(!to_journal(Some(
+            format!("{}:{}", stderr.dev(), stderr.ino() + 1).into()
+        )));
+        assert!(!to_journal(None));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn metrics_and_logs_go_below_the_endpoint_but_not_opentelemetrys_own_logs() {
