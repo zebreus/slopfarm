@@ -42,7 +42,7 @@ self:
     assert machine.succeed(request.replace("fast", "nowhere/x") + f" -H 'Authorization: Bearer {bob}'") == "403"
     assert "fast" in machine.succeed("curl -sf http://127.0.0.1:8484/v1/models -H 'Authorization: Bearer alice-secret'")
     # The farm is open; the dashboard asks for the password that slopfarm created.
-    assert "organically harvested" in machine.succeed("curl -sf http://127.0.0.1:8484/")
+    assert "biologischem Anbau" in machine.succeed("curl -sf http://127.0.0.1:8484/")
     password = machine.succeed("cat /var/lib/slopfarm/password").strip()
     assert machine.succeed("stat -c %a /var/lib/slopfarm/password").strip() == "600"
     stats = "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8484/stats"
