@@ -58,8 +58,8 @@ pub struct Config {
     /// The log filter, such as `info` or `info,slopfarm_core=debug`.
     #[serde(default = "info")]
     pub log: String,
-    /// Where metrics and logs go over OTLP/HTTP, such as `http://127.0.0.1:4318`; below
-    /// it are `/v1/metrics` and `/v1/logs`.
+    /// Where metrics, logs and traces go over OTLP/HTTP, such as `http://127.0.0.1:4318`;
+    /// below it are `/v1/metrics`, `/v1/logs` and `/v1/traces`.
     #[serde(default, deserialize_with = "plain_http")]
     pub otlp: Option<url::Url>,
     /// Whether secrets in requests, such as API keys, are replaced by placeholders of

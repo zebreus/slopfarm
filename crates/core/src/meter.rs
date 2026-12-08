@@ -18,6 +18,7 @@ use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::metrics::Metrics;
 use crate::pricing::Pricing;
+use crate::trace::Trace;
 
 /// A request in progress. It completes its record when the request finishes, or
 /// when it is dropped because the consumer went away. It keeps the bodies on both
@@ -30,6 +31,8 @@ pub(crate) struct Ticket {
     /// The targets that failed recently, which each attempt's outcome updates.
     cooldowns: Arc<Cooldowns>,
     metrics: Metrics,
+    /// The spans of the request and of the attempt in progress.
+    trace: Trace,
     started: Instant,
     /// How the request counts against budgets, by the model it went to last.
     pricing: Pricing,
@@ -59,6 +62,7 @@ impl Ticket {
             budgets,
             cooldowns,
             metrics,
+            trace: Trace::new(&record),
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
@@ -90,6 +94,7 @@ impl Ticket {
             charged: None,
             exchanges: Vec::new(),
         });
+        self.trace.attempt(format!("{provider}/{model}"));
         self.pricing = pricing;
         self.routed = routed;
         let tape = self.journal.keeps_bodies().then(Tape::default);
@@ -113,6 +118,7 @@ impl Ticket {
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
+        self.trace.close(attempt);
         if attempt.status != http_499().as_u16() {
             let target = format!("{}/{}", attempt.provider, attempt.model);
             self.cooldowns.note(&target, result, SystemTime::now());
@@ -233,6 +239,7 @@ impl Ticket {
                 self.budgets.charge(Layer::Upstream, &target, finished, usd);
             }
         }
+        let _trace = self.trace.end(&record);
         let ms = |d: std::time::Duration| d.as_millis() as u64;
         tracing::info!(
             client = record.client.as_deref(),

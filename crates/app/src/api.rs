@@ -47,7 +47,7 @@ pub struct Setup {
     pub prices: Vec<PriceRow>,
     /// Whether secrets are hidden from providers.
     pub hide_secrets: bool,
-    /// Where metrics and logs go over OTLP, if anywhere.
+    /// Where metrics, logs and traces go over OTLP, if anywhere.
     pub otlp: Option<String>,
 }
 

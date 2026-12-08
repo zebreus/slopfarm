@@ -8,8 +8,8 @@ limits that providers report. A read-only dashboard shows the configuration, the
 budgets, the providers' limits and prices, benchmarks of models, what requests cost and
 the latest requests, with the providers they went to and their bodies on both sides. For
 each model, it shows how its tokens split into new input, cache reads, cache writes and
-output, and how fast and how reliably it answered. Its metrics and logs can go to
-Grafana, or anything else that takes OpenTelemetry.
+output, and how fast and how reliably it answered. Its metrics, logs and traces can go
+to Grafana, or anything else that takes OpenTelemetry.
 
 ## Use
 
@@ -141,7 +141,7 @@ creating the files it names.
 ```toml
 listen = "127.0.0.1:8484"
 log = "info"                                # a tracing filter
-otlp = "http://127.0.0.1:4318"              # metrics and logs over OTLP; default: none
+otlp = "http://127.0.0.1:4318"              # metrics, logs, traces over OTLP; default: none
 
 [database]
 keep_days = 90                              # default: keep records forever
@@ -541,21 +541,22 @@ At start, slopfarm runs those the database has not run yet, each in a transactio
 records them in the table `migrations`. It refuses a database that a newer slopfarm
 migrated further, so that going back to an older version cannot damage it.
 
-## Metrics and logs in Grafana
+## Metrics, logs and traces in Grafana
 
-With `otlp`, slopfarm sends its log lines and metrics over OTLP/HTTP to
-`<otlp>/v1/logs` and `<otlp>/v1/metrics`, as the service `slopfarm`: the log lines that
-pass the `log` filter each second, the metrics every 60 seconds, and what is left when
-it stops. `OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds, changes the interval of the
-metrics. A collector that takes both, such as
-[Grafana Alloy](https://grafana.com/docs/alloy/) or the OpenTelemetry Collector, passes
-the metrics on to Prometheus or Mimir and the logs to Loki. slopfarm speaks plain HTTP
+With `otlp`, slopfarm sends its log lines, metrics and traces over OTLP/HTTP to
+`<otlp>/v1/logs`, `<otlp>/v1/metrics` and `<otlp>/v1/traces`, as the service
+`slopfarm`: the log lines that pass the `log` filter each second, the traces every 5
+seconds, the metrics every 60 seconds, and what is left when it stops.
+`OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds, changes the interval of the metrics. A
+collector that takes all three, such as [Grafana Alloy](https://grafana.com/docs/alloy/)
+or the OpenTelemetry Collector, passes the metrics on to Prometheus or Mimir, the logs to
+Loki and the traces to Tempo. slopfarm speaks plain HTTP
 without authentication, so for Grafana Cloud, run the collector next to slopfarm.
 Requests never wait for the endpoint: if it cannot be reached, slopfarm logs why and
 drops what it could not send.
 
 To try it, [otel-lgtm](https://github.com/grafana/docker-otel-lgtm) runs Grafana with
-Prometheus, Loki and a collector in one container:
+Prometheus, Loki, Tempo and a collector in one container:
 
 ```sh
 docker run --rm -p 3000:3000 -p 4318:4318 grafana/otel-lgtm
@@ -566,6 +567,15 @@ logs as `{service_name="slopfarm"}`. Each request's line carries its fields, whi
 keeps as structured metadata: client, model, provider, upstream_model, stream, status,
 error, prompt_tokens, completion_tokens, cost, charged, throttled, ttft_ms and
 duration_ms; `{service_name="slopfarm"} | status >= 500` finds the failures.
+
+Each request leaves a trace: a span named after the endpoint and the model as
+requested, such as `/chat/completions smart`, with the fields of its log line, and in it
+a span for each provider that the request went to, named `<provider>/<model>`, with its
+status, error, effort and cost. A failed attempt has the status error, and so does a
+request that failed with a 5xx; refusals, such as past a budget, do not. The log line of
+the request carries its trace, so Grafana links one to the other. In Tempo,
+`{resource.service.name="slopfarm" && kind = server && status = error}` finds the
+failed requests; without `kind = server`, also those that a fallback saved.
 
 The metrics, with the names that Prometheus gives them:
 

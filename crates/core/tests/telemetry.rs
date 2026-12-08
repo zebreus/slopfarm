@@ -1,7 +1,7 @@
-//! What the gateway measures for OpenTelemetry: each request and each attempt, the
-//! tokens and costs of answers, and the budgets and the cooldowns when metrics are
-//! collected. A binary of its own, since the instruments come from the global meter
-//! provider.
+//! What the gateway reports to OpenTelemetry: metrics of each request and each attempt,
+//! the tokens and costs of answers, and the budgets and the cooldowns when metrics are
+//! collected; a trace of each request with a span for each attempt, which its log line
+//! carries. A binary of its own, since the instruments come from the global providers.
 
 mod common;
 
@@ -9,19 +9,34 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::post;
 use opentelemetry::KeyValue;
+use opentelemetry::logs::AnyValue;
+use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use serde_json::json;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use common::{Setup, completion, json, serve, temp_dir};
 
 #[tokio::test]
-async fn requests_attempts_tokens_costs_budgets_and_cooldowns_are_measured() {
+async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let exporter = InMemoryMetricExporter::default();
     let meters = SdkMeterProvider::builder()
         .with_periodic_exporter(exporter.clone())
         .build();
     opentelemetry::global::set_meter_provider(meters.clone());
+    let spans = InMemorySpanExporter::default();
+    let tracers = SdkTracerProvider::builder().with_simple_exporter(spans.clone()).build();
+    opentelemetry::global::set_tracer_provider(tracers);
+    let logs = InMemoryLogExporter::default();
+    let loggers = SdkLoggerProvider::builder().with_simple_exporter(logs.clone()).build();
+    let _logging = (tracing_subscriber::registry())
+        .with(OpenTelemetryTracingBridge::new(&loggers))
+        .set_default();
     let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000});
     let answer = move || {
         let usage = usage.clone();
@@ -66,20 +81,41 @@ async fn requests_attempts_tokens_costs_budgets_and_cooldowns_are_measured() {
         matches!(&cooling[..], [(target, seconds)] if target == "target=broken/m" && *seconds > 0.0),
         "{cooling:?}"
     );
+
+    let spans = spans.get_finished_spans().unwrap();
+    let request = spans.iter().find(|span| span.span_kind == SpanKind::Server).unwrap();
+    assert_eq!(request.name, "/chat/completions smart");
+    let attributes = "charged=2 client=agent completion_tokens=500000 cost=2 model=smart prompt_tokens=1000000 \
+                      provider=mock status=200 stream=false throttled=false upstream_model=m";
+    assert_eq!(label(request.attributes.iter()), attributes);
+    let attempts: Vec<_> = (spans.iter())
+        .filter(|span| span.parent_span_id == request.span_context.span_id())
+        .inspect(|span| assert!(request.start_time <= span.start_time && span.end_time <= request.end_time))
+        .map(|span| (span.name.as_ref(), matches!(span.status, Status::Error { .. })))
+        .collect();
+    assert_eq!(attempts, [("broken/m", true), ("mock/m", false)]);
+    let logs = logs.get_emitted_logs().unwrap();
+    let line = (logs.iter())
+        .find(|log| log.record.body() == Some(&AnyValue::from("/chat/completions 200")))
+        .unwrap();
+    let trace = line.record.trace_context().map(|context| context.trace_id);
+    assert_eq!(trace, Some(request.span_context.trace_id()));
 }
 
-/// The data points of a metric in the latest export, in order: their attributes as
-/// `key=value` by key, and their value, or a histogram's count.
+/// Attributes as `key=value`, by key.
+fn label<'a>(attributes: impl Iterator<Item = &'a KeyValue>) -> String {
+    let mut pairs: Vec<_> = attributes.map(|kv| format!("{}={}", kv.key, kv.value)).collect();
+    pairs.sort();
+    pairs.join(" ")
+}
+
+/// The data points of a metric in the latest export, in order: their attributes, and
+/// their value, or a histogram's count.
 fn points(exported: &[ResourceMetrics], name: &str) -> Vec<(String, f64)> {
     let mut metrics = exported.last().unwrap().scope_metrics().flat_map(ScopeMetrics::metrics);
     let metric = metrics
         .find(|metric| metric.name() == name)
         .unwrap_or_else(|| panic!("no {name}"));
-    fn label<'a>(attributes: impl Iterator<Item = &'a KeyValue>) -> String {
-        let mut pairs: Vec<_> = attributes.map(|kv| format!("{}={}", kv.key, kv.value)).collect();
-        pairs.sort();
-        pairs.join(" ")
-    }
     let mut points: Vec<_> = match metric.data() {
         AggregatedMetrics::F64(MetricData::Histogram(h)) => h
             .data_points()

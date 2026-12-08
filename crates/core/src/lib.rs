@@ -5,7 +5,7 @@
 //! the request to the provider, emulates what the provider lacks, hides secrets, keeps
 //! models within their budgets and the limits that providers report, skips targets
 //! that failed recently, and passes the answer back. Each request leaves a log
-//! line, a [`Record`] in the turso database and metrics.
+//! line, a [`Record`] in the turso database, metrics and a trace.
 
 mod benchmarks;
 mod bodies;
@@ -25,6 +25,7 @@ mod pricing;
 mod quota;
 mod recommend;
 mod secret;
+mod trace;
 
 pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 pub use bodies::{BodyUsage, Place};

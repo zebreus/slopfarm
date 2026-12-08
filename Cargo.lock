@@ -4055,6 +4055,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "opentelemetry",
+ "opentelemetry-appender-tracing",
  "opentelemetry_sdk",
  "regex",
  "ring",
@@ -4069,6 +4070,7 @@ dependencies = [
  "toml",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "turso",
  "url",
 ]

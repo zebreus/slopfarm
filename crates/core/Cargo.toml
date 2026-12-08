@@ -21,7 +21,7 @@ futures-util.workspace = true
 getrandom = "0.3"
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
-opentelemetry = { workspace = true, features = ["metrics"] }
+opentelemetry = { workspace = true, features = ["metrics", "trace"] }
 regex = "1"
 ring = "0.17"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
@@ -39,7 +39,9 @@ axum = { workspace = true, features = ["http1", "json", "tokio"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util.workspace = true
-opentelemetry_sdk = { workspace = true, features = ["metrics", "testing"] }
+opentelemetry-appender-tracing.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["logs", "metrics", "testing", "trace"] }
+tracing-subscriber = { workspace = true, features = ["registry", "std"] }
 
 [lints]
 workspace = true

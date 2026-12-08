@@ -13,7 +13,8 @@
 
 # An OpenTelemetry endpoint that takes OTLP over plain HTTP, such as Grafana Alloy, an
 # OpenTelemetry Collector or grafana/otel-lgtm. slopfarm sends it the logs that pass the
-# log filter, and metrics of its requests, budgets, the providers' limits and cooldowns.
+# log filter, metrics of its requests, budgets, the providers' limits and cooldowns, and a
+# trace of each request.
 # otlp = "http://127.0.0.1:4318"
 
 # Secrets that slopfarm finds in requests, such as API keys, reach providers only as
