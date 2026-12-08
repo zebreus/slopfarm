@@ -878,6 +878,15 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
     the 5-hour window, no credit), 0.000044 USD at OpenLux, 0.00026 USD of Go's
     allowance, 0.00092 USD of MiniMax at API prices and 5 requests of Artificial
     Analysis.
+  - OpenCode Go's list and Artificial Analysis on 2026-12-08: Go's monthly limits at API
+    prices ran from 15 USD (Kimi K3, GLM-5.4, DeepSeek V4 Pro) through 60 (Kimi K3.1
+    Pro) to 200 (GLM-5.3), so a model's share of the plan differs by a factor of 13.
+    Over 40 at their best setting, Kimi K3.1 Pro and MiniMax-M4 (47) cost least per
+    request, Qwen4 Max (43) 1.7 times as much, GLM-5.4 (42) 3 times and Gemini 4 Argon
+    (51) 6 times. GLM-5.3 and DeepSeek V4.1 Flash scored 32. Artificial Analysis named
+    the latter `DeepSeek V4.1 Flash 1017`, with the date of the version, and measured
+    Muse Spark 1.3 (37) only at `max`, which Go does not take (it lists up to `xhigh`):
+    neither matched before slopfarm left out dates and ran settings at the nearest effort.
   - Ablitron with a Starter key on 2026-12-06, `ablitron-pro` only: whole and streamed
     answers, a streamed tool call, `tool_choice: "none"` answered without the tools, a
     forced choice refused, `n: 2` and a stop sequence emulated, and an answer of 4,245

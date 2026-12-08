@@ -316,8 +316,11 @@ in its Intelligence Index at their best setting and that take 350,000 tokens of 
 aliases should reach. A routing model that no provider names does not exist. Each has
 its own candidates, conversations and budgets; everything else below applies to both.
 
-A model that Artificial Analysis does not list counts if it is rated like one that it
-lists, such as Ablitron Pro, an abliterated GLM-5.3:
+A provider's model is the one that Artificial Analysis lists by the same name: the last
+part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
+`-free` and `-contributor`, and without the date of a version, such as the `1017` of
+DeepSeek V4.1 Flash 1017. A model that Artificial Analysis does not list counts if it is
+rated like one that it lists, such as Ablitron Pro, an abliterated GLM-5.3:
 
 ```toml
 [artificial_analysis.ratings]
@@ -347,11 +350,15 @@ uses (10 USD over the model's monthly limit at API prices). A model is free when
 price is 0, and on a plan when its provider has `plan = true` or is OpenCode Go. Since
 a conversation keeps its model, this decides only at a pick.
 
-A new conversation gets a random one of the best: the models of the first group that
-cost at most 1.5 times its cheapest, or of free models those with the top score. A
-conversation keeps its model for 5 minutes after its last request, unless a model of a
-cheaper group can answer again; after that it gets a new pick, so the load moves between
-models and accounts. 5 minutes is the shortest common life of a prompt cache; MiniMax
+A new conversation gets one at random, of the first group with a model that can answer.
+Of free models, each with the top score is as likely. Of the others, a model's chance
+falls with the square of how many times the cheapest it costs, and again with the square
+of how many times it costs the cheapest model of its provider that scores as high: its
+provider's frontier of score and cost. So a model that costs twice the cheapest gets a
+quarter of the cheapest's chance, and one that its provider has better and cheaper
+gets less still. A conversation keeps its model for 5 minutes after its last request,
+unless a model of a cheaper group can answer again; after that it gets a new pick, so
+the load moves between models and accounts. 5 minutes is the shortest common life of a prompt cache; MiniMax
 keeps its cache longer. slopfarm tells conversations apart by `prompt_cache_key`, else
 by the messages up to the first from the user. So an agent's compaction that rewrites
 these messages, as opencode's and Pi's do, gets a new pick; opencode's summary request
@@ -360,14 +367,16 @@ its model. Models past a limit their provider reports, past an upstream budget o
 cooling down come last, and are skipped like the targets of an alias.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
-and the provider takes, the one with the highest score, the cheaper of two. Settings
+and the provider can run, the one with the highest score, the cheaper of two. Settings
 that the latest list dropped count only for a model that it no longer lists. Artificial
 Analysis names the effort of a setting, such as `Gemini 4 Argon (High)`; a name without
 one is the model's default, `Non-reasoning` is the effort `none`, and a setting no
 request can ask for, such as `Reasoning`, does not count. A provider takes the efforts
 its model list names, every effort if it names none, and only the default if it lacks
-`reasoning_effort`. A request without an effort runs at the best setting: slopfarm sends
-its effort as `reasoning_effort`, and none for the default. On models paid by use, the
+`reasoning_effort`. A setting runs at the nearest effort that its provider takes, the
+lower of two, and still counts at its score, such as Muse Spark 1.3's `max` at OpenCode
+Go's `xhigh`. A request without an effort runs at the best setting: slopfarm sends its
+effort as `reasoning_effort`, and none for the default. On models paid by use, the
 best setting is often the highest effort, which costs more per task and takes longer to
 the first token than the provider's default. A consumer's effort, as `reasoning_effort`,
 OpenRouter's `reasoning.effort`, or `none` where `reasoning`, `thinking` or
@@ -398,7 +407,8 @@ how much it is used, by the targets that answered, with their token shares, thei
 what the requests cost and what they counted against its budgets, and every candidate in
 the order for a request with the input of the latest: the effort and benchmark of its
 best setting, its prices of cached input and output, how long its answers are, what
-the request is expected to cost, whether it can answer now, and how many conversations
+the request is expected to cost, the chance that a new conversation gets it, whether it
+can answer now, and how many conversations
 keep it. The Providers card shows the routing models of
 each provider and marks those with `plan = true`; OpenCode Go's candidates count as on a
 plan without the mark.

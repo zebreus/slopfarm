@@ -32,6 +32,14 @@ fn benchmarks() -> Value {
     ])
 }
 
+/// The benchmarks without MiniMax-M4, so that Kimi is the only model on Go's plan that
+/// scores, and picks are certain.
+fn kimi_only() -> Value {
+    let mut benchmarks = benchmarks();
+    (benchmarks.as_array_mut().unwrap()).retain(|b| b["slug"] != "minimax-m4");
+    benchmarks
+}
+
 /// The answer of a provider, streamed if asked for, with 1,000 tokens in and 100 out and
 /// the provider's own fields in the usage.
 fn answer(body: &Value, reported: Value) -> Response {
@@ -143,7 +151,7 @@ fn plain_provider(name: &'static str, models: &[&str], seen: Seen, lists: Arc<At
 async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let seen = Seen::default();
     let lists = Arc::new(AtomicUsize::new(0));
-    let mut benchmarks = benchmarks();
+    let mut benchmarks = kimi_only();
     let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
     benchmarks.as_array_mut().unwrap().push(glm);
     let (dir, aa) = artificial_analysis(benchmarks).await;
@@ -257,12 +265,11 @@ async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
 }
 
 #[tokio::test]
-async fn the_cheapest_plan_model_answers_at_the_effort_asked_for() {
-    let setup = setup(benchmarks(), &[], false, 100.0).await;
+async fn a_plan_model_answers_at_the_effort_asked_for() {
+    let setup = setup(kimi_only(), &[], false, 100.0).await;
 
-    // While the journal has no answers, the input alone counts: on Go, Kimi's at 2 / 6 USD
-    // per million tokens, MiniMax-M4's at 0.8 / 1.5. OpenRouter's Kimi costs more and its
-    // budget is used up. It runs at the effort asked for.
+    // Kimi answers on either Go account, at the effort asked for: OpenRouter's is paid by
+    // use and past its budget.
     let response = setup.post(None, &ask("one", Some("high"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert!(!response.headers().contains_key("slopfarm-ignored"));
@@ -343,19 +350,20 @@ async fn a_used_up_account_leaves_the_other() {
             (
                 c.candidate.target(),
                 c.usability == slopfarm_core::Usability::Usable,
-                c.best,
+                (c.chance * 100.0).round(),
             )
         })
         .collect();
     assert_eq!(
         states,
         [
-            ("go-2/kimi-k3.1-pro".into(), true, true),
-            ("go-2/minimax-m4".into(), true, false),
+            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high.
+            ("go-2/kimi-k3.1-pro".into(), true, 87.0),
+            ("go-2/minimax-m4".into(), true, 13.0),
             // Until the end of 2098, then until the budget's day is over.
-            ("go-1/kimi-k3.1-pro".into(), false, false),
-            ("go-1/minimax-m4".into(), false, false),
-            ("router/moonshotai/kimi-k3.1-pro".into(), false, false),
+            ("go-1/kimi-k3.1-pro".into(), false, 0.0),
+            ("go-1/minimax-m4".into(), false, 0.0),
+            ("router/moonshotai/kimi-k3.1-pro".into(), false, 0.0),
         ]
     );
 }
@@ -459,19 +467,19 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
 
 #[tokio::test]
 async fn the_next_target_runs_at_its_own_best_setting() {
-    // On a plan, at Artificial Analysis's prices, MiniMax-M4 at its default costs the
-    // least, then Kimi at max.
+    // On a plan, at Artificial Analysis's prices: MiniMax-M4 at its default, Kimi at max.
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
     let mock = seen.clone();
-    // MiniMax-M4 fails.
+    // The first model tried fails.
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
-        mock.lock().unwrap().push(("plain", body.clone()));
-        match body["model"] == "minimax-m4" {
-            true => StatusCode::BAD_GATEWAY.into_response(),
-            false => answer(&body, json!({})),
+        let mut seen = mock.lock().unwrap();
+        seen.push(("plain", body.clone()));
+        match seen.len() {
+            1 => StatusCode::BAD_GATEWAY.into_response(),
+            _ => answer(&body, json!({})),
         }
     };
     let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}, {"id": "minimax-m4"}]});
@@ -489,14 +497,20 @@ async fn the_next_target_runs_at_its_own_best_setting() {
     let setup = Setup::new(seen, dir, &config).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
+    let mut got = got(&setup.mock);
+    let journaled = journaled(setup).await;
+    // Whichever comes first.
+    if got[0].1 == "kimi-k3.1-pro" {
+        got.reverse();
+    }
     assert_eq!(
-        got(&setup.mock),
+        got,
         [
             ("plain", "minimax-m4".into(), Value::Null),
             ("plain", "kimi-k3.1-pro".into(), json!("max"))
         ]
     );
-    assert_eq!(journaled(setup).await, [[None, Some("max".into())]]);
+    assert!(journaled == [[None, Some("max".into())]] || journaled == [[Some("max".into()), None]]);
 }
 
 #[tokio::test]

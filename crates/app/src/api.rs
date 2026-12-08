@@ -149,7 +149,7 @@ pub struct RecommendedView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateRow {
     pub target: String,
-    /// The effort of its best setting, which requests without one run at; `default` for
+    /// The effort its best setting runs at, which requests without one get; `default` for
     /// the model's default.
     pub effort: String,
     /// Artificial Analysis's name of the model and its best setting.
@@ -166,8 +166,8 @@ pub struct CandidateRow {
     pub expected: Option<f64>,
     /// Why it cannot answer now, and for how many seconds if known; `None` if it can.
     pub unusable: Option<(String, Option<u64>)>,
-    /// Whether a new conversation may get it.
-    pub best: bool,
+    /// The chance that a new conversation gets it.
+    pub chance: f64,
     /// How many conversations keep it now.
     pub conversations: usize,
 }

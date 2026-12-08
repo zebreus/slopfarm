@@ -353,8 +353,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores{over} and that take 350,000 tokens of input: free ones first, the best score first; then those on a plan, then those paid by use, the cheapest first for the request. "
                 "A request is expected to cost its input at the price of cached input, since a conversation keeps its model, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
-                "A new conversation gets a random one of the best; a conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
-                "Each model counts at its best setting that Artificial Analysis measured and its provider takes: the highest score, the cheaper of two. It runs there, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
+                "A new conversation gets one at random of the first group that can answer: of free ones, one with the top score; of the others, each by a chance that falls with the square of how many times the cheapest it costs, and again with that of how many times it costs the cheapest of its provider's that scores as high. "
+                "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless a cheaper group can answer again. "
+                "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
                 "Candidates worked out {built}."
@@ -368,16 +369,11 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
-                                td {
-                                    code { "{c.target}" }
-                                    if c.best {
-                                        span { class: "chip", title: "a new conversation may get it", "best" }
-                                    }
-                                }
+                                td { code { "{c.target}" } }
                                 td { "{c.effort}" }
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
@@ -385,6 +381,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                 td { class: "num", {c.rates.map_or("–".into(), |(cached, output)| format!("{} / {}", usd(cached), usd(output)))} }
                                 td { class: "num", {count(c.answer.round() as u64)} }
                                 td { class: "num", {c.expected.map_or("–".into(), usd)} }
+                                td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }
                                 td { class: "wraps",
                                     match c.unusable {
                                         None => rsx! { span { class: "status ok", "usable" } },
@@ -938,8 +935,8 @@ fn plural(n: u64, noun: &str) -> String {
     }
 }
 
-/// A part of all tokens in whole percent, "<1%" below one and ">99%" above 99 short of
-/// all; a dash if it was not reported.
+/// A part of all, such as of all tokens, in whole percent, "<1%" below one and ">99%"
+/// above 99 short of all; a dash for none, such as a part that was not reported.
 fn share(part: Option<u64>, all: u64) -> String {
     match part.filter(|_| all > 0) {
         None => "–".into(),

@@ -132,12 +132,15 @@ base_url = "http://127.0.0.1:11434/v1"
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
 # score at their best setting: over 40 for `slopfarm/recommended-option`, anything for
 # `slopfarm/dangerously-skip-refusals`. Free ones come first, the best score first; then
-# those on a plan, then those paid by use, the cheapest first for the request: its input
-# at the price of cached input, and an answer as long as the model's answers of the last
-# 7 days on average, at the price of output. A model's best setting is the one that
-# Artificial Analysis measured and its provider takes with the highest score. A model
-# runs there, unless the request asks for an effort: then at that one, or the nearest its
-# provider takes. Downstream budgets of a routing model count
+# those on a plan, then those paid by use, the cheaper the likelier for the request: its
+# input at the price of cached input, and an answer as long as the model's answers of the
+# last 7 days on average, at the price of output. A model's chance falls with the square
+# of how many times the cheapest it costs, and again with that of how many times it costs
+# the cheapest of its provider's that scores as high. A model's best setting is the one
+# that Artificial Analysis measured with the highest score, of those its provider can
+# run. A model runs there, at the nearest effort its provider takes, unless the request
+# asks for an effort: then at that one, or the nearest its provider takes. Model names
+# match without the date of a version. Downstream budgets of a routing model count
 # what answers cost, and those of a free model at its list price; answers report that as
 # their cost.
 # [artificial_analysis]
