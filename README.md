@@ -157,7 +157,7 @@ idle_timeout = 300                          # seconds a stream may be silent
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
 api_key_file = "/run/secrets/minimax-plan"  # an M Plan subscription key
-cost_multiplier = { estimated = 0.2 }       # counts a fifth of the API price; also `reported`
+plan_price = 55                             # USD a month; counts requests at their share
 
 # Two accounts of OpenCode Go, each a provider of its own.
 [providers.go-1]
@@ -280,6 +280,20 @@ pay. The dashboard shows each provider's limits, and for OpenCode Go what they l
 each model: the share of the month that the tightest window leaves, times the model's
 monthly limit, in USD at API prices.
 
+MiniMax publishes no allowance for its plans, so slopfarm learns it from the requests it
+sent, where OpenCode Go's model list states it. On a MiniMax plan, a request counts at
+the share of the plan that its model took when seen live on Explore, per USD of its API
+price: 0.45 for MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. Each time slopfarm reads
+the limits, a window that says when it began and is 5% used holds what slopfarm spent in
+it since then, at those shares, over the share used. With `plan_price`, what the plan
+costs a month, a request counts at the plan's price for as much of a month as its
+longest window lasts (the week, 0.23), over what that window holds, times the model's
+share, once slopfarm learned it. The week, not the 5 hours, since it caps what a month
+of 5 hours could hold. That corrects the shares for any tier, and when MiniMax changes
+its limits. The dashboard shows what the windows leave of each model, as for OpenCode
+Go. What the key is used for outside slopfarm fills the windows too, and so makes
+requests look dearer.
+
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
 provider's `Retry-After`, else for 10 minutes, twice as long with each failure in a row,
@@ -350,10 +364,10 @@ journal on average, at any provider, at the price of output. A model without ans
 counts at every model's average, and while the journal has none, the input alone counts.
 The prices are the target's: the configured or published price, else the one in the
 provider's model list (OpenRouter's and OpenCode's, with cached input), else Artificial
-Analysis's; times the provider's `cost_multiplier`, and for OpenCode Go times how much
-of the plan the model's API price uses (10 USD over the model's monthly limit at API
-prices). A model is free when its price is 0, and on a plan when its provider has
-`plan = true` or is OpenCode Go.
+Analysis's; times the provider's `cost_multiplier`, for a MiniMax plan times the model's
+share of it, and for OpenCode Go times how much of the plan the model's API price uses
+(10 USD over the model's monthly limit at API prices). A model is free when its price is
+0, and on a plan when its provider has `plan = true` or a `plan_price`, or is OpenCode Go.
 
 A new conversation gets one at random of the free models and those on a plan that can
 answer, or of the free models and those paid by use while none on a plan can. A model's
@@ -433,14 +447,14 @@ best setting, its prices of cached input and output, how long its answers are, w
 the request is expected to cost, the chance that a new conversation gets it, whether it
 can answer now, and how many conversations
 keep it. The Providers card shows the routing models of
-each provider and marks those with `plan = true`; OpenCode Go's candidates count as on a
-plan without the mark.
+each provider and marks those with `plan = true` or a `plan_price`; OpenCode Go's
+candidates count as on a plan without the mark.
 
 ```toml
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
 api_key_file = "/run/secrets/minimax-plan"
-plan = true                                 # a subscription: before models paid by use
+plan_price = 55                             # a subscription: before models paid by use
 
 [providers.ablitron]
 base_url = "https://ablitron.com/v1"

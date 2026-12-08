@@ -297,9 +297,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - Answers report no cost; slopfarm estimates it from the prices that MiniMax
   publishes per model, in [`prices.toml`](../crates/core/src/prices.toml).
 - [`GET /v1/token_plan/remains`](https://platform.minimax.io/docs/token-plan/faq) reports
-  the plan's windows for each group of models: `end_time`,
+  the plan's windows for each group of models: `start_time`, `end_time`,
   `current_interval_remaining_percent` and `current_interval_status` for the 5-hour
-  window, the same with `weekly` for the week. The status is 2 for a window that is used
+  window, the same with `weekly` for the week. The percents are whole. The status is 2 for a window that is used
   up (seen live on 2026-12-05: the week at 0 % and status 2 while every model answered 402
   code 2067). MiniMax-M4 counts toward the week alone. slopfarm shows the windows of the
   `general` group and skips MiniMax at them.
@@ -309,6 +309,18 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   with code 2067 (seen live), on which an alias falls back to its next target, such as
   `["minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M4"]`. `/v1/models` also lists models
   the plan does not include, such as the M2 series.
+- MiniMax publishes no prices of its plans in its docs, and no size of their windows,
+  only that the tiers Go, Explore, Build and Scale give 1, 3, 7.5 and 11.5 times the
+  usage of Go, and that a plan counts a model at its API price
+  ([FAQ](https://platform.minimax.io/docs/token-plan/faq)). Its tiers cost 22, 55, 132
+  and about 200 USD a month since 2026-10-05
+  ([TokenPlans](https://tokenplans.dev/providers/minimax/)). No API says which tier a key
+  has ([MiniMax CLI issue](https://github.com/MiniMax-AI/cli/issues/312)). Seen live on
+  Explore on 2026-12-08: a point of the 5 hours took 0.131 USD of MiniMax-M3.1-Flash at
+  API prices, a point of the week 1.31 USD of it and 0.28 of MiniMax-M4, to within a
+  tenth. So the week holds 10 times the 5 hours, and MiniMax-M4 counts 4.7 times its API
+  price against MiniMax-M3.1-Flash. slopfarm counts requests at these shares of the plan,
+  and learns from the windows what they hold (see the README).
 - Seen live with MiniMax-M4 on 2026-12-04: `stop`, `logprobs`, `tool_choice`
   (`required` and named), `functions` and `json_schema` are ignored without an error;
   effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`

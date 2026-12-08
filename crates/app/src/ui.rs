@@ -272,7 +272,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, at most a minute old. slopfarm skips a provider whose limit for a model is used up." }
+            p { class: "muted", "What providers report about the limits of their keys, at most a minute old. slopfarm skips a provider whose limit for a model is used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm learns what its windows hold from the requests it sent in them." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Provider" } th { "Limits" } } }

@@ -430,6 +430,19 @@ impl Store {
         model_totals(&mut rows).await
     }
 
+    /// Totals since `since` of the requests that a provider answered, by its name of the
+    /// model.
+    pub(crate) async fn spent(&self, provider: &str, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                grouped("upstream_model", " AND provider = ?2 AND attempts > 0"),
+                (millis(since), provider),
+            )
+            .await?;
+        model_totals(&mut rows).await
+    }
+
     /// The completion tokens of the answers since `since`, summed by the provider's name
     /// of the model, with how many answers there were.
     pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, u64, u64)>, turso::Error> {

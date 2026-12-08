@@ -46,6 +46,8 @@ pub struct Window {
     /// What is used of what, where the provider counts more than a share, such as
     /// `12 of 50 requests`.
     pub detail: Option<String>,
+    /// When it began, if the provider says.
+    pub starts_at: Option<SystemTime>,
     /// When it is whole again, if the provider says.
     pub resets_at: Option<SystemTime>,
     /// Whether the provider refuses the models it limits until it resets.
@@ -105,6 +107,7 @@ impl Api {
                         name: (*name).into(),
                         used: meter.percent / 100.0,
                         detail: None,
+                        starts_at: None,
                         resets_at: rfc3339(&meter.resets_at),
                         exhausted: meter.status == "rate-limited",
                         limits: |_| true,
@@ -130,6 +133,7 @@ impl Api {
                     },
                     used: share(budget.spend_usd, budget.limit_usd),
                     detail: Some(format!("{:.2} of {:.2} USD", budget.spend_usd, budget.limit_usd)),
+                    starts_at: None,
                     resets_at: budget.resets_at.as_deref().and_then(rfc3339),
                     exhausted: budget.remaining_usd <= 0.0,
                     limits: |model| !model.ends_with(":free"),
@@ -138,6 +142,7 @@ impl Api {
                     name: "free models per day".into(),
                     used: share(free.used as f64, free.limit as f64),
                     detail: Some(format!("{} of {} requests", free.used, free.limit)),
+                    starts_at: None,
                     resets_at: next_utc_midnight(now),
                     exhausted: free.remaining <= 0,
                     limits: |model| model.ends_with(":free"),
@@ -164,6 +169,7 @@ impl Api {
                     name: name.into(),
                     used,
                     detail: Some(detail),
+                    starts_at: None,
                     resets_at: None,
                     exhausted: !data.unlimited_quota && data.total_available <= 0.0,
                     limits: |_| true,
@@ -274,9 +280,11 @@ struct BaseResp {
 #[derive(Deserialize)]
 struct Group {
     model_name: String,
+    start_time: u64,
     end_time: u64,
     current_interval_remaining_percent: f64,
     current_interval_status: u8,
+    weekly_start_time: u64,
     weekly_end_time: u64,
     current_weekly_remaining_percent: f64,
     current_weekly_status: u8,
@@ -291,11 +299,13 @@ impl Group {
             true => window.to_owned(),
             false => format!("{}: {window}", self.model_name),
         };
-        let window = |name: String, remaining: f64, status: u8, end: u64, limits: Models| Window {
+        let at = |millis| Some(UNIX_EPOCH + Duration::from_millis(millis));
+        let window = |name: String, remaining: f64, status: u8, (start, end), limits: Models| Window {
             name,
             used: 1.0 - remaining / 100.0,
             detail: None,
-            resets_at: Some(UNIX_EPOCH + Duration::from_millis(end)),
+            starts_at: at(start),
+            resets_at: at(end),
             exhausted: status == 2,
             limits,
         };
@@ -308,14 +318,14 @@ impl Group {
                 name("5 hours"),
                 self.current_interval_remaining_percent,
                 self.current_interval_status,
-                self.end_time,
+                (self.start_time, self.end_time),
                 five_hours,
             ),
             window(
                 name("week"),
                 self.current_weekly_remaining_percent,
                 self.current_weekly_status,
-                self.weekly_end_time,
+                (self.weekly_start_time, self.weekly_end_time),
                 week,
             ),
         ]
@@ -394,6 +404,7 @@ impl AblitronPlan {
                     name: name.into(),
                     used: window.used.clamp(0.0, 1.0),
                     detail: None,
+                    starts_at: None,
                     resets_at: window.resets_at.map(|at| UNIX_EPOCH + Duration::from_secs(at)),
                     exhausted: window.used >= 1.0 || self.exhausted["kind"] == kind,
                     limits: |_| true,
@@ -549,8 +560,11 @@ mod tests {
         assert!(!windows[0].limits("MiniMax-M4"), "M4 counts toward the week alone");
         assert!(windows[1].limits("MiniMax-M4"));
         assert_eq!(
-            windows[1].resets_at,
-            Some(UNIX_EPOCH + Duration::from_millis(1_797_004_950_397))
+            (windows[1].starts_at, windows[1].resets_at),
+            (
+                Some(UNIX_EPOCH + Duration::from_millis(1_796_400_150_397)),
+                Some(UNIX_EPOCH + Duration::from_millis(1_797_004_950_397))
+            )
         );
 
         let refused = Api::MiniMaxPlan.read(

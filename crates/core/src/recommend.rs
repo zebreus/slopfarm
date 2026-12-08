@@ -920,6 +920,7 @@ impl Recommender {
                     }
                     let pricing = prices.pricing(provider, &offer.model);
                     offer.price = pricing.price.or(offer.price);
+                    offer.plan_share = offer.plan_share.or_else(|| prices.plan_share(provider, &offer.model));
                     // The gateway refuses a request when a budget counts a target whose
                     // cost it cannot tell, so such a model is no candidate. A budget of the
                     // routing model counts a free one at its list price instead.

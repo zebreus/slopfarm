@@ -198,6 +198,10 @@ pub struct Provider {
     /// on a plan without it.
     #[serde(default)]
     pub plan: bool,
+    /// What the plan costs a month in USD, where the provider publishes no allowance, such
+    /// as MiniMax. It puts the provider on a plan. slopfarm counts a request at the share
+    /// of the plan seen live, which it corrects by what it learns the plan's windows hold.
+    pub plan_price: Option<f64>,
     /// The routing models that may pick the provider's models; `[]` keeps it out of all.
     #[serde(default = "recommended")]
     pub routing_models: Vec<RoutingModel>,

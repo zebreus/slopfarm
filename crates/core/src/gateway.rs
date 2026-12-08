@@ -63,6 +63,8 @@ pub(crate) struct Provider {
     pub(crate) multiplier: CostMultiplier,
     /// Whether it is paid by a subscription.
     pub(crate) plan: bool,
+    /// What its plan costs a month, if configured.
+    pub(crate) plan_price: Option<f64>,
     pub(crate) client: Watched<slopfarm_upstream::Client>,
 }
 
@@ -168,15 +170,17 @@ impl Gateway {
                     name: name.as_str().into(),
                     dialect: provider.dialect(),
                     multiplier: provider.cost_multiplier,
-                    plan: provider.plan,
+                    plan: provider.plan || provider.plan_price.is_some(),
+                    plan_price: provider.plan_price,
                     client,
                 }),
             );
         }
 
         let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
-        let (quotas, cooldowns): (Arc<Quotas>, Arc<Cooldowns>) = Default::default();
         let prices = Prices::new(config.prices.clone(), store.clone());
+        let quotas = Arc::new(Quotas::new(prices.clone()));
+        let cooldowns = Arc::<Cooldowns>::default();
         let shared = (config.artificial_analysis.as_ref()).map(|aa| Shared {
             prices: prices.clone(),
             benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()),
@@ -298,6 +302,12 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
     let CostMultiplier { estimated, reported } = provider.cost_multiplier;
     if [estimated, reported].iter().any(|m| m.is_nan() || *m < 0.0) {
         return Err(invalid("a cost multiplier is not a number of 0 or more".into()));
+    }
+    if provider
+        .plan_price
+        .is_some_and(|price| !(price > 0.0 && price.is_finite()))
+    {
+        return Err(invalid("a plan price is not a number over 0".into()));
     }
     let mut base = slopfarm_upstream::Client::new(&provider.base_url)
         .map_err(|e| invalid(e.to_string()))?
