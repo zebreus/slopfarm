@@ -21,6 +21,7 @@ futures-util.workspace = true
 getrandom = "0.3"
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1", "http2"] }
+opentelemetry = { workspace = true, features = ["metrics"] }
 regex = "1"
 ring = "0.17"
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
@@ -31,13 +32,14 @@ tokio = { workspace = true, features = ["sync", "time", "rt"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tracing.workspace = true
 turso = { version = "0.8", default-features = false }
-url = "2"
+url = { version = "2", features = ["serde"] }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["metrics", "testing"] }
 
 [lints]
 workspace = true

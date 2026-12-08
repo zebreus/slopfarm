@@ -8,7 +8,8 @@ limits that providers report. A read-only dashboard shows the configuration, the
 budgets, the providers' limits and prices, benchmarks of models, what requests cost and
 the latest requests, with the providers they went to and their bodies on both sides. For
 each model, it shows how its tokens split into new input, cache reads, cache writes and
-output, and how fast and how reliably it answered.
+output, and how fast and how reliably it answered. Its metrics and logs can go to
+Grafana, or anything else that takes OpenTelemetry.
 
 ## Use
 
@@ -140,6 +141,7 @@ creating the files it names.
 ```toml
 listen = "127.0.0.1:8484"
 log = "info"                                # a tracing filter
+otlp = "http://127.0.0.1:4318"              # metrics and logs over OTLP; default: none
 
 [database]
 keep_days = 90                              # default: keep records forever
@@ -539,6 +541,57 @@ At start, slopfarm runs those the database has not run yet, each in a transactio
 records them in the table `migrations`. It refuses a database that a newer slopfarm
 migrated further, so that going back to an older version cannot damage it.
 
+## Metrics and logs in Grafana
+
+With `otlp`, slopfarm sends its log lines and metrics over OTLP/HTTP to
+`<otlp>/v1/logs` and `<otlp>/v1/metrics`, as the service `slopfarm`: the log lines that
+pass the `log` filter each second, the metrics every 60 seconds, and what is left when
+it stops. `OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds, changes the interval of the
+metrics. A collector that takes both, such as
+[Grafana Alloy](https://grafana.com/docs/alloy/) or the OpenTelemetry Collector, passes
+the metrics on to Prometheus or Mimir and the logs to Loki. slopfarm speaks plain HTTP
+without authentication, so for Grafana Cloud, run the collector next to slopfarm.
+Requests never wait for the endpoint: if it cannot be reached, slopfarm logs why and
+drops what it could not send.
+
+To try it, [otel-lgtm](https://github.com/grafana/docker-otel-lgtm) runs Grafana with
+Prometheus, Loki and a collector in one container:
+
+```sh
+docker run --rm -p 3000:3000 -p 4318:4318 grafana/otel-lgtm
+```
+
+With `otlp = "http://127.0.0.1:4318"`, Grafana at `http://127.0.0.1:3000` shows the
+logs as `{service_name="slopfarm"}`. Each request's line carries its fields, which Loki
+keeps as structured metadata: client, model, provider, upstream_model, stream, status,
+error, prompt_tokens, completion_tokens, cost, charged, throttled, ttft_ms and
+duration_ms; `{service_name="slopfarm"} | status >= 500` finds the failures.
+
+The metrics, with the names that Prometheus gives them:
+
+| Metric | Kind | What it measures |
+| --- | --- | --- |
+| `slopfarm_request_duration_seconds` | histogram | Each request, to the end of its answer. |
+| `slopfarm_attempt_duration_seconds` | histogram | Each provider that a request went to. |
+| `slopfarm_time_to_first_token_seconds` | histogram | Each stream, to its first chunk. |
+| `slopfarm_tokens_total` | counter | The tokens of answers, by `type`: `prompt`, `completion`, and the parts of them `cached`, `cache_write` and `reasoning`. |
+| `slopfarm_cost_usd_total` | counter | What each attempt cost: as the provider reported it, or by its price, times the provider's cost multiplier. |
+| `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `budget`, `layer` and `window`. |
+| `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `provider` and `window`, as last fetched. |
+| `slopfarm_cooldown_seconds` | gauge | How long a `target` that failed is still skipped. |
+
+Requests, attempts, first tokens, tokens and costs carry the model as requested
+(`model`), the `provider`, the provider's model (`upstream_model`), the `client` if
+clients are configured. The durations of requests and attempts also carry the HTTP
+`status`. A request refused before it reached a provider has no provider. For example:
+
+```promql
+# The median time to the first token of each model in the last hour
+histogram_quantile(0.5, sum by (model, le) (rate(slopfarm_time_to_first_token_seconds_bucket[1h])))
+# What each provider cost in the last day
+sum by (provider) (increase(slopfarm_cost_usd_total[1d]))
+```
+
 ## Architecture
 
 | Crate | Purpose |
@@ -546,8 +599,8 @@ migrated further, so that going back to an older version cannot damage it.
 | [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
 | [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
-| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering and the journal. |
-| [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging, server and dashboard. |
+| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |
+| [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging and OTLP export, server and dashboard. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or
 channels on the way: hyper body → `EventStream` (SSE decoding, normalization) →

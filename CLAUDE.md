@@ -37,8 +37,9 @@ files changed, and asks once per set of changes to fit them into the project.
   targets that failed, the benchmarks of Artificial Analysis, the routing
   models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`
   (`recommend.rs`), the journal with each request's attempts and, deduplicated and
-  compressed, its bodies (`bodies.rs`). `app`: command line, server and the Dioxus
-  dashboard.
+  compressed, its bodies (`bodies.rs`), and the OpenTelemetry metrics (`metrics.rs`).
+  `app`: command line, server, logging and the OTLP export (`telemetry.rs`), and the
+  Dioxus dashboard.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
   API prices), `builtin.toml` (the commented default configuration).
 - The database schema: `crates/core/src/migrations/<n>_<name>.sql`, listed in

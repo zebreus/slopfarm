@@ -58,6 +58,10 @@ pub struct Config {
     /// The log filter, such as `info` or `info,slopfarm_core=debug`.
     #[serde(default = "info")]
     pub log: String,
+    /// Where metrics and logs go over OTLP/HTTP, such as `http://127.0.0.1:4318`; below
+    /// it are `/v1/metrics` and `/v1/logs`.
+    #[serde(default, deserialize_with = "plain_http")]
+    pub otlp: Option<url::Url>,
     /// Whether secrets in requests, such as API keys, are replaced by placeholders of
     /// the same format before they reach a provider, and put back in the answers.
     #[serde(default = "yes")]
@@ -415,6 +419,17 @@ pub(crate) fn instant(datetime: &toml::value::Datetime) -> Option<SystemTime> {
     Some((moment - TimeDelta::minutes(offset.into())).into())
 }
 
+/// A URL that slopfarm reaches over plain HTTP, as it does an OTLP endpoint.
+fn plain_http<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<url::Url>, D::Error> {
+    let url = url::Url::deserialize(deserializer)?;
+    if url.scheme() != "http" {
+        return Err(serde::de::Error::custom(
+            "slopfarm sends OTLP over plain HTTP; give an http:// URL",
+        ));
+    }
+    Ok(Some(url))
+}
+
 fn yes() -> bool {
     true
 }
@@ -523,6 +538,15 @@ mod tests {
         assert!(error.is_err());
         let error = Config::parse("[clients.x]\nkey = \"sk\"", Source::Builtin);
         assert!(error.is_err());
+    }
+
+    #[test]
+    fn otlp_takes_plain_http() {
+        let parse = |url: &str| Config::parse(&format!("otlp = \"{url}\""), Source::Builtin);
+        let config = parse("http://127.0.0.1:4318").unwrap();
+        assert_eq!(config.otlp.map(String::from).as_deref(), Some("http://127.0.0.1:4318/"));
+        let error = parse("https://otlp.example").unwrap_err().to_string();
+        assert!(error.contains("plain HTTP"), "{error}");
     }
 
     #[test]

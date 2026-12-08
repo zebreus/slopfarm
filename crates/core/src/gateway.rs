@@ -22,6 +22,7 @@ use crate::images::inline;
 use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
+use crate::metrics::Metrics;
 use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
@@ -43,6 +44,7 @@ pub struct Gateway {
     budgets: Arc<Budgets>,
     quotas: Arc<Quotas>,
     cooldowns: Arc<Cooldowns>,
+    metrics: Metrics,
     prices: Prices,
     /// The model list of each provider.
     models: Arc<Lists<Vec<Model>>>,
@@ -193,6 +195,7 @@ impl Gateway {
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let quotas = Arc::new(Quotas::new(providers.values(), prices.clone(), models.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
+        let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let benchmarks = match &config.artificial_analysis {
             Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),
             None => None,
@@ -234,6 +237,7 @@ impl Gateway {
             budgets,
             quotas,
             cooldowns,
+            metrics,
             models,
             benchmarks: shared.map(|shared| shared.benchmarks),
             routers,
@@ -570,6 +574,7 @@ impl<E: Emulate> Generate<E> for Gateway {
             self.journal.clone(),
             self.budgets.clone(),
             self.cooldowns.clone(),
+            self.metrics.clone(),
             Record {
                 at: SystemTime::now(),
                 client: caller.as_ref().map(|c| c.name.clone()),

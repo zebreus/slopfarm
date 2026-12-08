@@ -152,7 +152,7 @@ impl Budgets {
     }
 
     /// Every budget as it stands.
-    fn status(&self, now: SystemTime) -> Vec<BudgetStatus> {
+    pub(crate) fn status(&self, now: SystemTime) -> Vec<BudgetStatus> {
         self.ledgers
             .iter()
             .map(|ledger| {

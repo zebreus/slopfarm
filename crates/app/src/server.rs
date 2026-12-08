@@ -10,8 +10,6 @@ use slopfarm_core::{
     BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Place, Recommender,
     Source, Spending, Store, Tier, Usability,
 };
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
@@ -31,10 +29,17 @@ pub fn launch() {
         println!("{source} is valid");
         return;
     }
-    init_logging(&config.log).unwrap_or_else(|error| fail(format!("invalid log filter {:?}: {error}", config.log)));
+    let otlp = crate::telemetry::init(&config.log, config.otlp.as_ref().map(AsRef::as_ref))
+        .unwrap_or_else(|error| fail(error));
     let runtime = tokio::runtime::Runtime::new().unwrap_or_else(|error| fail(error));
-    if let Err(error) = runtime.block_on(serve(config, source)) {
+    let result = runtime.block_on(serve(config, source));
+    if let Err(error) = &result {
         tracing::error!(%error, "slopfarm stopped");
+    }
+    if let Some(otlp) = otlp {
+        otlp.shutdown();
+    }
+    if result.is_err() {
         std::process::exit(1);
     }
 }
@@ -74,22 +79,6 @@ fn help() -> String {
 fn fail(error: impl std::fmt::Display) -> ! {
     eprintln!("slopfarm: {error}");
     std::process::exit(1)
-}
-
-/// Logs to the systemd journal when the service runs under systemd, else to stdout.
-fn init_logging(filter: &str) -> Result<(), BoxError> {
-    let registry = tracing_subscriber::registry().with(tracing_subscriber::EnvFilter::try_new(filter)?);
-    // systemd sets JOURNAL_STREAM when it connects stderr to the journal.
-    if std::env::var_os("JOURNAL_STREAM").is_some()
-        && let Ok(journald) = tracing_journald::layer()
-    {
-        registry
-            .with(journald.with_syslog_identifier("slopfarm".into()))
-            .try_init()?;
-    } else {
-        registry.with(tracing_subscriber::fmt::layer()).try_init()?;
-    }
-    Ok(())
 }
 
 async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
@@ -159,6 +148,7 @@ impl State {
                 })
                 .collect(),
             hide_secrets: config.hide_secrets,
+            otlp: config.otlp.as_ref().map(ToString::to_string),
             clients: config
                 .clients
                 .iter()

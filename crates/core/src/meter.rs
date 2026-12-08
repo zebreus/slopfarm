@@ -16,6 +16,7 @@ use crate::cooldown::Cooldowns;
 use crate::emulate::{Piece, Upstream};
 use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
+use crate::metrics::Metrics;
 use crate::pricing::Pricing;
 
 /// A request in progress. It completes its record when the request finishes, or
@@ -28,6 +29,7 @@ pub(crate) struct Ticket {
     budgets: Arc<Budgets>,
     /// The targets that failed recently, which each attempt's outcome updates.
     cooldowns: Arc<Cooldowns>,
+    metrics: Metrics,
     started: Instant,
     /// How the request counts against budgets, by the model it went to last.
     pricing: Pricing,
@@ -46,6 +48,7 @@ impl Ticket {
         journal: Journal,
         budgets: Arc<Budgets>,
         cooldowns: Arc<Cooldowns>,
+        metrics: Metrics,
         record: Record,
         sent: Option<Vec<u8>>,
     ) -> Self {
@@ -55,6 +58,7 @@ impl Ticket {
             journal,
             budgets,
             cooldowns,
+            metrics,
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
@@ -249,6 +253,7 @@ impl Ticket {
             record.endpoint,
             record.status,
         );
+        self.metrics.record(&record, &self.trail.attempts);
         self.journal.record(record, std::mem::take(&mut self.trail));
     }
 }

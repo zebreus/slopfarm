@@ -92,6 +92,11 @@ impl Quotas {
         }
     }
 
+    /// The limits of each provider that reports them, as last fetched.
+    pub(crate) fn latest(&self) -> impl Iterator<Item = (&Arc<str>, Vec<Window>)> {
+        (self.limits.iter()).filter_map(|(provider, limits)| Some((provider, limits.latest().value?.1?)))
+    }
+
     /// The limits of every provider that reports them, waiting for those that have
     /// none yet.
     async fn all(&self, providers: &[Arc<Provider>]) -> Vec<ProviderQuota> {

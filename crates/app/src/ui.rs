@@ -133,6 +133,11 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                     0 => rsx! { ", their bodies not at all." },
                     days => rsx! { ", their bodies for {days} days and in at most {setup.body_limit_mb} MB." },
                 }
+                if let Some(otlp) = &setup.otlp {
+                    " Metrics and logs go to "
+                    code { "{otlp}" }
+                    " over OTLP."
+                }
             }
         }
     }

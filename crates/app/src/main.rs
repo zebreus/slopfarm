@@ -3,6 +3,8 @@
 mod api;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "server")]
+mod telemetry;
 mod ui;
 
 fn main() {

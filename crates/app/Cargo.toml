@@ -18,6 +18,10 @@ wasm-bindgen = "=0.2.127"
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 
 axum = { workspace = true, optional = true }
+opentelemetry = { workspace = true, features = ["metrics"], optional = true }
+opentelemetry-appender-tracing = { version = "0.33", optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "internal-logs", "logs", "metrics", "reqwest-blocking-client"], optional = true }
+opentelemetry_sdk = { workspace = true, features = ["internal-logs", "logs", "metrics"], optional = true }
 serde_json = { workspace = true, optional = true }
 slopfarm-core = { workspace = true, optional = true }
 slopfarm-downstream = { workspace = true, optional = true }
@@ -32,6 +36,10 @@ web = ["dioxus/web", "dep:gloo-timers"]
 server = [
     "dioxus/server",
     "dep:axum",
+    "dep:opentelemetry",
+    "dep:opentelemetry-appender-tracing",
+    "dep:opentelemetry-otlp",
+    "dep:opentelemetry_sdk",
     "dep:serde_json",
     "dep:slopfarm-core",
     "dep:slopfarm-downstream",
