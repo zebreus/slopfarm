@@ -84,9 +84,8 @@ pub struct Record {
     pub attempts: u32,
     /// The ID that the provider gave the completion.
     pub response_id: Option<String>,
-    /// What the request cost in USD, as the provider reported it or by its price, times
-    /// the provider's cost multiplier. It counts against the budgets of the
-    /// `<provider>/<model>` that answered.
+    /// What the request cost in USD: the sum of its attempts' costs, each as the provider
+    /// reported it or by its price, times the provider's cost multiplier.
     pub cost: Option<f64>,
     /// What it counts against the budgets of the model as requested: its cost, or for a
     /// free model that the routing model picked, its list price.
@@ -328,7 +327,7 @@ impl Store {
     }
 
     /// The record of the completion with the given provider ID.
-    pub async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
+    pub(crate) async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
@@ -472,7 +471,7 @@ enum Entry {
 
 impl Journal {
     /// Whether the bodies of requests and answers are kept.
-    pub fn keeps_bodies(&self) -> bool {
+    pub(crate) fn keeps_bodies(&self) -> bool {
         self.bodies
     }
 
@@ -484,7 +483,7 @@ impl Journal {
     }
 
     /// Waits until the records handed over before are stored.
-    pub async fn sync(&self) {
+    pub(crate) async fn sync(&self) {
         let (synced, stored) = oneshot::channel();
         if self.records.send(Entry::Synced(synced)).await.is_ok() {
             let _ = stored.await;

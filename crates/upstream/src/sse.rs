@@ -4,17 +4,17 @@ use bytes::{Buf, BytesMut};
 
 /// One dispatched event.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Event<'a> {
+pub(crate) struct Event<'a> {
     /// The `event` field; empty for the default `message` type.
-    pub event: &'a [u8],
+    pub(crate) event: &'a [u8],
     /// The `data` lines, joined with line feeds.
-    pub data: &'a [u8],
+    pub(crate) data: &'a [u8],
 }
 
 /// Turns a byte stream into events. Feed it bytes as they arrive and take events
 /// until it needs more input.
 #[derive(Debug, Default)]
-pub struct Decoder {
+pub(crate) struct Decoder {
     buf: BytesMut,
     fields: Fields,
     /// How much of `buf` has no line ending, so a long line is searched once.
@@ -38,12 +38,12 @@ const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 impl Decoder {
     /// Appends received bytes.
-    pub fn feed(&mut self, bytes: &[u8]) {
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
     /// The next complete event in the received bytes.
-    pub fn next_event(&mut self) -> Option<Event<'_>> {
+    pub(crate) fn next_event(&mut self) -> Option<Event<'_>> {
         self.reset_dispatched();
         if !self.started {
             if self.buf.len() < BOM.len() && BOM.starts_with(&self.buf) {
@@ -78,7 +78,7 @@ impl Decoder {
 
     /// Ends the input. An unterminated last line and an event without the closing
     /// blank line still count, so a truncated stream shows up as truncated data.
-    pub fn finish(&mut self) -> Option<Event<'_>> {
+    pub(crate) fn finish(&mut self) -> Option<Event<'_>> {
         self.reset_dispatched();
         if !self.buf.is_empty() {
             let line = std::mem::take(&mut self.buf);

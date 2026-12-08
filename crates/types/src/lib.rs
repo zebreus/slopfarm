@@ -3,8 +3,9 @@
 //! The types follow the OpenAI API reference and are lossless: each object keeps the
 //! fields it does not know in `extra`, and each enumeration keeps the values it does
 //! not know in an `Other` variant. JSON that goes through these types serializes back
-//! to the same value, apart from `null` members, so provider extensions pass through a
-//! gateway unchanged.
+//! to the same value, apart from `null` members, and required members that a provider
+//! left out, which get their defaults. So provider extensions pass through a gateway
+//! unchanged.
 
 /// A string enumeration that accepts values it does not know as `Other`.
 macro_rules! open_enum {
@@ -136,7 +137,7 @@ pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Sen
     fn stream_mut(&mut self) -> &mut Option<bool>;
     /// Options for a streamed response.
     fn stream_options_mut(&mut self) -> &mut Option<StreamOptions>;
-    /// A whole response as one chunk, for providers that ignore the stream flag.
+    /// A whole response as one chunk, for a stream that the provider answered whole.
     fn into_chunk(response: Self::Response) -> Self::Chunk;
     /// Adds a chunk to the response that the chunks before it make up, so a stream
     /// can be assembled into a whole response.

@@ -132,9 +132,9 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
-    /// The Intelligence Index that its models score more than; `None` for any score.
+    /// The Intelligence Index that its models score at least; `None` for any score.
     pub floor: Option<f64>,
-    /// The score that models near are picked more often at, if set.
+    /// A score that the routing models prefer, if set.
     pub preference: Option<f64>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
@@ -232,7 +232,7 @@ pub struct ProviderRow {
     pub routing_models: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Totals {
     pub requests: u64,
     pub errors: u64,

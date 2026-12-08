@@ -13,8 +13,8 @@ use std::task::{Context, Poll};
 use futures_core::Stream;
 use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, ChatRequest, ChunkChoice, Completion, CompletionChoice, CompletionRequest,
-    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, FunctionCallDelta, NamedToolChoice,
-    ReasoningEffort, Reported, ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
+    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, NamedToolChoice, ReasoningEffort, Reported,
+    ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
 };
 use slopfarm_upstream::{Capabilities, Feature, Wire};
 
@@ -56,11 +56,11 @@ pub(crate) struct Plan {
     /// Requests that stand in for one request with this many choices; 1 for none.
     pub copies: u32,
     /// Stop sequences that the gateway applies.
-    pub stops: Vec<String>,
+    stops: Vec<String>,
     /// Keep only the first tool call, for `parallel_tool_calls: false`.
-    pub single_tool_call: bool,
+    single_tool_call: bool,
     /// Answer with the deprecated `function_call` instead of tool calls.
-    pub functions: bool,
+    functions: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,7 +76,7 @@ enum Mode {
 
 impl Plan {
     /// Whether the provider streams its answer.
-    pub fn upstream_streams(&self, stream: bool) -> bool {
+    pub(crate) fn upstream_streams(&self, stream: bool) -> bool {
         match self.mode {
             Mode::Direct => stream,
             Mode::Chunked => false,
@@ -85,7 +85,7 @@ impl Plan {
     }
 
     /// Whether the answer needs fixing after the provider sent it.
-    pub fn fixes_answers(&self) -> bool {
+    pub(crate) fn fixes_answers(&self) -> bool {
         !self.stops.is_empty() || self.single_tool_call || self.functions
     }
 }
@@ -806,11 +806,7 @@ impl Fix for ChatCompletionChunk {
         for choice in &mut self.choices {
             if let Some(calls) = choice.delta.tool_calls.take() {
                 let first = calls.into_iter().find(|call| call.index.unwrap_or(0) == 0);
-                choice.delta.function_call = first.and_then(|call| call.function).map(|f| FunctionCallDelta {
-                    name: f.name,
-                    arguments: f.arguments,
-                    extra: f.extra,
-                });
+                choice.delta.function_call = first.and_then(|call| call.function);
             }
             if choice.finish_reason == Some(FinishReason::ToolCalls) {
                 choice.finish_reason = Some(FinishReason::FunctionCall);

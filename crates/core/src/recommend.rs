@@ -3,8 +3,8 @@
 //! that name it, of those that Artificial Analysis scores at their best setting: at least a
 //! floor, 29 by default, for the recommended option, whatever the score for the other. A
 //! model that Artificial Analysis does not list counts if it is rated like one it lists.
-//! A new conversation gets one at random of the free models and those on a plan, or
-//! those paid by use while none on a plan can answer. A model's chance falls with how far
+//! A new conversation gets one at random of the free models and those on a plan, or of
+//! the free models and those paid by use while none on a plan can answer. A model's chance falls with how far
 //! it is from the best value: what a request is expected to cost on it, with 5 points of
 //! score worth twice the cost. A request costs its input at the provider's price for
 //! cached input, and an answer as long as the model's answers of the last 7 days on
@@ -123,11 +123,11 @@ pub struct Candidate {
     pub answer: f64,
     pub intelligence: f64,
     /// Artificial Analysis's name of the model and its best setting, such as
-    /// `Gemini 4 Argon (High)`; for a rated model, that of the model it is rated like with
-    /// the points, such as `GLM-5.3 (Max) -2`.
+    /// `Gemini 4 Argon (High)`; for a rated model, with the rating's points, such as
+    /// `GLM-5.3 (Max) -2` for one rated like GLM-5.3.
     pub benchmark: String,
-    /// The model's name at every provider: Artificial Analysis's slug without the setting,
-    /// such as `kimi-k3-1-pro`.
+    /// The model's name at every provider, spelled like Artificial Analysis's slugs, such
+    /// as `kimi-k3-1-pro`.
     pub name: String,
     /// For a free model, the list price that its answers count at against the budgets of
     /// the routing model: Artificial Analysis's. Other models count what their answers
@@ -603,9 +603,9 @@ pub(crate) struct Shared {
     pub(crate) benchmarks: Benchmarks,
     /// Ratings of models, by model name.
     pub(crate) ratings: BTreeMap<String, Rating>,
-    /// The score that the recommended option's models must have more than.
+    /// The score that the recommended option's models must have at least.
     pub(crate) floor: f64,
-    /// A score that models near are picked more often at, if set.
+    /// A score that the routing models prefer, if set.
     pub(crate) preference: Option<f64>,
     pub(crate) quotas: Arc<Quotas>,
     pub(crate) budgets: Arc<Budgets>,
@@ -645,7 +645,8 @@ pub struct RecommendedStatus {
     pub errors: Vec<String>,
     /// The input tokens of the latest request, which the order is for.
     pub tokens: u64,
-    /// Every candidate in the order a new conversation with that input would try them.
+    /// Every candidate in the order that a conversation tries them after its pick, for a
+    /// request with that input.
     pub candidates: Vec<CandidateStatus>,
 }
 
@@ -679,7 +680,7 @@ impl Recommender {
         self.0.model
     }
 
-    /// The score that its models must have more than at their best setting: the configured
+    /// The score that its models must have at least at their best setting: the configured
     /// floor for the recommended option; `None` for any score.
     pub fn floor(&self) -> Option<f64> {
         match self.0.model {
@@ -688,7 +689,7 @@ impl Recommender {
         }
     }
 
-    /// The score that models near are picked more often at, if set.
+    /// A score that the routing models prefer, if set.
     pub fn preference(&self) -> Option<f64> {
         self.0.shared.preference
     }

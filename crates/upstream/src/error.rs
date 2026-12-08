@@ -7,8 +7,6 @@ use slopfarm_types::ErrorBody;
 pub enum Error {
     #[error("invalid client configuration: {0}")]
     Config(String),
-    #[error("cannot encode the request")]
-    Encode(#[source] serde_json::Error),
     #[error("cannot reach the upstream endpoint")]
     Request(#[source] hyper_util::client::legacy::Error),
     #[error("cannot read the upstream response")]

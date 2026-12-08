@@ -37,7 +37,8 @@ fn window(text: &str) -> Option<Duration> {
 /// Which name of a request a budget limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
-    /// The model as the consumer requests it: an alias or a `<provider>/<model>`.
+    /// The model as the consumer requests it: an alias, a routing model, an `internal/`
+    /// name or a `<provider>/<model>`.
     Downstream,
     /// The `<provider>/<model>` that answers.
     Upstream,

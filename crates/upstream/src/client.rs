@@ -256,7 +256,7 @@ impl Client {
     /// and where its bytes go.
     async fn post<E: Wire>(&self, request: &E) -> Result<(Response<Incoming>, Track), Error> {
         let spelled = request.spell(self.dialect);
-        let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).map_err(Error::Encode)?;
+        let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).expect("wire types always serialize");
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
         let url = self.url(E::PATH);

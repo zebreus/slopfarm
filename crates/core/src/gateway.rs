@@ -118,7 +118,7 @@ impl Target {
 /// A client of the API, as its key identifies it.
 #[derive(Debug)]
 pub struct Caller {
-    pub name: Arc<str>,
+    name: Arc<str>,
     models: Vec<String>,
     expires: Option<SystemTime>,
     internal: bool,
@@ -718,7 +718,8 @@ impl<E: Emulate> Generate<E> for Gateway {
                 self.quotas.outdate(&provider.name);
             }
             // A request that the consumer got wrong fails with every provider; one that
-            // a provider cannot serve may work with the next, and cools the target down.
+            // a provider cannot serve may work with the next. The target cools down
+            // unless the request was wrong or the provider only lacked a feature.
             let lacking = error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature");
             let wrong = matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking;
             if !wrong && !lacking {

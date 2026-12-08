@@ -94,11 +94,12 @@ pub struct ArtificialAnalysis {
     /// list, like one that it does; of models that it lists, corrections of their scores.
     #[serde(default)]
     pub ratings: BTreeMap<String, Rating>,
-    /// The score that the models of `slopfarm/recommended-option` must have more than at
-    /// their best setting; 30 if not set.
+    /// The score that the models of `slopfarm/recommended-option` must have at least at
+    /// their best setting; 29 if not set.
     #[serde(default = "score_floor")]
     pub score_floor: f64,
-    /// A score that the routing models pick models near more often, if set.
+    /// A score that the routing models prefer, if set: a model's chance grows from 5 points
+    /// below it to 4 times at it and above.
     pub score_preference: Option<f64>,
 }
 
@@ -153,7 +154,7 @@ pub struct Database {
     /// How many days records are kept. Without it, records are kept forever.
     pub keep_days: Option<u32>,
     /// How many days the bodies of requests and answers are kept, on both sides of
-    /// slopfarm; 7 if not set, and 0 keeps none.
+    /// slopfarm, at most `keep_days`; 7 if not set, and 0 keeps none.
     pub keep_days_body: Option<u32>,
     /// How many MB the kept bodies may take, deduplicated and compressed; 2000 if not
     /// set. Past it, the oldest go.

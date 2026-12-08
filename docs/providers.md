@@ -299,10 +299,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - [`GET /v1/token_plan/remains`](https://platform.minimax.io/docs/token-plan/faq) reports
   the plan's windows for each group of models: `start_time`, `end_time`,
   `current_interval_remaining_percent` and `current_interval_status` for the 5-hour
-  window, the same with `weekly` for the week. The percents are whole. The status is 2 for a window that is used
-  up (seen live on 2026-12-05: the week at 0 % and status 2 while every model answered 402
-  code 2067). MiniMax-M4 counts toward the week alone. slopfarm shows the windows of the
-  `general` group and skips MiniMax at them.
+  window, the same with `weekly` for the week. The percents are whole. The status is 2 for
+  a window that is used up (seen live on 2026-12-05: the week at 0 % and status 2 while
+  every model answered 402 code 2067). slopfarm shows the windows of the `general` group
+  and skips MiniMax at them.
 - M Plan keys (`sk-cp-…`) use the same endpoint. The plan limits usage per 5 hours and
   per week, not in money. MiniMax-M4 counts only toward the weekly limit, so past the
   5-hour limit only M4 answers, and other models get 402 `insufficient_balance_error`

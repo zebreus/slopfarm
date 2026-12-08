@@ -137,8 +137,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
 # score at their best setting: at least `score_floor` for `slopfarm/recommended-option`,
 # anything for `slopfarm/dangerously-skip-refusals`. A new conversation gets one at
-# random of the free models and those on a plan, or of those paid by use while none on a
-# plan can answer. A request is expected to cost its input at the price of cached input,
+# random of the free models and those on a plan, or of the free models and those paid by
+# use while none on a plan can answer. A request is expected to cost its input at the price of cached input,
 # and an answer as long as the model's answers of the last 7 days on average, at the
 # price of output. A model's chance falls with how far it is from the best value, in
 # doublings of that cost, where 5 points of score count as one: hardly for a little, to
