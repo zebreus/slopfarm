@@ -334,6 +334,24 @@ impl Store {
         Ok(records)
     }
 
+    /// The requests that a target answered since then, oldest first: their IDs, when
+    /// they came and the targets, as `<provider>/<model>`.
+    pub(crate) async fn answered(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT id, at, provider || '/' || upstream_model FROM requests WHERE at >= ?1 AND status = 200 \
+                 ORDER BY at",
+                (millis(since),),
+            )
+            .await?;
+        let mut answered = Vec::new();
+        while let Some(row) = rows.next().await? {
+            answered.push((row.get(0)?, time(row.get(1)?), row.get(2)?));
+        }
+        Ok(answered)
+    }
+
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
         let conn = self.connect()?;

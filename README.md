@@ -468,7 +468,9 @@ that had it, the shortest common life of a prompt cache; MiniMax keeps its cache
 It counts for the account that answered; other accounts of a provider share a cache only
 for some models. OpenCode caches by the session that a request names, and slopfarm names
 the same session for prompts that start with the same tools and messages before the
-first from the user. A request goes to the model whose provider has the longest start of
+first from the user. slopfarm keeps the starts in memory, and at start reads them back
+from the requests answered in the last 5 minutes, if it keeps their bodies
+(`keep_days_body`). A request goes to the model whose provider has the longest start of
 it cached, unless the model cannot answer, or is paid by use while one on a plan can
 answer again. Where several have that start, and where none has any of it, the request
 gets a pick. So a conversation keeps its model while its start is cached, and requests
@@ -602,7 +604,8 @@ not set, slopfarm deletes the bodies of the oldest tenth of the requests until t
 fits, and then the chunks that no body needs any more, at start and every hour. The
 dashboard shows how much room the bodies take, counted at most once a minute; a click on
 a request shows its attempts and bodies. The bodies on the consumer's side hold the
-secrets that slopfarm hides from providers.
+secrets that slopfarm hides from providers. At start, slopfarm reads those of the last 5
+minutes for the starts of prompts that the providers likely have cached.
 
 The database's schema grows by migrations, SQL files in
 [`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.

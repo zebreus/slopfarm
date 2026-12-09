@@ -6,6 +6,8 @@
 //! last prompt that had it; other accounts of its provider share the cache only for some
 //! models. The routing models send a request where the longest start of it is cached, so
 //! a conversation keeps its model, and requests that start the same share the cache.
+//! slopfarm keeps this in memory, as routing must not wait for the journal, and reads it
+//! back from the journal at start.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
@@ -15,6 +17,8 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 use slopfarm_types::Value;
 
+use crate::bodies::Place;
+use crate::journal::Store;
 use crate::lock;
 
 /// How long a provider keeps a start after the last prompt that had it: the shortest
@@ -93,6 +97,29 @@ struct Cached {
 }
 
 impl Prefixes {
+    /// What the targets likely have cached, from the requests that they answered in the
+    /// last 5 minutes as the journal keeps them: nothing where it keeps no bodies.
+    pub(crate) async fn load(store: &Store, now: SystemTime) -> Self {
+        let prefixes = Self::default();
+        let answered = (store.answered(now - LIFE).await).unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the requests answered lately");
+            Vec::new()
+        });
+        for (request, at, target) in answered {
+            let sent = Place {
+                request,
+                attempt: 0,
+                exchange: 0,
+                answer: false,
+            };
+            let sent = store.body(sent).await.ok();
+            if let Some(sent) = sent.and_then(|body| serde_json::from_slice::<Value>(&body).ok()) {
+                prefixes.note(&target, &starts(&sent), at);
+            }
+        }
+        prefixes
+    }
+
     /// Notes that a target answered a prompt with these starts.
     pub(crate) fn note(&self, target: &str, starts: &[Start], now: SystemTime) {
         let Some(last) = starts.last().filter(|last| last.tokens >= CACHEABLE) else {

@@ -608,6 +608,42 @@ async fn requests_that_start_the_same_go_where_it_is_cached() {
     assert!(accounts.chunks(2).all(|pair| pair[0] == pair[1]), "{accounts:?}");
 }
 
+/// What the providers likely have cached outlasts a restart: slopfarm reads it back from
+/// the journal.
+#[tokio::test]
+async fn conversations_keep_their_accounts_over_a_restart() {
+    let seen = Seen::default();
+    let (dir, mut config) = artificial_analysis(kimi_only()).await;
+    for account in ["go-1", "go-2"] {
+        let go = serve(go(account, false, seen.clone())).await;
+        let base = go.trim_end_matches("/v1");
+        config +=
+            &format!("[providers.{account}]\nbase_url = \"{base}/inference/go/openai/v1\"\ndialect = \"opencode\"\n");
+    }
+    let first = Setup::new(seen.clone(), dir.clone(), &config).await;
+    let turn = |agent, next: bool| {
+        let mut request = ask(&format!("agent {agent}"), None);
+        if next {
+            let more = [
+                json!({"role": "assistant", "content": "ok"}),
+                json!({"role": "user", "content": "And?"}),
+            ];
+            request["messages"].as_array_mut().unwrap().extend(more);
+        }
+        request
+    };
+    for agent in 0..8 {
+        assert_eq!(first.post(None, &turn(agent, false)).await.status(), StatusCode::OK);
+    }
+    first.records().await;
+    let again = Setup::new(seen.clone(), dir, &config).await;
+    for agent in 0..8 {
+        assert_eq!(again.post(None, &turn(agent, true)).await.status(), StatusCode::OK);
+    }
+    let accounts: Vec<_> = got(&seen).into_iter().map(|(account, ..)| account).collect();
+    assert_eq!(accounts[..8], accounts[8..]);
+}
+
 #[tokio::test]
 async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();

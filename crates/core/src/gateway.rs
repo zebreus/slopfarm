@@ -232,7 +232,7 @@ impl Gateway {
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
-        let prefixes = Arc::<Prefixes>::default();
+        let prefixes = Arc::new(Prefixes::load(&store, SystemTime::now()).await);
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let benchmarks = match &config.artificial_analysis {
             Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),
