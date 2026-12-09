@@ -36,7 +36,12 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   models of every provider that the client may use. Each provider's list is fetched again
   in the background once it is 10 minutes old, and the database keeps it as fetched last.
   For a client of the routing models alone, the list does not wait for the providers'
-  lists.
+  lists. Each entry names the input that slopfarm passes on to the model as OpenRouter's
+  list does, in `architecture.input_modalities`: `text`, and `image`, `audio` and `file`
+  where the model takes them. An alias or a routing model takes what some of its models
+  take; a routing model says so once it has worked out its candidates. A provider's model
+  keeps what the provider lists, with `context_length` where the list states the context
+  in another way, such as OpenCode Go's.
 - `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
   `password` in the state directory, which slopfarm creates with a random password; any
   user name will do. The data and code that the dashboard loads ask for it too.
@@ -57,6 +62,13 @@ secret hiding, emulation, budgets, the providers' limits, cooldowns and the jour
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
 through unchanged in both directions.
 
+The agents read no input modalities from the model list of a provider of their own, such
+as slopfarm. opencode sends images to every model unless the model's `modalities.input`
+in `opencode.json` leaves out `image`. Hermes sends them to a model only with
+`supports_vision: true` for it in its configuration, and otherwise has its auxiliary vision
+model describe them; it reads `context_length`. Pi sends them only to a model whose
+`input` in `models.json` names `image`.
+
 To record token usage, slopfarm asks the provider for usage in streams. Consumers get
 it the way the OpenAI API promises: in one final chunk without choices, and only if
 they asked for it.
@@ -66,7 +78,11 @@ providers and routers, and gives consumers the whole API anyway. It emulates wha
 provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
 deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
 the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
-with `unsupported_feature`, or tries the next provider of an alias. For `n`, it sends
+with `unsupported_feature`, or tries the next provider of an alias. A model may lack more
+than its provider, such as images, audio or files. The model lists of OpenRouter,
+OpenCode, Vercel, Requesty and Mistral say what each model takes; for other models, the
+configuration says it. slopfarm sends such input only to models that take it, whatever
+name the consumer uses. For `n`, it sends
 copies of the request; when one fails, the copies that answered still count against
 budgets, for the target they went to.
 [docs/providers.md](docs/providers.md) has the details and the sources.
@@ -163,6 +179,8 @@ idle_timeout = 300                          # seconds a stream may be silent
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
 # routing_models = []                       # default: ["slopfarm/recommended-option"]
+# What a model lacks beyond the provider, where the provider's model list does not say:
+# models = { "some/model" = { lacks = ["images"] } }
 
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
@@ -429,7 +447,10 @@ compaction that rewrites these messages, as opencode's and Pi's do, gets a new p
 opencode's summary request repeats the conversation and keeps the model, and Hermes
 keeps its first exchange and so its model. Models past a limit their provider reports,
 past an upstream budget or cooling down come last, and are skipped like the targets of
-an alias.
+an alias. A request with images, audio or files goes only to the models that take them,
+so a conversation whose model takes none moves to one that does. Without one, the
+request gets `400` with `code: "unsupported_feature"` and the medium in `param`, such as
+`images`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings

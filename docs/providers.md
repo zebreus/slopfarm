@@ -63,6 +63,25 @@ live, with the date and version). Where the documentation says nothing, slopfarm
 assumes support and passes the request on; the provider's own error then reaches the
 consumer. Use `lacks` for gaps you know of.
 
+A model lacks more than its provider where the provider's model list says so, whatever
+name the consumer uses for it: an alias, `<provider>/<model>`, `internal/` or a routing
+model. A list that names a model's input, such as OpenRouter's
+`architecture.input_modalities` or the `modalities.input` of OpenCode and Vercel, and
+leaves out images, audio or files, takes them away; so does a flag that is off, such as
+Requesty's `supports_vision` and `supports_vision_url` or Mistral's `capabilities.vision`
+and `capabilities.audio`. OpenCode's and OpenRouter's lists also say which models take
+no forced tool choice. Where a list says nothing, name what a model lacks in the
+configuration:
+
+```toml
+[providers.ablitron.models."ablitron-pro"]
+lacks = ["images"]
+```
+
+A request with images, audio or files then goes only to the models that take them. A
+model that lacks one gets the `unsupported_feature` refusal of the gateway, and an alias
+tries its next target.
+
 ## Features
 
 The names that `lacks`, `supports` and `unsupported_feature` errors use: `streaming`,
@@ -186,6 +205,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   message with `prefix: true`, and rejects a system message right after an assistant
   message. OpenAI allows both; slopfarm passes them on and Mistral's error reaches the
   consumer.
+- [`/v1/models`](https://docs.mistral.ai/api/endpoint/models) flags what each model
+  takes in `capabilities`, such as `vision` and `audio`; slopfarm reads both.
 
 ### Groq — [OpenAI compatibility](https://console.groq.com/docs/openai)
 
@@ -350,7 +371,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - Base `https://ablitron.com/v1`, chat completions only: `/completions`, `/responses`
   and `/embeddings` are not found. `/v1/models` lists only the IDs.
 - Two abliterated models. `ablitron-pro` is "based on a modified GLM-5.3", with a
-  context of 1,000,000 tokens, text only (images get 400). `ablitron-core` has 256,000
+  context of 1,000,000 tokens, text only (images get 400), which only the configuration
+  can say. `ablitron-core` has 256,000
   tokens and takes images; its base is not published. Seen on 2026-12-06: Core calls
   itself Qwen3.5, used 2 to 18 times as many tokens as Pro, and solved 5 of 6 test
   tasks, where Pro solved all 6.
@@ -476,10 +498,17 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   explicit caching and a price for cache writes. Its example counts the writes in
   `prompt_tokens`. A free model sent the field too, at 0 (seen live on 2026-12-06).
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
-  `reasoning.supported_efforts`, `reasoning.default_effort` and `supported_parameters`;
-  the routing models read all but the default. Seen on 2026-12-06: defaults
-  differ by model, such as `medium` for GPT-6.2 Sol, `high` for Claude Fable 5.2 and
-  `max` for Kimi K3.1 Pro.
+  `reasoning.supported_efforts`, `reasoning.default_effort`, `supported_parameters` and
+  `architecture.input_modalities`; slopfarm reads all but the default. Seen on
+  2026-12-06: defaults differ by model, such as `medium` for GPT-6.2 Sol, `high` for
+  Claude Fable 5.2 and `max` for Kimi K3.1 Pro.
+- An image or audio part for a model that takes none gets 404 `No endpoints found that
+  support image input`, or `input audio` (seen live on 2026-12-09). slopfarm counts it as
+  a feature the model lacks: no cooldown, and an alias tries its next target. The list
+  says so first, unless it is out of date.
+- [PDFs](https://openrouter.ai/docs/guides/overview/multimodal/pdfs) work with every
+  model: for one without file input, OpenRouter parses them, by default with Mistral OCR
+  at 2 USD per 1,000 pages. slopfarm sends files only to models whose list names `file`.
 
 ### Requesty — [chat completions](https://docs.requesty.ai/api-reference/endpoint/chat-completions-create)
 
@@ -488,6 +517,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - Model IDs as `provider/model`, managed names or `policy/<name>`.
 - `stream_options.include_usage` adds a final usage chunk with `cost`.
 - Errors as `{"error": {"origin", "message"}}`.
+- `/v1/models` flags each model's `supports_vision` and `supports_vision_url`; slopfarm
+  reads both, and fetches the images for a model without image URLs (seen on 2026-12-09:
+  252 of 801 models).
 
 ### OpenCode Go — [Go](https://opencode.ai/docs/console/go/), [models](https://opencode.ai/inference/go/v1/models), [usage](https://opencode.ai/docs/console/go/#usage), [terms](https://opencode.ai/legal/terms-of-service)
 
@@ -504,10 +536,12 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   supports. Some models also list their default effort, as
   `capabilities.reasoning.default: {"type": "effort", "value": "max"}`, which slopfarm
   does not read. Many models take only `tool_choice: "auto"`; a model whose list names
-  no tool choices counts as one of them. The routing models read the efforts and tool
-  choices, and refuse or emulate a forced tool choice for such a model.
-  Elsewhere, to keep to one model's gaps, configure it as a provider of its own with
-  `lacks`.
+  no tool choices counts as one of them. The routing models read the efforts. slopfarm
+  reads the tool choices and the input, as media types such as `image/png` and
+  `application/pdf`: it refuses or emulates a forced tool choice for such a model, and
+  sends images, audio and files only to the models that take them. Seen live on
+  2026-12-09: DeepSeek V4 Pro, whose list names only text, got an image anyway and tried
+  to decode its base64 by hand, for minutes.
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
   of it. A model's monthly limit is the API price of the usage that takes the whole
   allowance, such as 15 USD for Kimi K3 and 200 USD for GLM-5.3. Past a limit Go
@@ -658,6 +692,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `tool_choice`, `response_format`, and the extensions `reasoning`,
   `reasoning_effort`, `providerOptions`, `provider` and `models`.
 - Content parts: `text`, `image_url` and `file`.
+- `/v1/models` lists each model's input in `modalities.input`, such as `image` and
+  `pdf`; slopfarm reads it.
 - Lines starting with `:`, such as `: heartbeat`, may appear in streams.
 - Reasoning as `reasoning` and `reasoning_details`.
 - Errors as `{"error": {"message", "type", "param", "code"}}`; 402 when credit runs out.

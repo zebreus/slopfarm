@@ -1,6 +1,6 @@
 //! Routes consumer requests to providers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -8,9 +8,10 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Web, Window};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -72,6 +73,27 @@ pub(crate) struct Provider {
     /// What its plan costs a month, if configured.
     pub(crate) plan_price: Option<f64>,
     pub(crate) client: Watched<slopfarm_upstream::Client>,
+    /// Its models that lack more than it and its model list say.
+    pub(crate) models: BTreeMap<String, config::Model>,
+}
+
+impl Provider {
+    /// What its model list says about a model, with what the configuration says the
+    /// model lacks.
+    pub(crate) fn offer(&self, model: &Model) -> Offer {
+        let mut offer = self.dialect.offer(model);
+        offer
+            .lacks
+            .extend(self.models.get(&model.id).iter().flat_map(|m| &m.lacks));
+        offer
+    }
+
+    /// What it supports of a model that lacks `lacks` beyond what the provider lacks.
+    pub(crate) fn capabilities(&self, lacks: &[Feature]) -> Capabilities {
+        let mut capabilities = self.client.get().capabilities().clone();
+        capabilities.remove(lacks.iter().copied());
+        capabilities
+    }
 }
 
 /// A target of an alias, as configured.
@@ -118,6 +140,11 @@ impl Target {
     /// Its `<provider>/<model>`.
     fn name(&self) -> String {
         format!("{}/{}", self.provider.name, self.model)
+    }
+
+    /// What it supports: what its provider supports, but for what its model lacks.
+    fn capabilities(&self) -> Capabilities {
+        self.provider.capabilities(&self.lacks)
     }
 }
 
@@ -188,6 +215,7 @@ impl Gateway {
                     plan: provider.on_plan(),
                     plan_price: provider.plan_price,
                     client,
+                    models: provider.models.clone(),
                 }),
             );
         }
@@ -271,6 +299,32 @@ impl Gateway {
                 .collect());
         }
         self.direct(model).ok_or_else(|| model_not_found(model))
+    }
+
+    /// The targets of a model other than a routing model, each with what its model lacks.
+    async fn targets(&self, model: &str) -> Result<Vec<Target>, Error> {
+        let mut targets = self.route(model)?;
+        for target in &mut targets {
+            target.lacks = self.offer(&target.provider, &target.model).await.lacks;
+        }
+        Ok(targets)
+    }
+
+    /// What a provider's model list says about its model, with what the configuration
+    /// says the model lacks.
+    async fn offer(&self, provider: &Arc<Provider>, model: &str) -> Offer {
+        let latest = self.models.get(provider).await.value;
+        let listed = latest
+            .as_ref()
+            .and_then(|(_, list)| list.iter().find(|m| m.id == model));
+        provider.offer(listed.unwrap_or(&Model::new(model, "")))
+    }
+
+    /// Names in a model's entry in the model list the input that some of its targets take.
+    async fn describe(&self, model: &mut Model) {
+        if let Ok(targets) = self.targets(&model.id).await {
+            advertise(model, &targets.iter().map(Target::capabilities).collect::<Vec<_>>());
+        }
     }
 
     /// The routing model of this name, if some provider names it.
@@ -556,14 +610,53 @@ pub(crate) fn lacking(error: &Error) -> bool {
     error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature")
 }
 
-/// The error for a feature that a provider lacks and slopfarm cannot emulate.
-fn unsupported(provider: &str, feature: Feature) -> Error {
+/// The error for a feature that a model lacks and slopfarm cannot emulate, for the
+/// model as the message names it, such as `the model openrouter/x`.
+fn unsupported(model: &str, feature: Feature) -> Error {
     let mut error = Error::bad_request(format!(
-        "the provider {provider} does not support {feature}, and slopfarm cannot emulate it"
+        "{model} does not support {feature}, and slopfarm cannot emulate it"
     ))
     .with_code("unsupported_feature");
     error.body.param = Some(feature.to_string());
     error
+}
+
+/// What a message may carry besides text, as model lists name it. slopfarm cannot emulate
+/// any of them for a model that lacks it.
+pub(crate) const MEDIA: [(Feature, &str); 3] = [
+    (Feature::Images, "image"),
+    (Feature::AudioInput, "audio"),
+    (Feature::Files, "file"),
+];
+
+/// The input that some of `targets` take, as model lists name it: text and media.
+pub(crate) fn input(targets: &[Capabilities]) -> Vec<&'static str> {
+    let media = MEDIA
+        .iter()
+        .filter(|(feature, _)| targets.iter().any(|c| c.supports(*feature)));
+    ["text"].into_iter().chain(media.map(|(_, name)| *name)).collect()
+}
+
+/// Names in a model's entry in the model list the input that some of its targets take,
+/// as OpenRouter's list does, in `architecture.input_modalities`.
+pub(crate) fn advertise(model: &mut Model, targets: &[Capabilities]) {
+    let architecture = model.extra.entry("architecture").or_insert_with(|| json!({}));
+    if !architecture.is_object() {
+        *architecture = json!({});
+    }
+    architecture["input_modalities"] = input(targets).into();
+}
+
+/// A provider's model as the model list shows it, named `id`: as the provider lists it,
+/// with the context if the list tells, and the input that slopfarm passes on to it.
+fn entry(provider: &Provider, model: &Model, id: String) -> Model {
+    let offer = provider.offer(model);
+    let mut entry = Model { id, ..model.clone() };
+    if let Some(context) = offer.context {
+        entry.extra.entry("context_length").or_insert(context.into());
+    }
+    advertise(&mut entry, &[provider.capabilities(&offer.lacks)]);
+    entry
 }
 
 impl<E: Emulate> Generate<E> for Gateway {
@@ -622,7 +715,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                     let budgeted = self.budgeted(caller.as_deref());
                     (router.route(&request, asked.clone().flatten(), budgeted).await?, asked)
                 }
-                None => (self.route(&model)?, None),
+                None => (self.targets(&model).await?, None),
             };
             let (pace, hidden) = self.prepare(caller.as_deref(), &model, &targets, &mut request).await?;
             Ok((targets, asked, pace, hidden))
@@ -679,8 +772,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 tracing::info!(target, reason = error.body.message, "skipping a target");
                 continue;
             }
-            let mut capabilities = provider.client.get().capabilities().clone();
-            capabilities.remove(lacks);
+            let capabilities = provider.capabilities(&lacks);
             // The routing model's effort reaches the provider if the endpoint and the
             // provider take one.
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
@@ -910,8 +1002,8 @@ impl Gateway {
             self.inline_images(request).await?;
         }
         let choices = request.choices();
-        let (mut adapted, mut plan) =
-            emulate::plan(&*request, capabilities, stream).map_err(|feature| unsupported(&provider.name, feature))?;
+        let (mut adapted, mut plan) = emulate::plan(&*request, capabilities, stream)
+            .map_err(|feature| unsupported(&format!("the model {}/{}", provider.name, request.model_mut()), feature))?;
         let target = match &mut adapted {
             Some(adapted) => adapted,
             None => request,
@@ -1028,16 +1120,13 @@ impl Service for Gateway {
             let models = self.models.get(provider).await.value.map(|(_, models)| models);
             let models = models.unwrap_or_default();
             (models.iter())
-                .map(|model| Model {
-                    id: format!("{}/{}", provider.name, model.id),
-                    ..model.clone()
-                })
+                .map(|model| entry(provider, model, format!("{}/{}", provider.name, model.id)))
                 .collect::<Vec<_>>()
         }))
         .await;
         let listed: Vec<_> = listed.into_iter().flatten().collect();
         // An alias with a `*` lists the models of its first target with a `*`.
-        let expanded: Vec<_> = self
+        let expanded = self
             .aliases
             .iter()
             .filter(|(alias, _)| alias.contains('*'))
@@ -1053,14 +1142,15 @@ impl Service for Gateway {
                         ..model.clone()
                     })
                 })
-            })
-            .collect();
-        let aliases = self
-            .aliases
-            .keys()
-            .filter(|alias| !alias.contains('*'))
-            .map(|alias| Model::new(alias, "slopfarm"))
-            .chain(self.routers.iter().map(Recommender::listed));
+            });
+        let named = (self.aliases.keys())
+            .filter(|alias| !routing_only && !alias.contains('*'))
+            .map(|alias| Model::new(alias, "slopfarm"));
+        let mut aliases: Vec<_> = expanded.chain(named).collect();
+        for alias in &mut aliases {
+            self.describe(alias).await;
+        }
+        let aliases = aliases.into_iter().chain(self.routers.iter().map(Recommender::listed));
         // Internal clients also see each provider's models under `internal/`.
         let internal = caller.as_ref().is_some_and(|c| c.internal);
         let direct: Vec<_> = (listed.iter())
@@ -1071,7 +1161,6 @@ impl Service for Gateway {
             })
             .collect();
         let mut models: Vec<_> = aliases
-            .chain(expanded)
             .chain(listed)
             .chain(direct)
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
@@ -1085,21 +1174,23 @@ impl Service for Gateway {
         if let Some(router) = self.router(&id) {
             return Ok(router.listed());
         }
-        if self.aliases.contains_key(&id) {
-            return Ok(Model::new(id, "slopfarm"));
-        }
-        let target = self.route(&id)?.swap_remove(0);
-        let latest = self.models.get(&target.provider).await;
-        let Some((_, models)) = latest.value else {
-            let why = latest.error.unwrap_or_else(|| "it has not come yet".into());
-            return Err(Error::bad_gateway(format!(
-                "cannot read the model list of {}: {why}",
-                target.provider.name
-            )));
+        let mut model = match self.aliases.contains_key(&id) {
+            true => Model::new(id, "slopfarm"),
+            false => {
+                let target = self.route(&id)?.swap_remove(0);
+                let latest = self.models.get(&target.provider).await;
+                let Some((_, models)) = latest.value else {
+                    let why = latest.error.unwrap_or_else(|| "it has not come yet".into());
+                    return Err(Error::bad_gateway(format!(
+                        "cannot read the model list of {}: {why}",
+                        target.provider.name
+                    )));
+                };
+                let found = models.iter().find(|model| model.id == target.model);
+                entry(&target.provider, found.ok_or_else(|| model_not_found(&id))?, id)
+            }
         };
-        let found = models.iter().find(|model| model.id == target.model);
-        let mut model = found.cloned().ok_or_else(|| model_not_found(&id))?;
-        model.id = id;
+        self.describe(&mut model).await;
         Ok(model)
     }
 
@@ -1185,7 +1276,7 @@ pub(crate) fn upstream_error(error: slopfarm_upstream::Error) -> Error {
             body.message
         )),
         Upstream::Reported(body) => Error::from_body(StatusCode::BAD_GATEWAY, body),
-        Upstream::Unsupported(feature) => unsupported("of this model", feature),
+        Upstream::Unsupported(feature) => unsupported("this model", feature),
         Upstream::Timeout => Error::gateway_timeout("the provider did not answer in time"),
         Upstream::Stalled => Error::gateway_timeout("the provider stopped sending"),
         Upstream::Empty => Error::bad_gateway("the provider streamed no answer"),

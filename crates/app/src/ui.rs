@@ -400,6 +400,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
                 "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless the model cannot answer, or is paid by use while one on a plan can answer again. "
+                "A request with images, audio or files goes only to the models whose input names them; a conversation whose model takes none of them moves to one that does. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
@@ -414,11 +415,12 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
                                 td { code { "{c.target}" } }
+                                td { {c.input.join(", ")} }
                                 td { "{c.effort}" }
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
@@ -615,7 +617,7 @@ fn Providers(setup: Setup) -> Element {
                 table {
                     thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } } }
                     tbody {
-                        for ProviderRow { name, base_url, has_key, dialect, lacks, plan, routing_models, .. } in setup.providers {
+                        for ProviderRow { name, base_url, has_key, dialect, lacks, models, plan, routing_models, .. } in setup.providers {
                             tr { key: "{name}",
                                 td {
                                     code { "{name}" }
@@ -627,6 +629,9 @@ fn Providers(setup: Setup) -> Element {
                                 td { "{dialect}" }
                                 td { class: "muted", title: lacks.join(", "),
                                     if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
+                                    for (model, lacks) in models {
+                                        div { key: "{model}", code { "{model}" } ": {lacks.join(\", \")}" }
+                                    }
                                 }
                                 td { if has_key { "file" } else { "none" } }
                                 td { class: "muted",

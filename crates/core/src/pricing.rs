@@ -266,6 +266,7 @@ mod tests {
             plan: false,
             plan_price: None,
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+            models: Default::default(),
         })
     }
 
@@ -281,6 +282,7 @@ mod tests {
             plan: true,
             plan_price: Some(55.0),
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+            models: Default::default(),
         };
         assert_eq!(plan_share(&provider, "MiniMax-M4"), Some(0.45));
         assert_eq!(plan_share(&provider, "MiniMax-M3"), None, "no share known");

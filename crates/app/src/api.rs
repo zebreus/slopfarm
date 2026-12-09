@@ -159,6 +159,8 @@ pub struct RecommendedView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateRow {
     pub target: String,
+    /// The input it takes: text, and media such as `image`.
+    pub input: Vec<String>,
     /// The effort its best setting runs at, which requests without one get; `default` for
     /// the model's default.
     pub effort: String,
@@ -233,6 +235,8 @@ pub struct ProviderRow {
     pub dialect: String,
     /// The features the provider lacks.
     pub lacks: Vec<String>,
+    /// The features that some of its models lack beyond that, as configured, by model.
+    pub models: Vec<(String, Vec<String>)>,
     /// How much its requests count against budgets: estimated costs and reported ones.
     pub cost_multiplier: (f64, f64),
     /// Whether it is configured as paid by a subscription.

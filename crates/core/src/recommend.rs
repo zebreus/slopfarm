@@ -17,7 +17,8 @@
 //! one, or the nearest its provider takes.
 //! A conversation keeps its model while the provider's prompt cache lasts; after that it
 //! gets a new pick.
-//! Requests take at most 350,000 tokens of input. Answers name the model the same
+//! Requests take at most 350,000 tokens of input, and go only to models that take their
+//! images, audio and files. Answers name the model the same
 //! whichever provider answers, and count against the budgets of the routing model and of
 //! the client what they cost; a free model's at its list price. Each routing model has its
 //! own catalog and pins.
@@ -32,14 +33,14 @@ use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort, Value};
-use slopfarm_upstream::{Feature, Offer, Price, Wire};
+use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Wire};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{Provider, Routed, Target};
+use crate::gateway::{MEDIA, Provider, Routed, Target, advertise, input};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
@@ -84,7 +85,9 @@ const CURRENT: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// How long a request waits for the first catalog.
 const BUILD: Duration = Duration::from_secs(60);
-/// What an image, audio or file part counts as, in tokens.
+/// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
+/// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
+/// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
 const MEDIA_TOKENS: u64 = 1_600;
 /// How far back answers count for how long a model's answers are.
 const ANSWERS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -677,6 +680,8 @@ pub struct RecommendedStatus {
 #[derive(Debug, Clone)]
 pub struct CandidateStatus {
     pub candidate: Candidate,
+    /// The input it takes, as model lists name it: text, and media such as `image`.
+    pub input: Vec<&'static str>,
     pub usability: Usability,
     /// What a request with that input is expected to count against budgets, in USD.
     pub expected: Option<f64>,
@@ -717,10 +722,19 @@ impl Recommender {
         self.0.shared.preference
     }
 
-    /// Its entry in the model list, with the input it takes.
+    /// Its entry in the model list, with the input it takes: the tokens, and once the
+    /// candidates are worked out, the media that some of them take.
     pub(crate) fn listed(&self) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
+        let build = |_| {
+            let this = self.clone();
+            async move { this.build().await }
+        };
+        if let Some((_, catalog)) = self.0.catalog.get(build).value {
+            let candidates: Vec<_> = catalog.candidates.iter().filter_map(|c| self.capabilities(c)).collect();
+            advertise(&mut model, &candidates);
+        }
         model
     }
 
@@ -743,7 +757,21 @@ impl Recommender {
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog().await;
-        let candidates = (catalog.candidates.iter()).filter(|c| !budgeted || self.countable(c));
+        let mut candidates: Vec<_> = (catalog.candidates.iter())
+            .filter(|c| !budgeted || self.countable(c))
+            .collect();
+        // A request with images, audio or files goes only to the models that take them.
+        let used = request.features();
+        for (feature, _) in MEDIA.iter().filter(|(feature, _)| used.contains(feature)) {
+            let some = !candidates.is_empty();
+            candidates.retain(|c| self.capabilities(c).is_some_and(|c| c.supports(*feature)));
+            if some && candidates.is_empty() {
+                let mut error =
+                    Error::bad_request(format!("no model for {name} takes {feature}")).with_code("unsupported_feature");
+                error.body.param = Some(feature.to_string());
+                return Err(error);
+            }
+        }
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
@@ -807,6 +835,7 @@ impl Recommender {
             tokens,
             candidates: (ordered.into_iter().enumerate())
                 .map(|(at, (c, usability))| CandidateStatus {
+                    input: input(self.capabilities(c).as_slice()),
                     usability,
                     expected: expected(c, tokens),
                     chance: chances[at],
@@ -820,6 +849,11 @@ impl Recommender {
     /// The provider of that name that names the routing model.
     fn provider(&self, name: &str) -> Option<&Arc<Provider>> {
         self.0.providers.iter().find(|p| &*p.name == name)
+    }
+
+    /// What a candidate supports.
+    fn capabilities(&self, candidate: &Candidate) -> Option<Capabilities> {
+        Some(self.provider(&candidate.provider)?.capabilities(&candidate.lacks))
     }
 
     /// Whether a budget that counts what the routing model's answers are charged can count
@@ -919,7 +953,7 @@ impl Recommender {
             .map(|(provider, models)| {
                 let efforts = (provider.client.get().capabilities()).supports(Feature::ReasoningEffort);
                 let offers = models.iter().filter_map(|model| {
-                    let mut offer = provider.dialect.offer(model);
+                    let mut offer = provider.offer(model);
                     // A provider that takes no effort runs every model at its default.
                     if !efforts {
                         offer.efforts = Some(Vec::new());

@@ -249,6 +249,9 @@ impl State {
                     has_key: p.api_key_file.is_some(),
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
+                    models: (p.models.iter())
+                        .map(|(model, m)| (model.clone(), m.lacks.iter().map(ToString::to_string).collect()))
+                        .collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.on_plan(),
                     reports_costs: p.dialect().reports_costs(),
@@ -487,6 +490,7 @@ impl State {
             candidates: (status.candidates.into_iter())
                 .map(|c| CandidateRow {
                     target: c.candidate.target(),
+                    input: c.input.into_iter().map(Into::into).collect(),
                     effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
                     benchmark: c.candidate.benchmark,
                     intelligence: c.candidate.intelligence,

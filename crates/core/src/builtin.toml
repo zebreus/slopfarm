@@ -55,6 +55,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # dialect = "ollama"
 # lacks = ["logprobs"]
 # supports = ["audio_output"]
+# What a model lacks beyond that, such as images, its provider's model list may say, as
+# OpenRouter's and OpenCode's do; where it does not, say it per model, as for Ablitron Pro
+# below.
 # How much the requests count against budgets, as a multiple of what they cost:
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.
 # A subscription key, for example, costs a fraction of the API price:
@@ -80,6 +83,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # plan = true
 # cost_multiplier = { estimated = 0.87 }
 # routing_models = ["slopfarm/dangerously-skip-refusals"]
+# Ablitron Pro takes text only, which Ablitron's model list does not say.
+# [providers.ablitron.models."ablitron-pro"]
+# lacks = ["images"]
 
 # OpenLux bills by use. It picks one of the key's groups for each request, each with a
 # price ratio of its own; slopfarm fetches the prices it publishes and counts each model

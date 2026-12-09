@@ -61,9 +61,11 @@ fn answer(body: &Value, reported: Value) -> Response {
 }
 
 /// An OpenCode Go account, below `/inference/go`, with its 5 hours used up if `used_up`.
+/// Its Kimi takes text only.
 fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
     let models = json!({"object": "list", "data": [
         {"id": "kimi-k3.1-pro", "object": "model", "type": "chat", "limit": {"context": 1_048_576},
+         "modalities": {"input": ["text"], "output": ["text"]},
          "cost": {"text": {"input": {"price": 2}, "output": {"price": 10}}},
          "capabilities": {"reasoning": {"effort": ["low", "high", "max"], "default": {"type": "effort", "value": "max"}}},
          "go": {"monthly_usage": {"go": 60}}},
@@ -94,14 +96,16 @@ fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
         .route("/inference/go/openai/v1/chat/completions", post(chat))
 }
 
-/// OpenRouter with Kimi paid by use, and a free model if `free`.
+/// OpenRouter with Kimi paid by use, and a free model that takes images if `free`.
 fn openrouter(free: bool, seen: Seen) -> Router {
     let mut data = vec![json!({"id": "moonshotai/kimi-k3.1-pro", "context_length": 1_048_576,
+        "architecture": {"input_modalities": ["text"]},
         "pricing": {"prompt": "0.000002", "completion": "0.00001"},
         "reasoning": {"supported_efforts": ["low", "high", "max"]},
         "supported_parameters": ["reasoning_effort", "tool_choice", "tools"]})];
     if free {
         data.push(json!({"id": "lab/free-one:free", "context_length": 1_000_000,
+            "architecture": {"input_modalities": ["text", "image"]},
             "pricing": {"prompt": "0", "completion": "0"},
             "reasoning": {"supported_efforts": ["low", "high"]},
             "supported_parameters": ["reasoning_effort", "tool_choice", "tools"]}));
@@ -649,6 +653,70 @@ async fn paid_models_past_their_budget_are_never_tried() {
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(json(response).await["error"]["code"], "budget_exceeded");
     assert!(got(&setup.mock).is_empty());
+}
+
+#[tokio::test]
+async fn images_go_only_to_models_that_take_them() {
+    // Kimi takes text only, at every provider; OpenRouter's free model takes images.
+    let setup = setup(kimi_only(), &[], true, "").await;
+    // A conversation that got Kimi.
+    let mut chat = Value::Null;
+    for n in 0..100 {
+        chat = ask(&format!("conversation {n}"), None);
+        assert_eq!(setup.post(None, &chat).await.status(), StatusCode::OK);
+        if got(&setup.mock).last().unwrap().1 == "kimi-k3.1-pro" {
+            break;
+        }
+    }
+    assert_eq!(got(&setup.mock).last().unwrap().1, "kimi-k3.1-pro");
+    // It goes on with an image: it moves to the free model, and keeps it.
+    let image = json!([{"type": "text", "text": "And this?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]);
+    let messages = chat["messages"].as_array_mut().unwrap();
+    messages.extend([
+        json!({"role": "assistant", "content": "ok"}),
+        json!({"role": "user", "content": image}),
+    ]);
+    for _ in 0..2 {
+        assert_eq!(setup.post(None, &chat).await.status(), StatusCode::OK);
+        let (provider, model, _) = got(&setup.mock).pop().unwrap();
+        assert_eq!((provider, model.as_str()), ("router", "lab/free-one:free"));
+    }
+    // No model takes audio.
+    let asked = got(&setup.mock).len();
+    let audio = json!([{"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}]);
+    chat["messages"][1]["content"] = audio;
+    let response = setup.post(None, &chat).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = json(response).await["error"].clone();
+    assert_eq!(
+        (error["code"].as_str(), error["param"].as_str()),
+        (Some("unsupported_feature"), Some("audio_input"))
+    );
+    assert_eq!(got(&setup.mock).len(), asked, "{error}");
+
+    // The model list names what some candidate takes, and what each model takes.
+    let list = json(setup.call(Method::GET, "/v1/models", None, Body::empty()).await).await;
+    let listed = |id: &str| {
+        (list["data"].as_array().unwrap().iter())
+            .find(|m| m["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        listed(RECOMMENDED)["architecture"]["input_modalities"],
+        json!(["text", "image"])
+    );
+    let kimi = listed("go-1/kimi-k3.1-pro");
+    assert_eq!(kimi["architecture"]["input_modalities"], json!(["text"]));
+    assert_eq!(kimi["context_length"], 1_048_576, "from the context that Go lists");
+
+    // The images went to no model that takes none.
+    let records = setup.records().await;
+    let last: Vec<_> = (records[records.len() - 3..].iter())
+        .map(|r| (r.status, r.attempts))
+        .collect();
+    assert_eq!(last, [(200, 1), (200, 1), (400, 0)]);
 }
 
 #[tokio::test]
