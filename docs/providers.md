@@ -325,7 +325,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   Explore on 2026-12-08: a point of the 5 hours took 0.131 USD of MiniMax-M3.1-Flash at
   API prices, a point of the week 1.31 USD of it and 0.28 of MiniMax-M4, to within a
   tenth. So the week holds 10 times the 5 hours, and MiniMax-M4 counts 4.7 times its API
-  price against MiniMax-M3.1-Flash. slopfarm counts requests at these shares of the plan,
+  price against MiniMax-M3.1-Flash. Again on 2026-12-09, after 15 minutes without other
+  use, from one point to the next: a point of the week took 0.278 USD of MiniMax-M4
+  twice and 1.305 USD of MiniMax-M3.1-Flash, and a point of the 5 hours 0.130 USD of it
+  over 9 points. slopfarm counts requests at these shares of the plan,
   sizes the windows by `plan_price`, and compares the points that its own requests used
   with those that the shares expect (see the README). Since no API says the tier, a
   MiniMax plan needs `plan_price`.
