@@ -57,7 +57,7 @@ async fn send_posts_json_with_credentials() {
 }
 
 #[tokio::test]
-async fn opencode_gets_one_session_per_conversation() {
+async fn opencode_gets_one_session_per_start() {
     let sessions = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&sessions);
     let client = connect(chat(post(move |headers: HeaderMap| async move {
@@ -67,31 +67,38 @@ async fn opencode_gets_one_session_per_conversation() {
     })))
     .await;
     let client = client.with_dialect(Dialect::OpenCode);
-    let chat = |messages: Value, key: Option<&str>| {
-        let mut request: slopfarm_types::ChatRequest =
-            serde_json::from_value(json!({"model": "m", "messages": messages})).unwrap();
-        request.prompt_cache_key = key.map(str::to_owned);
+    let chat = |messages: Value, more: Value| {
+        let mut request = json!({"model": "m", "messages": messages});
         request
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        serde_json::from_value::<slopfarm_types::ChatRequest>(request).unwrap()
     };
     let system = json!({"role": "system", "content": "be brief"});
     let user = |text: &str| json!({"role": "user", "content": text});
+    let tools = json!({"tools": [{"type": "function", "function": {"name": "read"}}]});
     let requests = [
-        chat(json!([system, user("hi")]), None),
+        chat(json!([system, user("hi")]), json!({})),
         chat(
             json!([system, user("hi"), {"role": "assistant", "content": "hello"}, user("more")]),
-            None,
+            json!({}),
         ),
-        chat(json!([system, user("something else")]), None),
-        chat(json!([user("a")]), Some("conversation-1")),
-        chat(json!([user("b")]), Some("conversation-1")),
+        chat(json!([system, user("else")]), json!({"prompt_cache_key": "other"})),
+        chat(
+            json!([{"role": "system", "content": "be thorough"}, user("hi")]),
+            json!({}),
+        ),
+        chat(json!([system, user("hi")]), tools),
     ];
     for mut request in requests {
         client.stream(&mut request).await.unwrap().count().await;
     }
     let sessions = sessions.lock().unwrap();
     assert_eq!(sessions[0], sessions[1], "later turns of a conversation");
-    assert_ne!(sessions[0], sessions[2], "another conversation");
-    assert_eq!(sessions[3], sessions[4], "the consumer's prompt cache key");
+    assert_eq!(sessions[0], sessions[2], "another conversation that starts the same");
+    assert_ne!(sessions[0], sessions[3], "another system prompt");
+    assert_ne!(sessions[0], sessions[4], "other tools");
 }
 
 #[tokio::test]

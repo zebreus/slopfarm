@@ -158,13 +158,12 @@ base_url = "http://127.0.0.1:11434/v1"
 # needs a Pro key). Its Insights Platform gives free keys. The list is fetched at most
 # every 10 minutes and within the key's daily quota; the database keeps every model ever
 # listed, with values scaled through later changes of the index.
-# With them, routing models pick for each conversation one of the models of the
-# providers that name them in `routing_models`, of those that take 350,000 tokens and
-# score at their best setting: at least `score_floor` for `slopfarm/recommended-option`,
-# anything for `slopfarm/dangerously-skip-refusals`. With `score_preference`, a model's
-# chance grows from 5 points below that score to 4 times at it and above, a little more
-# near it. slopfarm's README says how the models are picked and at which effort they
-# run.
+# With them, routing models send each request to one of the models of the providers that
+# name them in `routing_models`, of those that take 350,000 tokens and score at their
+# best setting: at least `score_floor` for `slopfarm/recommended-option`, anything for
+# `slopfarm/dangerously-skip-refusals`. With `score_preference`, a model's chance grows
+# from 5 points below that score to 4 times at it and above, a little more near it.
+# slopfarm's README says how the models are picked and at which effort they run.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"

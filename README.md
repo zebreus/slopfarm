@@ -59,7 +59,7 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
 routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,
-which picks a model for each conversation (see below).
+which picks a model for each request (see below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
 `<provider>/<model>`. Without clients, the API is open and every name works. With
@@ -395,7 +395,7 @@ in its Intelligence Index at their best setting and that take 350,000 tokens of 
 
 `routing_models = []` keeps a provider out of both, such as one paid by use that only
 aliases should reach. A routing model that no provider names does not exist. Each has
-its own candidates, conversations and budgets; everything else below applies to both.
+its own candidates and budgets; everything else below applies to both.
 
 A provider's model is the one that Artificial Analysis lists by the same name: the last
 part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
@@ -459,20 +459,30 @@ score_floor = 30
 score_preference = 45
 ```
 
-A conversation keeps the model that answered it, for 5 minutes after its last answer,
-unless the model cannot answer, or is paid by use while one on a plan can answer again;
-after that it gets a new pick, so the load moves between models and accounts. Since a
-conversation keeps its model, the cost decides only at a pick. 5 minutes is the shortest
-common life of a prompt cache; MiniMax keeps its cache longer. slopfarm tells
-conversations apart by `prompt_cache_key`, else by the messages up to the first from the
-user. So an agent's compaction that rewrites these messages, as opencode's and Pi's do,
-gets a new pick; opencode's summary request repeats the conversation and keeps the
-model, and Hermes keeps its first exchange and so its model. Models past a limit their
-provider reports, past an upstream budget or cooling down come last, and are skipped
-like the targets of an alias. A request with images, audio or files goes only to the
-models that take them, so a conversation whose model takes none moves to one that does.
-Without one, the request gets `400` with `code: "unsupported_feature"` and the medium in
-`param`, such as `images`.
+Providers cache what a prompt starts with, and a later prompt that starts the same reads
+that part from the cache, at a lower price and sooner. slopfarm notes the starts of
+every prompt that a provider's model answers, whatever name the request used: the tools
+with the messages up to each one, from 1,024 tokens on, the least that OpenAI's and
+Anthropic's caches keep. A start counts as cached for 5 minutes after the last prompt
+that had it, the shortest common life of a prompt cache; MiniMax keeps its cache longer.
+It counts for the account that answered; other accounts of a provider share a cache only
+for some models. OpenCode caches by the session that a request names, and slopfarm names
+the same session for prompts that start with the same tools and messages before the
+first from the user. A request goes to the model whose provider has the longest start of
+it cached, unless the model cannot answer, or is paid by use while one on a plan can
+answer again. Where several have that start, and where none has any of it, the request
+gets a pick. So a conversation keeps its model while its start is cached, and requests
+from any client that start the same, such as the conversations of an agent with one
+system prompt and set of tools, go to the same model and read that start from the cache.
+The load moves between models and accounts at a pick, and the cost decides only there.
+An agent's compaction that rewrites a conversation, as opencode's and Pi's do, keeps the
+model while its system prompt is cached; opencode's summary request repeats the
+conversation, and Hermes keeps its first exchange. Models past a limit their provider
+reports, past an upstream budget or cooling down come last, and are skipped like the
+targets of an alias. A request with images, audio or files goes only to the models that
+take them, so a conversation whose model takes none moves to one that does. Without one,
+the request gets `400` with `code: "unsupported_feature"` and the medium in `param`,
+such as `images`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -503,24 +513,23 @@ cost, as upstream budgets do, and a free model at its list price, so that consum
 cannot use up free models at once: Artificial Analysis's price, with its price of cached
 input. A model is left out whose cost a budget would count but slopfarm cannot tell,
 without a price and from a provider that reports none, and so is a free one without a
-list price, while the routing model or the client has a budget.
-Larger inputs, at four characters a token and 1,600 tokens an image, audio or file
-part, get `400` with `code:
+list price, while the routing model or the client has a budget. Larger inputs, at four
+characters a token and 1,600 tokens an image, audio or file part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes, and after a minute while a list is missing. At start, slopfarm
 works out the candidates from the lists and benchmarks that the database kept, and waits
 only for those it has none of, up to a minute; a list that cannot be fetched counts as
-the one fetched last. Requests never wait for them. The dashboard shows each routing model:
-how much it is used, by the targets that answered, with their token shares, their speed,
-what the requests cost and what they counted against its budgets, and every candidate in
-the order for a request with the input of the latest: the effort and benchmark of its
-best setting, its prices of cached input and output, how long its answers are, what
-the request is expected to cost, the chance that a new conversation gets it, whether it
-can answer now, and how many conversations
-keep it. The Providers card shows the routing models of
-each provider and marks those with `plan = true` or a `plan_price`; OpenCode Go's
-candidates count as on a plan without the mark.
+the one fetched last. Requests never wait for them. The dashboard shows each routing
+model: how much it is used, by the targets that answered, with their token shares, their
+speed, what the requests cost and what they counted against its budgets, and every
+candidate in the order for a request with the input of the latest: the effort and
+benchmark of its best setting, its prices of cached input and output, how long its
+answers are, what the request is expected to cost, the chance that a new conversation
+gets it, whether it can answer now, and how many conversations its provider likely has
+cached. The Providers card shows the routing models of each provider and marks those
+with `plan = true` or a `plan_price`; OpenCode Go's candidates count as on a plan
+without the mark.
 
 ```toml
 [providers.ablitron]

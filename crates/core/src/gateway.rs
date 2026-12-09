@@ -24,6 +24,7 @@ use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
+use crate::prefixes::{self, Prefixes};
 use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
@@ -49,6 +50,8 @@ pub struct Gateway {
     budgets: Arc<Budgets>,
     quotas: Arc<Quotas>,
     cooldowns: Arc<Cooldowns>,
+    /// What the providers likely have in their prompt caches.
+    prefixes: Arc<Prefixes>,
     metrics: Metrics,
     prices: Prices,
     /// The model list of each provider.
@@ -229,6 +232,7 @@ impl Gateway {
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
+        let prefixes = Arc::<Prefixes>::default();
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let benchmarks = match &config.artificial_analysis {
             Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),
@@ -244,6 +248,7 @@ impl Gateway {
             models: models.clone(),
             budgets: budgets.clone(),
             cooldowns: cooldowns.clone(),
+            prefixes: prefixes.clone(),
             store: store.clone(),
         });
         let routers = (shared.iter())
@@ -271,6 +276,7 @@ impl Gateway {
             budgets,
             quotas,
             cooldowns,
+            prefixes,
             metrics,
             models,
             benchmarks: shared.map(|shared| shared.benchmarks),
@@ -728,10 +734,9 @@ impl<E: Emulate> Generate<E> for Gateway {
             },
             sent,
         );
-        // A routing model keeps a conversation on its model; the conversation is told
-        // apart by the request as it came, before slopfarm changes it.
-        let router = self.router(&model);
-        let conversation = router.and_then(|_| request.conversation());
+        // What a provider has cached of the prompt depends on the request as it came,
+        // before slopfarm changes it.
+        let starts = prefixes::starts(&request);
         let prepared = async {
             permit(caller.as_ref(), &model)?;
             if request.choices() > MAX_CHOICES {
@@ -741,12 +746,12 @@ impl<E: Emulate> Generate<E> for Gateway {
             }
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
-            let (targets, asked) = match router {
+            let (targets, asked) = match self.router(&model) {
                 Some(router) => {
                     let asked = request.take_reasoning();
                     let budgeted = self.budgeted(caller.as_deref());
                     (
-                        router.route(&request, conversation, asked.clone().flatten(), budgeted)?,
+                        router.route(&request, &starts, asked.clone().flatten(), budgeted)?,
                         asked,
                     )
                 }
@@ -835,9 +840,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 .await
             {
                 Ok((produced, mut ignored)) => {
-                    if let (Some(router), Some(conversation)) = (router, conversation) {
-                        router.keep(conversation, &target);
-                    }
+                    self.prefixes.note(&target, &starts, SystemTime::now());
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another, or the provider left it out.
                     if let Some(picked) = &effort {

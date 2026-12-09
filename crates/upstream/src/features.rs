@@ -155,8 +155,9 @@ pub trait Wire: Endpoint<Response: Normalize, Chunk: Normalize> {
     /// the provider takes, and where it takes fewer values, with the nearest it takes.
     fn spell(&self, dialect: Dialect) -> Option<Self>;
 
-    /// What identifies the conversation of the request, the same in each of its turns.
-    fn conversation(&self) -> Option<u64> {
+    /// What groups the requests that a provider should serve from one prompt cache: the
+    /// same in each turn of a conversation, and for conversations that start the same.
+    fn session(&self) -> Option<u64> {
         None
     }
 
@@ -180,15 +181,12 @@ impl Wire for ChatRequest {
         dialect.spell_chat(self)
     }
 
-    /// A hash of the consumer's `prompt_cache_key`, else of the messages up to the first
-    /// from the user, which each later turn repeats.
-    fn conversation(&self) -> Option<u64> {
-        if let Some(key) = &self.prompt_cache_key {
-            return Some(stable_hash(key.as_bytes()));
-        }
+    /// A hash of the tools and the messages before the first from the user, such as an
+    /// agent's system prompt, with which each of its conversations starts.
+    fn session(&self) -> Option<u64> {
         let first = self.messages.iter().position(|m| m.role == Role::User);
-        let start = serde_json::to_vec(&self.messages[..first.map_or(self.messages.len(), |i| i + 1)]).ok()?;
-        Some(stable_hash(&start))
+        let start = &self.messages[..first.unwrap_or(self.messages.len())];
+        Some(stable_hash(&serde_json::to_vec(&(&self.tools, start)).ok()?))
     }
 
     fn features(&self) -> BTreeSet<Feature> {

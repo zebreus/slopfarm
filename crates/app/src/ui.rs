@@ -416,7 +416,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", title: "that its provider likely has cached", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",

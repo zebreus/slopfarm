@@ -222,9 +222,11 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
     setup
 }
 
+/// A request of a conversation, whose system prompt of 1,200 tokens a provider can cache.
 fn ask(conversation: &str, effort: Option<&str>) -> Value {
+    let system = format!("{conversation}: {}", "Answer briefly. ".repeat(300));
     let mut body = json!({"model": RECOMMENDED,
-        "messages": [{"role": "system", "content": conversation}, {"role": "user", "content": "hi"}]});
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": "hi"}]});
     if let Some(effort) = effort {
         body["reasoning_effort"] = effort.into();
     }
@@ -585,6 +587,25 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
     );
     let max = || Some("max".to_owned());
     assert!(journaled == [vec![None, max()], vec![max()]] || journaled == [vec![max(), None], vec![None]]);
+}
+
+/// Requests that start the same, such as the conversations of an agent with one system
+/// prompt, go where a provider has that start cached, from whichever client.
+#[tokio::test]
+async fn requests_that_start_the_same_go_where_it_is_cached() {
+    let clients = "[clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"";
+    // Kimi on either Go account; the plain provider's has no price, and so no chance.
+    let setup = setup(kimi_only(), &[], false, clients).await;
+    let (guest, me) = (setup.key("guest"), setup.key("me"));
+    for agent in 0..8 {
+        for (key, question) in [(&guest, "Hi"), (&me, "Hello")] {
+            let mut request = ask(&format!("agent {agent}"), None);
+            request["messages"][1]["content"] = question.into();
+            assert_eq!(setup.post(Some(key), &request).await.status(), StatusCode::OK);
+        }
+    }
+    let accounts: Vec<_> = got(&setup.mock).into_iter().map(|(account, ..)| account).collect();
+    assert!(accounts.chunks(2).all(|pair| pair[0] == pair[1]), "{accounts:?}");
 }
 
 #[tokio::test]

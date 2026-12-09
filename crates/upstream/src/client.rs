@@ -331,8 +331,8 @@ impl Client {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
         let url = self.url(E::PATH);
-        let conversation = self.dialect.session_header().and_then(|_| request.conversation());
-        let response = (self.execute(Method::POST, &url, Full::new(body), conversation, &track)).await?;
+        let session = self.dialect.session_header().and_then(|_| request.session());
+        let response = (self.execute(Method::POST, &url, Full::new(body), session, &track)).await?;
         Ok((response, track))
     }
 
@@ -346,7 +346,7 @@ impl Client {
         method: Method,
         url: &str,
         body: Full<Bytes>,
-        conversation: Option<u64>,
+        session: Option<u64>,
         track: &Track,
     ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
@@ -365,8 +365,8 @@ impl Client {
             }
             headers.insert(name, value);
         }
-        if let (Some(name), Some(conversation)) = (self.dialect.session_header(), conversation) {
-            headers.insert(name, HeaderValue::from(conversation));
+        if let (Some(name), Some(session)) = (self.dialect.session_header(), session) {
+            headers.insert(name, HeaderValue::from(session));
         }
 
         let response = self.http.request(request).await.map_err(Error::Request)?;

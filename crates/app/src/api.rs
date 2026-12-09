@@ -180,7 +180,7 @@ pub struct CandidateRow {
     pub unusable: Option<(String, Option<u64>)>,
     /// The chance that a new conversation gets it.
     pub chance: f64,
-    /// How many conversations keep it now.
+    /// How many conversations its provider likely has cached now.
     pub conversations: usize,
 }
 

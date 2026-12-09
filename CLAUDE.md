@@ -34,7 +34,8 @@ files changed, and asks once per set of changes to fit them into the project.
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits
   and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
-  targets that failed, the benchmarks of Artificial Analysis, the routing
+  targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
+  the benchmarks of Artificial Analysis, the routing
   models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`
   (`recommend.rs`), the journal with each request's attempts and, deduplicated and
   compressed, its bodies (`bodies.rs`), and for OpenTelemetry the instruments

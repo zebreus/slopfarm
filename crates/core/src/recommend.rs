@@ -3,36 +3,35 @@
 //! that name it, of those that Artificial Analysis scores at their best setting: at least a
 //! floor, 29 by default, for the recommended option, whatever the score for the other. A
 //! model that Artificial Analysis does not list counts if it is rated like one it lists.
-//! A new conversation gets one at random of the free models and those on a plan, or of
-//! the free models and those paid by use while none on a plan can answer. A model's chance falls with how far
-//! it is from the best value: what a request is expected to cost on it, with 5 points of
-//! score worth twice the cost. A request costs its input at the provider's price for
-//! cached input, and an answer as long as the model's answers of the last 7 days on
-//! average, at its price for output. The chance falls again with how far the model is
-//! from its provider's frontier of score and cost, and grows towards a preferred score if
-//! one is set.
+//! A request goes to the model whose provider has the longest start of it cached, which
+//! keeps a conversation on its model. Without one, it gets one at random of the free models
+//! and those on a plan, or of the free models and those paid by use while none on a plan
+//! can answer. A model's chance falls with how far it is from the best value: what a
+//! request is expected to cost on it, with 5 points of score worth twice the cost. A
+//! request costs its input at the provider's price for cached input, and an answer as long
+//! as the model's answers of the last 7 days on average, at its price for output. The
+//! chance falls again with how far the model is from its provider's frontier of score and
+//! cost, and grows towards a preferred score if one is set.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
-//! A conversation keeps the model that answered it while the provider's prompt cache
-//! lasts; after that it gets a new pick.
 //! Requests take at most 350,000 tokens of input, and go only to models that take their
 //! images, audio and files. Answers name the model the same
 //! whichever provider answers, and count against the budgets of the routing model and of
 //! the client what they cost; a free model's at its list price. Each routing model has its
-//! own catalog and pins.
+//! own catalog.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use slopfarm_downstream::{Error, StatusCode};
-use slopfarm_types::{Model, ReasoningEffort, Value};
+use slopfarm_types::{Model, ReasoningEffort};
 use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Wire};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
@@ -43,12 +42,12 @@ use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, advertise, input, media};
 use crate::journal::Store;
 use crate::lists::Lists;
-use crate::lock;
+use crate::prefixes::{Prefixes, Start, tokens};
 use crate::pricing::{Prices, plan_share};
 use crate::quota::Quotas;
 
 /// A routing model: a name below `slopfarm/` that picks a provider's model for each
-/// conversation.
+/// request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum RoutingModel {
     /// The best models for the money.
@@ -72,9 +71,6 @@ impl RoutingModel {
 
 /// The most tokens of input a request may take; models must take at least as many.
 const MAX_INPUT_TOKENS: u64 = 350_000;
-/// How long a conversation keeps its model after its last answer: the shortest common
-/// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
-const PINNED: Duration = Duration::from_secs(5 * 60);
 /// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
 /// How many points of score count as much as twice the cost.
@@ -85,10 +81,6 @@ const CURRENT: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// How long the start waits for the first catalog.
 const BUILD: Duration = Duration::from_secs(60);
-/// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
-/// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
-/// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
-const MEDIA_TOKENS: u64 = 1_600;
 /// How far back answers count for how long a model's answers are.
 const ANSWERS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Efforts from the least to the most.
@@ -539,83 +531,45 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<
     weights.into_iter().map(|w| w / total).collect()
 }
 
-/// The candidates to try in order for a request with `tokens` of input: the pinned one
-/// while a new conversation may get it, else one picked at random by [`chances`]; then
-/// the others as [`order`] has them.
+/// The candidates to try in order for a request with `tokens` of input: of those a new
+/// conversation may get, one picked at random by [`chances`] of those whose provider has
+/// the most of it cached, or of all if none has any of it; then the others as [`order`]
+/// has them.
 fn rank<'a>(
     candidates: impl IntoIterator<Item = &'a Candidate>,
     usability: impl Fn(&Candidate) -> Usability,
+    cached: impl Fn(&Candidate) -> u64,
     tokens: u64,
     preference: Option<f64>,
-    pinned: Option<&str>,
     random: u64,
 ) -> Vec<&'a Candidate> {
     let ordered = order(candidates, usability, tokens);
-    let mut left = random as f64 / u64::MAX as f64;
-    let picked = (chances(&ordered, tokens, preference).into_iter()).position(|chance| {
+    let pickable = pickable(&ordered);
+    let warmth: Vec<u64> = (ordered.iter())
+        .map(|(c, u)| if pickable(c, u) { cached(c) } else { 0 })
+        .collect();
+    let warmest = warmth.iter().copied().max().unwrap_or_default();
+    let chances: Vec<f64> = (chances(&ordered, tokens, preference).into_iter().zip(&warmth))
+        .map(|(chance, warmth)| if *warmth == warmest { chance } else { 0.0 })
+        .collect();
+    let mut left = random as f64 / u64::MAX as f64 * chances.iter().sum::<f64>();
+    let picked = chances.iter().position(|chance| {
         left -= chance;
         left < 0.0
     });
-    let pickable = pickable(&ordered);
-    let kept = (ordered.iter()).position(|(c, u)| pickable(c, u) && pinned == Some(c.target().as_str()));
+    // Of the warmest, one without a chance, such as one without a price, if only such.
+    let warm = warmth.iter().position(|warmth| warmest > 0 && *warmth == warmest);
     let mut ranked: Vec<&Candidate> = ordered.iter().map(|(c, _)| *c).collect();
-    if let Some(at) = kept.or(picked) {
+    if let Some(at) = picked.or(warm) {
         let chosen = ranked.remove(at);
         ranked.insert(0, chosen);
     }
     ranked
 }
 
-/// About how many tokens of input a request takes: one for four ASCII characters or for
-/// any other character, and 1,600 for each image, audio or file part.
+/// About how many tokens of input a request takes.
 fn input_tokens(request: &impl Serialize) -> u64 {
-    fn tokens(value: &Value) -> u64 {
-        match value {
-            Value::String(text) => {
-                let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
-                ascii.div_ceil(4) + text.chars().filter(|c| !c.is_ascii()).count() as u64
-            }
-            Value::Array(items) => items.iter().map(tokens).sum(),
-            Value::Object(fields) => fields
-                .iter()
-                .map(|(name, value)| match name.as_str() {
-                    "image_url" | "input_audio" | "file" => MEDIA_TOKENS,
-                    _ => tokens(value),
-                })
-                .sum(),
-            _ => 0,
-        }
-    }
     serde_json::to_value(request).map_or(0, |value| tokens(&value))
-}
-
-/// Which target each conversation keeps, and since when.
-#[derive(Debug, Default)]
-struct Pins(Mutex<HashMap<u64, (String, SystemTime)>>);
-
-impl Pins {
-    fn get(&self, conversation: u64, now: SystemTime) -> Option<String> {
-        let pins = lock(&self.0);
-        let (target, since) = pins.get(&conversation)?;
-        (now.duration_since(*since).unwrap_or_default() < PINNED).then(|| target.clone())
-    }
-
-    fn set(&self, conversation: u64, target: String, now: SystemTime) {
-        let mut pins = lock(&self.0);
-        pins.retain(|_, (_, since)| now.duration_since(*since).unwrap_or_default() < PINNED);
-        pins.insert(conversation, (target, now));
-    }
-
-    /// How many conversations keep each target now.
-    fn count(&self, now: SystemTime) -> HashMap<String, usize> {
-        let mut count = HashMap::new();
-        for (target, since) in lock(&self.0).values() {
-            if now.duration_since(*since).unwrap_or_default() < PINNED {
-                *count.entry(target.clone()).or_default() += 1;
-            }
-        }
-        count
-    }
 }
 
 /// A routing model, for the gateway and the dashboard.
@@ -638,6 +592,8 @@ pub(crate) struct Shared {
     pub(crate) models: Arc<Lists<Vec<Model>>>,
     pub(crate) budgets: Arc<Budgets>,
     pub(crate) cooldowns: Arc<Cooldowns>,
+    /// What the providers likely have in their prompt caches.
+    pub(crate) prefixes: Arc<Prefixes>,
     /// Where how long answers are is.
     pub(crate) store: Store,
 }
@@ -649,7 +605,6 @@ struct Inner {
     providers: Vec<Arc<Provider>>,
     shared: Shared,
     catalog: Arc<Cache<Arc<Catalog>>>,
-    pins: Pins,
     /// The input tokens of the latest request, for the dashboard.
     tokens: AtomicU64,
 }
@@ -687,7 +642,7 @@ pub struct CandidateStatus {
     pub expected: Option<f64>,
     /// The chance that a new conversation gets it.
     pub chance: f64,
-    /// How many conversations keep it now.
+    /// How many conversations its provider likely has cached now.
     pub conversations: usize,
 }
 
@@ -699,7 +654,6 @@ impl Recommender {
             providers,
             shared,
             catalog: Cache::new(None, UNIX_EPOCH),
-            pins: Pins::default(),
             tokens: AtomicU64::default(),
         }))
     }
@@ -740,12 +694,12 @@ impl Recommender {
         (catalog.candidates.iter()).filter(move |c| !budgeted || self.countable(c))
     }
 
-    /// The targets to try for a request of a conversation that asks for an effort, or for
+    /// The targets to try for a request with these starts that asks for an effort, or for
     /// none, in order.
     pub(crate) fn route(
         &self,
         request: &impl Wire,
-        conversation: Option<u64>,
+        starts: &[Start],
         asked: Option<ReasoningEffort>,
         budgeted: bool,
     ) -> Result<Vec<Target>, Error> {
@@ -774,13 +728,12 @@ impl Recommender {
             }
         }
         let now = SystemTime::now();
-        let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
         let ranked = rank(
             candidates,
             |c| self.usability(c, now),
+            |c| self.0.shared.prefixes.cached(&c.target(), starts, now),
             tokens,
             self.preference(),
-            pinned.as_deref(),
             getrandom::u64().unwrap_or_default(),
         );
         if ranked.is_empty() {
@@ -818,11 +771,6 @@ impl Recommender {
             .collect())
     }
 
-    /// Keeps a conversation on the target that answered it, whose prompt cache holds it.
-    pub(crate) fn keep(&self, conversation: u64, target: &str) {
-        self.0.pins.set(conversation, target.to_owned(), SystemTime::now());
-    }
-
     /// The routing model as it stands, for the dashboard.
     pub fn status(&self) -> RecommendedStatus {
         let (built, catalog) = self.catalog();
@@ -830,7 +778,7 @@ impl Recommender {
         let tokens = self.0.tokens.load(Atomic::Relaxed);
         let ordered = order(&catalog.candidates, |c| self.usability(c, now), tokens);
         let chances = chances(&ordered, tokens, self.preference());
-        let pins = self.0.pins.count(now);
+        let conversations = self.0.shared.prefixes.conversations(now);
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
@@ -841,7 +789,7 @@ impl Recommender {
                     usability,
                     expected: expected(c, tokens),
                     chance: chances[at],
-                    conversations: pins.get(&c.target()).copied().unwrap_or_default(),
+                    conversations: conversations.get(&c.target()).copied().unwrap_or_default(),
                     candidate: c.clone(),
                 })
                 .collect(),
@@ -1533,8 +1481,11 @@ mod tests {
         let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
+        // What a target's provider has cached of the request, in tokens.
+        let cold = |_: &Candidate| 0;
+        let cached = |target: &'static str, tokens| move |c: &Candidate| if c.target() == target { tokens } else { 0 };
         assert_eq!(
-            targets(rank(&candidates, all_usable, 0, None, None, 0)),
+            targets(rank(&candidates, all_usable, cold, 0, None, 0)),
             [
                 "router/lab/free-two:free",
                 "router/lab/free-one:free",
@@ -1575,10 +1526,17 @@ mod tests {
             ]
         );
 
-        let ranked = targets(rank(&candidates, all_usable, 0, None, Some("go/kimi-k3.1-pro"), 0));
+        let ranked = targets(rank(
+            &candidates,
+            all_usable,
+            cached("go/kimi-k3.1-pro", 2_000),
+            0,
+            None,
+            0,
+        ));
         assert_eq!(
             ranked[0], "go/kimi-k3.1-pro",
-            "free models can answer too, but it is kept"
+            "free models can answer too, but it has the request cached"
         );
 
         // Without the free models, the plans: the cheaper, the likelier.
@@ -1597,7 +1555,7 @@ mod tests {
             ]
         );
         let picks: Vec<_> = (randoms.iter())
-            .map(|random| rank(&paid, all_usable, 0, None, None, *random)[0].target())
+            .map(|random| rank(&paid, all_usable, cold, 0, None, *random)[0].target())
             .collect();
         assert_eq!(
             picks,
@@ -1658,21 +1616,29 @@ mod tests {
                 chance("go/gemini-4-argon", 0.135),
             ]
         );
-        let ranked = targets(rank(&two, used_up, 0, None, Some("go/gemini-4-argon"), 0));
+        let ranked = targets(rank(&two, used_up, cached("go/gemini-4-argon", 2_000), 0, None, 0));
         assert_eq!(ranked[0], "go/gemini-4-argon", "a conversation keeps its model");
+        let both = |c: &Candidate| cached("go/gemini-4-argon", 2_000)(c) + cached("go/minimax-m4", 3_000)(c);
+        let ranked = targets(rank(&two, used_up, both, 0, None, 0));
+        assert_eq!(ranked[0], "go/minimax-m4", "the one with the most cached");
         assert_eq!(
             ranked[ranked.len() - 2..],
             ["router/moonshotai/kimi-k3.1-pro", "minimax/MiniMax-M4"],
             "what cannot answer comes last, what can again soonest at the end"
         );
-        let ranked = targets(rank(&two, used_up, 0, None, Some("minimax/MiniMax-M4"), 0));
+        let ranked = targets(rank(&two, used_up, cached("minimax/MiniMax-M4", 2_000), 0, None, 0));
         assert_eq!(ranked[0], "go-2/kimi-k3.1-pro", "unless its model cannot answer");
+        // Both Go accounts have it, from conversations that start the same: either gets it
+        // by its chance.
+        let shared = |c: &Candidate| u64::from(c.model == "kimi-k3.1-pro" && c.provider.starts_with("go")) * 2_000;
+        let picks = [0, u64::MAX - 1_000_000].map(|random| rank(&two, used_up, shared, 0, None, random)[0].target());
+        assert_eq!(picks, ["go-2/kimi-k3.1-pro", "go/kimi-k3.1-pro"]);
         let ranked = targets(rank(
             &paid,
             all_usable,
+            cached("router/moonshotai/kimi-k3.1-pro", 2_000),
             0,
             None,
-            Some("router/moonshotai/kimi-k3.1-pro"),
             0,
         ));
         assert_eq!(ranked[0], "minimax/MiniMax-M4", "or a cheaper tier can");
@@ -1687,18 +1653,6 @@ mod tests {
         assert!(near(preferred(35.0, Some(45.0)), 1.009) && near(preferred(40.0, Some(45.0)), 1.326));
         assert!(near(preferred(45.0, Some(45.0)), 4.358) && near(preferred(50.0, Some(45.0)), 4.183));
         assert!(near(preferred(60.0, Some(45.0)), 4.0));
-    }
-
-    #[test]
-    fn conversations_keep_their_model_while_the_cache_lasts() {
-        let pins = Pins::default();
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        pins.set(7, "go/kimi".into(), t0);
-        assert_eq!(pins.get(7, t0 + Duration::from_secs(299)).as_deref(), Some("go/kimi"));
-        assert_eq!(pins.get(7, t0 + PINNED), None, "the cache is cold");
-        assert_eq!(pins.count(t0)["go/kimi"], 1);
-        pins.set(8, "go/glm".into(), t0 + PINNED);
-        assert_eq!(pins.count(t0 + PINNED).len(), 1, "expired pins are dropped");
     }
 
     #[test]

@@ -130,7 +130,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | --- | --- | --- | --- |
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
-| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the consumer's `prompt_cache_key`, else of the messages up to the first from the user, the same in every turn of a conversation. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
+| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the messages before the first from the user, such as an agent's system prompt, the same in every turn of a conversation and for conversations that start the same. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
 | `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
 | `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
@@ -590,9 +590,17 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   Seen live on 2026-12-06 with Qwen3.8-Flash and `cache_control`: a prompt of 7,389
   tokens wrote 7,372 to the cache, and the next request read them. Several models price
   cache writes above input, such as Qwen3.8-Flash at 0.20 against 0.15 USD per million.
-- The two accounts share one prompt cache: seen live on 2026-12-06, a Kimi K3.1 Pro
-  prefix of 5,838 tokens written on one account was read on the other seven seconds
-  later, 5,120 tokens cached, with the same `x-opencode-session`.
+- The two accounts share a prompt cache for some models only, with the same
+  `x-opencode-session`. Seen live on 2026-12-06, a Kimi K3.1 Pro prefix of 5,838 tokens
+  written on one account was read on the other seven seconds later, 5,120 tokens cached;
+  on 2026-12-09, 1,280 tokens after 10 seconds. DeepSeek V4.1 Flash's prefix of 2,449
+  tokens was read on the same account, 2,432 tokens, but never on the other, at once or
+  after 10 seconds, either way. So slopfarm counts what is cached for each account.
+- Go serves a prompt from the cache of its session only. Seen live on 2026-12-09 with
+  DeepSeek V4.1 Flash: a second conversation with the same system prompt read none of
+  its 2,449 tokens from the cache in another session, and 2,432 in the same one. Three
+  requests at once in one session were all answered. So slopfarm names the same session
+  for conversations that start the same.
 
 ### OpenLux — [chat completions](https://doc.openlux.ai/en/reference/), [price list](https://api.openlux.ai/api/pricing), [terms](https://www.openlux.ai/policies/terms)
 

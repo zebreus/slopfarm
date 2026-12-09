@@ -21,6 +21,7 @@ mod journal;
 mod lists;
 mod meter;
 mod metrics;
+mod prefixes;
 mod pricing;
 mod quota;
 mod recommend;

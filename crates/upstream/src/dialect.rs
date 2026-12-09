@@ -452,8 +452,8 @@ impl Dialect {
         }
     }
 
-    /// The header that names the conversation of a request, for providers that route
-    /// and cache by it.
+    /// The header that names the session of a request, for providers that route and
+    /// cache by it.
     pub(crate) fn session_header(self) -> Option<http::HeaderName> {
         matches!(self, Self::OpenCode).then_some(http::HeaderName::from_static("x-opencode-session"))
     }
