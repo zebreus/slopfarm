@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use slopfarm_types::TEXT_FIELDS;
 
 use crate::emulate::Upstream;
-use crate::journal::{Store, count, first, millis};
+use crate::journal::{Store, first, millis, time};
 use crate::secret::random_hex;
 
 /// How a placeholder spells the secret part.
@@ -209,6 +209,16 @@ impl Known {
     }
 }
 
+/// A secret that providers saw only as its placeholder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HiddenSecret {
+    pub kind: String,
+    pub secret: String,
+    pub placeholder: String,
+    /// When it was first hidden.
+    pub at: SystemTime,
+}
+
 /// The tables of hidden secrets: `settings` with the key, and `secrets`.
 impl Store {
     /// The key that placeholders of hidden secrets derive from, made on first use.
@@ -229,33 +239,20 @@ impl Store {
         Ok(key)
     }
 
-    /// How many secrets of each kind were hidden, most first.
-    pub async fn hidden_secrets(&self) -> Result<Vec<(String, u64)>, turso::Error> {
+    /// The secrets hidden so far, with their placeholders, oldest first.
+    pub async fn hidden_secrets(&self) -> Result<Vec<HiddenSecret>, turso::Error> {
         let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT kind, count(*) AS n FROM secrets GROUP BY kind ORDER BY n DESC, kind",
-                (),
-            )
-            .await?;
-        let mut kinds = Vec::new();
+        let mut rows = (conn.query("SELECT kind, secret, placeholder, at FROM secrets ORDER BY at", ())).await?;
+        let mut secrets = Vec::new();
         while let Some(row) = rows.next().await? {
-            kinds.push((row.get(0)?, count(&row, 1)?));
+            secrets.push(HiddenSecret {
+                kind: row.get(0)?,
+                secret: row.get(1)?,
+                placeholder: row.get(2)?,
+                at: time(row.get(3)?),
+            });
         }
-        Ok(kinds)
-    }
-
-    /// Every placeholder made so far, with its secret, oldest first.
-    async fn placeholders(&self) -> Result<Vec<(String, String)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query("SELECT placeholder, secret FROM secrets ORDER BY at", ())
-            .await?;
-        let mut placeholders = Vec::new();
-        while let Some(row) = rows.next().await? {
-            placeholders.push((row.get(0)?, row.get(1)?));
-        }
-        Ok(placeholders)
+        Ok(secrets)
     }
 
     /// Forgets placeholders, of values that are no secrets.
@@ -298,8 +295,8 @@ impl Secrets {
             known: RwLock::default(),
             store,
         };
-        let (kept, forgotten): (Vec<_>, Vec<_>) =
-            (secrets.store.placeholders().await?.into_iter()).partition(|(_, secret)| secrets.may_be_secret(secret));
+        let (kept, forgotten): (Vec<_>, Vec<_>) = (secrets.store.hidden_secrets().await?.into_iter())
+            .partition(|hidden| secrets.may_be_secret(&hidden.secret));
         if !forgotten.is_empty() {
             tracing::info!(
                 count = forgotten.len(),
@@ -307,12 +304,12 @@ impl Secrets {
             );
             secrets
                 .store
-                .forget(forgotten.iter().map(|(placeholder, _)| placeholder))
+                .forget(forgotten.iter().map(|hidden| &hidden.placeholder))
                 .await?;
         }
         let known = secrets.known.get_mut().unwrap_or_else(PoisonError::into_inner);
-        for (placeholder, secret) in kept {
-            known.insert(placeholder, secret);
+        for hidden in kept {
+            known.insert(hidden.placeholder, hidden.secret);
         }
         Ok(secrets)
     }
@@ -1378,7 +1375,7 @@ mod tests {
         let made = secrets.known.read().unwrap().len();
         let mut remembered = 0;
         for _ in 0..500 {
-            remembered = secrets.store.placeholders().await.unwrap().len();
+            remembered = secrets.store.hidden_secrets().await.unwrap().len();
             if remembered == made {
                 break;
             }
@@ -1769,8 +1766,9 @@ mod tests {
         let mut text = json!("the password is Xk9qPz2mWv");
         secrets.hide_value(&mut text, &mut Hidden::default());
         assert_eq!(text, "the password is Qw7rTy2uIo");
-        let left = store.placeholders().await.unwrap();
-        assert_eq!(left, [("Qw7rTy2uIo".to_owned(), "Xk9qPz2mWv".to_owned())]);
+        let left = store.hidden_secrets().await.unwrap();
+        let left: Vec<_> = (left.iter()).map(|h| (&*h.kind, &*h.secret, &*h.placeholder)).collect();
+        assert_eq!(left, [("url_password", "Xk9qPz2mWv", "Qw7rTy2uIo")]);
     }
 
     #[tokio::test]

@@ -24,8 +24,8 @@ pub struct Dashboard {
     pub benchmarks: Option<BenchmarksView>,
     /// The routing models that some provider names, if the benchmarks are configured.
     pub routing_models: Vec<RecommendedView>,
-    /// How many secrets of each kind were hidden from providers.
-    pub hidden: Vec<(String, u64)>,
+    /// The secrets that providers saw only as placeholders, newest first.
+    pub hidden: Vec<SecretRow>,
 }
 
 /// The configuration, without secrets.
@@ -193,6 +193,16 @@ pub struct CoolingRow {
     pub reason: String,
     /// Seconds until its cooldown ends.
     pub seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretRow {
+    pub kind: String,
+    pub secret: String,
+    /// What providers saw in its place.
+    pub placeholder: String,
+    /// Seconds since it was first hidden.
+    pub age: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

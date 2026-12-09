@@ -23,7 +23,7 @@ use slopfarm_core::{
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
     Dashboard, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow,
-    Setup, Totals, WindowRow,
+    SecretRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -401,7 +401,14 @@ impl State {
                 }
                 views
             },
-            hidden: self.store.hidden_secrets().await?,
+            hidden: (self.store.hidden_secrets().await?.into_iter().rev())
+                .map(|h| SecretRow {
+                    age: secs(h.at, now),
+                    kind: h.kind,
+                    secret: h.secret,
+                    placeholder: h.placeholder,
+                })
+                .collect(),
             bodies: {
                 let usage = self.body_usage().await?;
                 BodiesView {

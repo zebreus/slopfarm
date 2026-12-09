@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 
 use crate::api::{
     self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, FetchedRow, LimitsRow,
-    ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, Setup, Totals,
+    ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -106,10 +106,8 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                 Cooling { cooling }
             }
             Providers { setup: setup.clone() }
-            div { class: "columns",
-                Prices { prices: setup.prices.clone(), fetched, providers: setup.providers.clone() }
-                Secrets { on: setup.hide_secrets, hidden }
-            }
+            Prices { prices: setup.prices.clone(), fetched, providers: setup.providers.clone() }
+            Secrets { on: setup.hide_secrets, hidden }
             if let Some(view) = benchmarks {
                 Benchmarks { view }
             }
@@ -585,10 +583,9 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
     }
 }
 
-/// What secret hiding did, by kind, without the secrets.
+/// The secrets that providers saw only as placeholders, newest first.
 #[component]
-fn Secrets(on: bool, hidden: Vec<(String, u64)>) -> Element {
-    let total: u64 = hidden.iter().map(|(_, n)| n).sum();
+fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Secrets" }
@@ -597,10 +594,20 @@ fn Secrets(on: bool, hidden: Vec<(String, u64)>) -> Element {
             } else if hidden.is_empty() {
                 p { class: "muted", "No secret has reached slopfarm yet. Providers would see placeholders of the same format." }
             } else {
-                p { {plural(total, "secret")} " reached providers only as placeholders." }
-                div { class: "kinds",
-                    for (kind, n) in hidden {
-                        span { key: "{kind}", class: "chip", "{kind} ×{n}" }
+                p { {plural(hidden.len() as u64, "secret")} " reached providers only as placeholders." }
+                div { class: "scroll",
+                    table {
+                        thead { tr { th { "Secret" } th { "Placeholder" } th { "Kind" } th { "First hidden" } } }
+                        tbody {
+                            for SecretRow { kind, secret, placeholder, age: seconds } in hidden {
+                                tr { key: "{placeholder}",
+                                    td { class: "secret", code { "{secret}" } }
+                                    td { class: "secret", code { "{placeholder}" } }
+                                    td { "{kind}" }
+                                    td { class: "muted", "{age(seconds)} ago" }
+                                }
+                            }
+                        }
                     }
                 }
             }

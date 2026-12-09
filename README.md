@@ -6,11 +6,11 @@ back, chunk by chunk as it arrives. On the way it emulates what a provider lacks
 secrets from providers and keeps models and providers within rolling budgets and the
 limits that providers report. A read-only dashboard at `/stats`, behind a password,
 shows the configuration, the budgets, the providers' limits and prices, benchmarks of
-models, what requests cost and the latest requests, with the providers they went to and
-their bodies on both sides. For each model, it shows how its tokens split into new
-input, cache reads, cache writes and output, and how fast and how reliably it answered.
-Its metrics, logs and traces can go to Grafana, or anything else that takes
-OpenTelemetry.
+models, the secrets it hides with their placeholders, what requests cost and the latest
+requests, with the providers they went to and their bodies on both sides. For each
+model, it shows how its tokens split into new input, cache reads, cache writes and
+output, and how fast and how reliably it answered. Its metrics, logs and traces can go
+to Grafana, or anything else that takes OpenTelemetry.
 
 ## Use
 
@@ -124,15 +124,16 @@ letters and digits: at least 20 in a row, or runs that `-` or `_` split, with sh
 runs between them, of at least 12 and 6 letters and digits, or three of 6. Names, their
 words maybe numbered, and UUIDs are no keys. API ids such as `call_…` and some names of
 hashes look the same. In text they are hidden too and put back like keys, and the
-dashboard counts them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in a URL path,
-is not found there, since it looks like base64 data. A password or token that holds such a
-key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
-just a key after lowercase words, which may hold digits, the words stay visible, such as
-`my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named `name`, `id`, `url`, `data`
-or `file_data`, or ending in `_id`, are not searched, nor base64 data URLs, the property names
-that a JSON schema requires, its `$ref` and its `pattern`. They hold names, ids, URLs of
-images and data, which the provider must find or fetch as they are. The rest of a
-schema, such as descriptions and defaults, is searched.
+dashboard lists them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
+a URL path, is not found there, since it looks like base64 data. A password or token
+that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole.
+But when a value is just a key after lowercase words, which may hold digits, the words
+stay visible, such as `my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named
+`name`, `id`, `url`, `data` or `file_data`, or ending in `_id`, are not searched, nor
+base64 data URLs, the property names that a JSON schema requires, its `$ref` and its
+`pattern`. They hold names, ids, URLs of images and data, which the provider must find
+or fetch as they are. The rest of a schema, such as descriptions and defaults, is
+searched.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays, and so does a
@@ -149,7 +150,8 @@ away. The model works with the placeholder as with a real key.
 slopfarm puts the secret back into the answer: into text, tool call arguments and
 streams, in either spelling, also when a placeholder is split over chunks.
 The database keeps the replacements and the key of the hash, and only its owner can
-read it. Turn hiding off with `hide_secrets = false`.
+read it. The dashboard lists each secret with its placeholder, its kind and when it was
+first hidden. Turn hiding off with `hide_secrets = false`.
 
 Some secrets still reach a provider: those that no kind finds and that were not found
 before. Such are unquoted values that read like code or a name, as `password:
@@ -865,11 +867,12 @@ rsync -rlt --delete result/ root@example.org:/opt/slopfarm/
 ssh root@example.org systemctl restart slopfarm
 ```
 
-The dashboard asks for the password in `/var/lib/slopfarm/password`. It shows the
-bodies of requests, secrets included, and browsers send the password with every
-request, so expose slopfarm only over HTTPS, behind a reverse proxy. slopfarm disables
-proxy buffering for streams with `X-Accel-Buffering: no`. Caddy needs only a site: it
-gets the certificate from Let's Encrypt itself and passes streams on as they come.
+The dashboard asks for the password in `/var/lib/slopfarm/password`. It shows the bodies
+of requests and the secrets that slopfarm hides, and browsers send the password with
+every request, so expose slopfarm only over HTTPS, behind a reverse proxy. slopfarm
+disables proxy buffering for streams with `X-Accel-Buffering: no`. Caddy needs only a
+site: it gets the certificate from Let's Encrypt itself and passes streams on as they
+come.
 
 ```
 slopfarm.example.org {
