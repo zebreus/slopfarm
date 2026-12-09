@@ -138,6 +138,13 @@ base_url = "http://127.0.0.1:11434/v1"
 # "go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 # "go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 # "openlux/*" = { "1d" = 1 }
+#
+# Client budgets limit what a client's key may spend, whatever models it requests, such
+# as for a key given to someone else. They count what downstream budgets count, a free
+# pick of a routing model at its list price. Past a limit, the client's requests get
+# 429 with Retry-After.
+# [budgets.clients]
+# alice = { "5h" = 2.5, "7d" = 5, "30d" = 10 }
 
 # Benchmarks from Artificial Analysis (https://artificialanalysis.ai/), on the dashboard:
 # each model's Intelligence Index, and the cost and time of one task of it (the time

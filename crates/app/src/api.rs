@@ -196,11 +196,12 @@ pub struct CoolingRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetRow {
-    /// The models it limits, by a pattern such as `smart`, `go/*` or `coder|reviewer`.
+    /// The models or clients it limits, by a pattern such as `smart`, `go/*` or
+    /// `coder|reviewer`.
     pub pattern: String,
-    /// Whether it limits the `<provider>/<model>` that answers, rather than the models
-    /// as consumers request them.
-    pub upstream: bool,
+    /// What it limits: `downstream` the models as consumers request them, `upstream` the
+    /// `<provider>/<model>` that answers, `client` the clients.
+    pub layer: String,
     /// Each window, such as `1m`, with what was spent in it and its limit, in USD.
     pub windows: Vec<(String, f64, f64)>,
     /// The pace past a limit, if the budget throttles instead of refusing.

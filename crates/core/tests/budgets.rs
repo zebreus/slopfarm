@@ -18,7 +18,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, completion, json, serve, sse, temp_dir};
+use common::{Setup, completion, json, serve, sse, temp_dir, text};
 
 /// The text of every answer: 50 characters.
 const TEXT: &str = "fifty characters of text, which take half a second";
@@ -264,6 +264,59 @@ async fn budgets_refuse_requests_once_used_up() {
         StatusCode::TOO_MANY_REQUESTS,
         "a target's spending too"
     );
+}
+
+/// Asks a model as a client; the status and the whole answer.
+async fn ask(setup: &Setup<()>, client: &str, model: &str) -> (StatusCode, String) {
+    let response = setup.chat(Some(&setup.key(client)), model, false).await;
+    (response.status(), text(response).await)
+}
+
+/// A client's budget counts what its requests are charged, whatever models they request.
+/// Past it, the client's requests are refused, also after a restart, and other clients go
+/// on. A target whose cost slopfarm cannot tell is refused for the client.
+#[tokio::test]
+async fn a_client_budget_counts_its_requests() {
+    let base = serve(provider(false)).await;
+    let config = format!(
+        r#"
+        [providers.mock]
+        base_url = "{base}"
+        [providers.unpriced]
+        base_url = "{base}"
+        [prices]
+        "mock/*" = {{ input = 100, output = 400 }}
+        "mock/free" = {{ input = 0, output = 0 }}
+        [clients.guest]
+        key_file = "$DIR/guest"
+        models = ["*"]
+        [clients.me]
+        key_file = "$DIR/me"
+        models = ["*"]
+        [budgets.clients]
+        guest = {{ "1m" = 1 }}
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    let (status, body) = ask(&setup, "guest", "unpriced/x").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains("[prices]"), "{body}");
+    assert_eq!(ask(&setup, "me", "unpriced/x").await.0, StatusCode::OK);
+
+    // 0.50 USD a request, and nothing for the free model.
+    for model in ["mock/free", "mock/a", "mock/free", "mock/b"] {
+        assert_eq!(ask(&setup, "guest", model).await.0, StatusCode::OK, "{model}");
+    }
+    let (status, body) = ask(&setup, "guest", "mock/free").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body.contains("the budget of guest, 1 USD per 1m, is used up"), "{body}");
+    assert_eq!(ask(&setup, "me", "mock/c").await.0, StatusCode::OK);
+
+    let dir = setup.dir.clone();
+    setup.records().await;
+    let setup = Setup::new((), dir, &config).await;
+    assert_eq!(ask(&setup, "guest", "mock/free").await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ask(&setup, "me", "mock/free").await.0, StatusCode::OK);
 }
 
 #[tokio::test]

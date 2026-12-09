@@ -245,6 +245,9 @@ impl Ticket {
         let finished = record.at + record.duration;
         if let Some(usd) = record.charged {
             self.budgets.charge(Layer::Downstream, &record.model, finished, usd);
+            if let Some(client) = &record.client {
+                self.budgets.charge(Layer::Client, client, finished, usd);
+            }
         }
         for attempt in attempts {
             if let Some(usd) = attempt.cost {

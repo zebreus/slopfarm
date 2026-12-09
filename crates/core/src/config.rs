@@ -128,7 +128,7 @@ pub struct Rating {
     pub effort: Option<ReasoningEffort>,
 }
 
-/// Rolling budgets, by patterns of model names.
+/// Rolling budgets, by patterns of model or client names.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budgets {
@@ -141,6 +141,11 @@ pub struct Budgets {
     /// `<provider>/<model>`.
     #[serde(default)]
     pub downstream: BTreeMap<String, Budget>,
+    /// For the clients, by name, such as for a key given to someone else: the most their
+    /// requests may count in USD within windows such as `1h`, as downstream budgets count
+    /// them. Past a limit, their requests get 429.
+    #[serde(default)]
+    pub clients: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 /// The most the requests for some models may cost.
@@ -536,6 +541,7 @@ mod tests {
             (2, 29.0, Some(45.0))
         );
         assert_eq!(examples.budgets.upstream.len(), 3);
+        assert_eq!(examples.budgets.clients["alice"].len(), 3);
         assert_eq!(examples.clients["alice"].models.len(), 3);
     }
 

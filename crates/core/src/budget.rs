@@ -1,6 +1,6 @@
 //! Rolling budgets: the most requests may cost within windows of time, such as 1 USD
-//! per minute and 5 USD per 10 minutes, for the models as consumers request them and
-//! for the providers' models that answer.
+//! per minute and 5 USD per 10 minutes, for the models as consumers request them, for
+//! the providers' models that answer and for the clients.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -42,6 +42,18 @@ pub(crate) enum Layer {
     Downstream,
     /// The `<provider>/<model>` that answers.
     Upstream,
+    /// The client whose key the request carries; it counts what downstream budgets count.
+    Client,
+}
+
+impl Layer {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Downstream => "downstream",
+            Self::Upstream => "upstream",
+            Self::Client => "client",
+        }
+    }
 }
 
 /// The ledger of a budget: the models that match its pattern share it.
@@ -89,11 +101,12 @@ pub(crate) struct Budgets {
 /// A budget as it stands.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BudgetStatus {
-    /// The models it limits, by a pattern such as `smart`, `go/*` or `coder|reviewer`.
+    /// The models or clients it limits, by a pattern such as `smart`, `go/*` or
+    /// `coder|reviewer`.
     pub pattern: String,
-    /// Whether it limits the `<provider>/<model>` that answers, rather than the models
-    /// as consumers request them.
-    pub upstream: bool,
+    /// What it limits: `downstream` the models as consumers request them, `upstream` the
+    /// `<provider>/<model>` that answers, `client` the clients.
+    pub layer: &'static str,
     /// Each window, such as `1m`, with what was spent in it and its limit, in USD.
     pub windows: Vec<(String, f64, f64)>,
     /// The pace past a limit, if the budget throttles instead of refusing.
@@ -128,8 +141,10 @@ impl Budgets {
             .upstream
             .iter()
             .map(|(pattern, limits)| Ledger::new(Layer::Upstream, pattern, limits, None));
+        let clients =
+            (config.clients.iter()).map(|(pattern, limits)| Ledger::new(Layer::Client, pattern, limits, None));
         Ok(Self {
-            ledgers: downstream.chain(upstream).collect::<Result<_, _>>()?,
+            ledgers: downstream.chain(upstream).chain(clients).collect::<Result<_, _>>()?,
         })
     }
 
@@ -171,7 +186,7 @@ impl Budgets {
                     .collect();
                 BudgetStatus {
                     pattern: ledger.pattern.clone(),
-                    upstream: ledger.layer == Layer::Upstream,
+                    layer: ledger.layer.name(),
                     exceeded: windows.iter().any(|(_, spent, limit)| spent >= limit),
                     windows,
                     chars_per_second: ledger.throttle.as_ref().map(|t| t.chars_per_second),
@@ -214,7 +229,8 @@ impl Budgets {
     }
 
     /// Notes spending when its request finished: what it was charged for the model as the
-    /// consumer requested it, or what it cost a `<provider>/<model>` it went to.
+    /// consumer requested it and for its client, or what it cost a `<provider>/<model>` it
+    /// went to.
     pub(crate) fn charge(&self, layer: Layer, name: &str, finished: SystemTime, usd: f64) {
         for ledger in self.of(layer, name) {
             let mut spent = lock(&ledger.spent);
@@ -563,10 +579,11 @@ mod tests {
     }
 
     #[test]
-    fn requests_count_for_the_model_requested_and_the_target_that_answered() {
+    fn requests_count_for_the_model_requested_the_target_that_answered_and_the_client() {
         let budgets = Budgets::new(&config::Budgets {
             upstream: BTreeMap::from([("go/*".to_owned(), BTreeMap::from([("5h".to_owned(), 2.0)]))]),
             downstream: BTreeMap::from([("coder|smart".to_owned(), budget(&[("1h", 1.5)], Some(10.0)))]),
+            clients: BTreeMap::from([("guest".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
         })
         .unwrap();
         let now = SystemTime::now();
@@ -583,18 +600,31 @@ mod tests {
             "the layers do not mix"
         );
         assert!(budgets.admit(Layer::Upstream, "openrouter/x", now).is_ok());
-        let layers: Vec<_> = budgets
-            .status(now)
-            .iter()
-            .map(|b| (b.pattern.clone(), b.upstream))
+        let layers: Vec<_> = (budgets.status(now).into_iter())
+            .map(|b| (b.pattern, b.layer))
             .collect();
-        assert_eq!(layers, [("coder|smart".to_owned(), false), ("go/*".to_owned(), true)]);
+        let layers: Vec<_> = layers
+            .iter()
+            .map(|(pattern, layer)| (pattern.as_str(), *layer))
+            .collect();
+        assert_eq!(
+            layers,
+            [("coder|smart", "downstream"), ("go/*", "upstream"), ("guest", "client")]
+        );
 
-        // The routing model counts a free model at its list price; it costs nothing.
+        // The routing model counts a free model at its list price, for the model and the
+        // client; it costs nothing.
         budgets.charge(Layer::Downstream, "smart", now, 0.5);
+        budgets.charge(Layer::Client, "guest", now, 0.5);
         budgets.charge(Layer::Upstream, "go/free", now, 0.0);
         let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].1).collect();
-        assert_eq!(spent, [1.5, 2.0]);
+        assert_eq!(spent, [1.5, 2.0, 0.5]);
         assert!(budgets.admit(Layer::Downstream, "coder", now).is_err());
+        budgets.charge(Layer::Client, "guest", now, 0.5);
+        assert!(budgets.admit(Layer::Client, "guest", now).is_err());
+        assert!(
+            budgets.admit(Layer::Client, "me", now).is_ok(),
+            "other clients have no budget"
+        );
     }
 }

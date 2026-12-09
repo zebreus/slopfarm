@@ -253,8 +253,8 @@ impl Store {
     }
 
     /// What the requests that finished since `since` count against budgets, as they
-    /// finished: what each was charged for the model requested, and what each of its
-    /// attempts cost for its `<provider>/<model>`.
+    /// finished: what each was charged for the model requested and for its client, and
+    /// what each of its attempts cost for its `<provider>/<model>`.
     pub(crate) async fn costs(&self, since: SystemTime) -> Result<Vec<(Layer, String, SystemTime, f64)>, turso::Error> {
         let conn = self.connect()?;
         // A request finishes after it starts; none takes longer than a day.
@@ -271,6 +271,13 @@ impl Store {
                 format!(
                     "SELECT a.provider || '/' || a.model, r.at + r.duration_ms, a.cost FROM attempts a \
                      JOIN requests r ON r.id = a.request WHERE {recent} AND a.cost IS NOT NULL"
+                ),
+            ),
+            (
+                Layer::Client,
+                format!(
+                    "SELECT client, at + duration_ms, charged FROM requests r WHERE {recent} \
+                     AND charged IS NOT NULL AND client IS NOT NULL"
                 ),
             ),
         ];

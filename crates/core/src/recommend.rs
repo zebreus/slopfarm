@@ -22,6 +22,7 @@
 //! cost; a free model's at its list price. Each routing model has its own catalog and
 //! pins.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
@@ -728,6 +729,7 @@ impl Recommender {
         &self,
         request: &impl Wire,
         asked: Option<ReasoningEffort>,
+        budgeted: bool,
     ) -> Result<Vec<Target>, Error> {
         let name = self.0.model.name();
         let tokens = input_tokens(request);
@@ -741,11 +743,22 @@ impl Recommender {
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog().await;
+        let provider = |name: &str| self.0.providers.iter().find(|p| &*p.name == name).cloned();
+        // A budget of the client counts what one of the routing model counts, so what the
+        // catalog leaves out for one of the routing model is no candidate for the client.
+        let countable = |c: &&Candidate| match c.tier {
+            Tier::Free => c.price.is_some(),
+            _ => provider(&c.provider).is_some_and(|p| !self.0.shared.prices.pricing(&p, &c.model).costless()),
+        };
+        let candidates = match budgeted {
+            true => Cow::Owned(catalog.candidates.iter().filter(countable).cloned().collect()),
+            false => Cow::Borrowed(&catalog.candidates[..]),
+        };
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
         let ranked = rank(
-            &catalog.candidates,
+            &candidates,
             |c| self.usability(c, now),
             tokens,
             self.preference(),
@@ -766,7 +779,6 @@ impl Recommender {
         if let Some(conversation) = conversation {
             self.0.pins.set(conversation, first.target(), now);
         }
-        let provider = |name: &str| self.0.providers.iter().find(|p| &*p.name == name).cloned();
         Ok(ranked
             .into_iter()
             .filter_map(|c| {

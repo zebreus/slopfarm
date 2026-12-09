@@ -51,11 +51,10 @@ impl Metrics {
                 .with_description(description))
             .with_callback(move |gauge| {
                 for budget in budgets.status(SystemTime::now()) {
-                    let layer = if budget.upstream { "upstream" } else { "downstream" };
                     for (window, spent, cap) in budget.windows {
                         let attributes = [
                             KeyValue::new("budget", budget.pattern.clone()),
-                            KeyValue::new("layer", layer),
+                            KeyValue::new("layer", budget.layer),
                             KeyValue::new("window", window),
                         ];
                         gauge.observe(if limit { cap } else { spent }, &attributes);

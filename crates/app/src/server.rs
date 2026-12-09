@@ -319,7 +319,7 @@ impl State {
             budgets: (self.spending.status().into_iter())
                 .map(|b| BudgetRow {
                     pattern: b.pattern,
-                    upstream: b.upstream,
+                    layer: b.layer.into(),
                     windows: b.windows,
                     chars_per_second: b.chars_per_second,
                     exceeded: b.exceeded,

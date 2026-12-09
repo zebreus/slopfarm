@@ -206,7 +206,7 @@ internal = true                             # also internal/<provider>/<model>, 
 "ollama/*" = { input = 0, output = 0 }
 
 # The most requests may cost within rolling windows, in USD: for the models as
-# consumers request them, and for the provider's model that answers.
+# consumers request them, for the provider's model that answers, and for the clients.
 [budgets.downstream]
 smart = { "1m" = 1, "10m" = 5 }
 "openrouter/*" = { "1d" = 20 }              # shared by all models that match
@@ -217,6 +217,9 @@ fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of re
 "go-1/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 "go-2/*" = { "5h" = 2, "7d" = 5, "30d" = 10 }
 "openlux/*" = { "1d" = 1 }                  # at most 1 USD a day
+
+[budgets.clients]
+alice = { "5h" = 2.5, "7d" = 5, "30d" = 10 }  # what alice's key may spend
 ```
 
 An alias with a `*` stands for every model that matches it, and the `*` of its targets
@@ -225,19 +228,22 @@ provider behind one name: each account is a provider with its own key and upstre
 budget, and a request for `go/kimi-k3` goes to the first account that has budget left
 and answers. `/v1/models` lists such an alias with the models of its first target.
 
-Budgets come in two layers. A downstream budget limits the models as consumers request
+Budgets come in three layers. A downstream budget limits the models as consumers request
 them: an alias, a routing model or a `<provider>/<model>`, which an
 `internal/<provider>/<model>` counts as too. An upstream budget limits the
 `<provider>/<model>` that answers, whatever the consumer requested, such as to keep to
 a provider's own limits: past it, an alias tries its next target, and a request for
-that model alone is refused. A pattern names the models that share a budget:
+that model alone is refused. A client budget limits what a client's key may spend,
+whatever models it requests, such as for a key given to someone else: it counts what a
+downstream budget of the model would, and past it, the client's requests are refused.
+A pattern names the models or clients that share a budget:
 alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
 `*/kimi-*` or `fast|smart`; `*` alone is every model. Prices and the `models` of
 clients take the same patterns.
 
 Every budget that matches a request counts. A request goes ahead while each window
 (`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
-answered, against both layers: the cost that OpenRouter, Requesty or OpenCode report,
+answered, against every layer: the cost that OpenRouter, Requesty or OpenCode report,
 else its tokens at the model's price. A cost in the answers of other providers, such as
 one that a relay passes on from its own provider, does not count. A request that
 OpenCode Go's subscription covers costs its share of the 10 USD a month, so the upstream budgets above keep each account to Go's limits of a
@@ -448,12 +454,12 @@ out.
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
 as `cost` what the request counted against the budgets of the routing model, with no
-fields of the provider's own. Those budgets count what requests cost, as upstream
-budgets do, and a free model at its list price, so that consumers cannot use up free
-models at once: Artificial Analysis's price, with its price of cached input. A
-model is left out whose cost a budget would count but slopfarm cannot tell, without a
-price and from a provider that reports none, and so is a free one without a list price
-while the routing model has a budget.
+fields of the provider's own. Those budgets, and those of clients, count what requests
+cost, as upstream budgets do, and a free model at its list price, so that consumers
+cannot use up free models at once: Artificial Analysis's price, with its price of cached
+input. A model is left out whose cost a budget would count but slopfarm cannot tell,
+without a price and from a provider that reports none, and so is a free one without a
+list price, while the routing model or the client has a budget.
 Larger inputs, at four characters a token and 1,600 tokens an image, audio or file
 part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:

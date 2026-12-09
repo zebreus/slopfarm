@@ -21,6 +21,8 @@ type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
 const RECOMMENDED: &str = "slopfarm/recommended-option";
 const SKIP_REFUSALS: &str = "slopfarm/dangerously-skip-refusals";
+/// The recommended option on a budget of 100 USD a day.
+const BUDGET: &str = "[budgets.downstream]\n\"slopfarm/recommended-option\" = { \"1d\" = 100 }";
 
 fn benchmarks() -> Value {
     json!([
@@ -180,10 +182,10 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
 }
 
 /// A gateway in front of the mocks, with the Go accounts in `used_up` used up,
-/// OpenRouter's paid models on a budget of nothing, and the routing model on a budget of
-/// `budget` USD a day. A plain provider on a plan lists Go's models without prices; a
-/// budget counts them, so they are no candidates.
-async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Seen> {
+/// OpenRouter's paid models on a budget of nothing, and `more` settings, such as a
+/// budget of the routing model. A plain provider on a plan lists Go's models without
+/// prices; where a budget counts them, they are no candidates.
+async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let base = |url: String| url.trim_end_matches("/v1").to_owned();
     let (dir, aa) = artificial_analysis(aa).await;
@@ -207,9 +209,7 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, budget: f64) -> Setup<Se
 
         [budgets.upstream]
         "router/moonshotai/*" = {{ "1d" = 0 }}
-        "plain/*" = {{ "1d" = 10 }}
-        [budgets.downstream]
-        "slopfarm/recommended-option" = {{ "1d" = {budget} }}
+        {more}
         "#
     );
     let setup = Setup::new(seen, dir, &config).await;
@@ -262,7 +262,7 @@ async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
 
 #[tokio::test]
 async fn a_plan_model_answers_at_the_effort_asked_for() {
-    let setup = setup(kimi_only(), &[], false, 100.0).await;
+    let setup = setup(kimi_only(), &[], false, BUDGET).await;
 
     // Kimi answers on either Go account, at the effort asked for: OpenRouter's is paid by
     // use and past its budget.
@@ -332,7 +332,7 @@ async fn a_plan_model_answers_at_the_effort_asked_for() {
 
 #[tokio::test]
 async fn a_used_up_account_leaves_the_other() {
-    let setup = setup(benchmarks(), &["go-1"], false, 100.0).await;
+    let setup = setup(benchmarks(), &["go-1"], false, BUDGET).await;
     for conversation in 0..6 {
         let response = setup.post(None, &ask(&conversation.to_string(), None)).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -369,7 +369,8 @@ async fn a_used_up_account_leaves_the_other() {
 async fn free_models_count_at_their_list_price() {
     // Both Go accounts are used up: the free model answers. The routing model may spend
     // 0.002 USD a day; a request costs 0.0011 at the list price of 1 USD a million tokens.
-    let setup = setup(benchmarks(), &["go-1", "go-2"], true, 0.002).await;
+    let budget = "[budgets.downstream]\n\"slopfarm/recommended-option\" = { \"1d\" = 0.002 }";
+    let setup = setup(benchmarks(), &["go-1", "go-2"], true, budget).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let answer = json(response).await;
@@ -394,6 +395,37 @@ async fn free_models_count_at_their_list_price() {
     assert_eq!(
         costs,
         [(Some(0.0), Some(0.0011)), (Some(0.0), Some(0.0011)), (None, None)]
+    );
+}
+
+/// A client's budget counts what one of the routing model counts: a free model at its list
+/// price. The routing model leaves out what such a budget cannot count, the plain
+/// provider's models without prices, only for clients with a budget.
+#[tokio::test]
+async fn a_client_budget_counts_free_models_at_their_list_price() {
+    let clients = "[clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
+                   [budgets.clients]\nguest = { \"1d\" = 0.002 }";
+    let setup = setup(benchmarks(), &["go-1", "go-2"], true, clients).await;
+    let guest = setup.key("guest");
+    for conversation in ["one", "two"] {
+        let answer = json(setup.post(Some(&guest), &ask(conversation, None)).await).await;
+        assert_eq!(
+            (&answer["model"], &answer["usage"]["cost"]),
+            (&json!("free-one"), &json!(0.0011))
+        );
+    }
+    let refused = setup.post(Some(&guest), &ask("three", None)).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(json(refused).await["error"]["code"], "budget_exceeded");
+    let mine = setup.post(Some(&setup.key("me")), &ask("four", None)).await;
+    assert_eq!(mine.status(), StatusCode::OK);
+    let picked: Vec<_> = (setup.router(RECOMMENDED).status().await.candidates.iter())
+        .filter(|c| &*c.candidate.provider == "plain")
+        .map(|c| c.candidate.model.clone())
+        .collect();
+    assert!(
+        !picked.is_empty(),
+        "without a budget, the plain provider's models are candidates"
     );
 }
 
@@ -606,7 +638,7 @@ async fn a_model_list_is_fetched_once_for_all() {
 #[tokio::test]
 async fn paid_models_past_their_budget_are_never_tried() {
     // Both Go accounts are used up, and the budget of OpenRouter's Kimi.
-    let setup = setup(benchmarks(), &["go-1", "go-2"], false, 100.0).await;
+    let setup = setup(benchmarks(), &["go-1", "go-2"], false, BUDGET).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(json(response).await["error"]["code"], "budget_exceeded");
@@ -615,7 +647,7 @@ async fn paid_models_past_their_budget_are_never_tried() {
 
 #[tokio::test]
 async fn long_inputs_are_refused_before_any_provider() {
-    let setup = setup(benchmarks(), &[], false, 100.0).await;
+    let setup = setup(benchmarks(), &[], false, BUDGET).await;
     let mut long = ask("one", None);
     long["messages"][1]["content"] = "word ".repeat(300_000).into();
     let response = setup.post(None, &long).await;
@@ -632,7 +664,7 @@ async fn without_models_at_the_floor_nothing_answers() {
         json!([benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1))]),
         &[],
         false,
-        100.0,
+        BUDGET,
     )
     .await;
     let response = setup.post(None, &ask("one", None)).await;
@@ -665,7 +697,7 @@ async fn the_floor_and_the_preferred_score_are_set() {
 
 #[tokio::test]
 async fn the_model_list_has_it() {
-    let setup = setup(benchmarks(), &[], false, 100.0).await;
+    let setup = setup(benchmarks(), &[], false, BUDGET).await;
     let get = |path: &'static str| setup.call(Method::GET, path, None, Body::empty());
     let list = json(get("/v1/models").await).await;
     let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);

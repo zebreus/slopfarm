@@ -231,16 +231,20 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Budgets" }
-            p { class: "muted", "Budgets limit the models as consumers request them; upstream ones the provider's model that answers, which aliases skip once it is used up." }
+            p { class: "muted", "Budgets limit the models as consumers request them; upstream ones the provider's model that answers, which aliases skip once it is used up; client ones what a client's requests count, as for the models they request." }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Models" } th { "Windows" } th { "State" } } }
+                    thead { tr { th { "Limits" } th { "Windows" } th { "State" } } }
                     tbody {
                         for b in budgets {
-                            tr { key: "{b.upstream}{b.pattern}",
+                            tr { key: "{b.layer}{b.pattern}",
                                 td {
                                     code { "{b.pattern}" }
-                                    if b.upstream { span { class: "chip", title: "the provider's model that answers", "upstream" } }
+                                    match b.layer.as_str() {
+                                        "upstream" => rsx! { span { class: "chip", title: "the provider's model that answers", "upstream" } },
+                                        "client" => rsx! { span { class: "chip", title: "the client's requests", "client" } },
+                                        _ => rsx! {},
+                                    }
                                 }
                                 td {
                                     for (window, spent, limit) in b.windows {
@@ -254,7 +258,7 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                 td {
                                     match (b.exceeded, b.chars_per_second) {
                                         (false, _) => rsx! { span { class: "status ok", "within" } },
-                                        (true, None) if b.upstream => rsx! {
+                                        (true, None) if b.layer == "upstream" => rsx! {
                                             span { class: "status bad", title: "aliases try their next target; else requests get 429", "skipped" }
                                         },
                                         (true, None) => rsx! { span { class: "status bad", title: "requests get 429", "refusing" } },
