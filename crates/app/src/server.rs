@@ -330,11 +330,12 @@ impl State {
                     layer: b.layer.into(),
                     windows: (b.windows.into_iter())
                         .map(|w| {
-                            let again = w.used_up().then(|| w.frees.as_secs_f64().ceil() as u64);
+                            let again = w.used_up.then(|| w.frees.as_secs_f64().ceil() as u64);
                             (w.window, w.spent, w.limit, again)
                         })
                         .collect(),
                     chars_per_second: b.chars_per_second,
+                    free_again: b.free_again,
                     exceeded: b.exceeded,
                     answering: b.answering,
                     waiting: b.waiting,

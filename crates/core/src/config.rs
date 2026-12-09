@@ -132,6 +132,10 @@ pub struct Rating {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budgets {
+    /// The share of its limit that a window of a downstream or client budget waits to be
+    /// free again once it is used up, from 0 to below 1; 0.1 if not set. Upstream budgets
+    /// take requests again once any money is free.
+    pub free_again: Option<f64>,
     /// For the `<provider>/<model>` that answers, such as to keep to a provider's own
     /// limits: the most its requests may cost in USD within windows such as `1h`. Past a
     /// limit, an alias tries its next target.
@@ -556,6 +560,7 @@ mod tests {
             (aa.ratings.len(), aa.score_floor, aa.score_preference),
             (2, 29.0, Some(45.0))
         );
+        assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.budgets.clients["alice"].len(), 3);
         assert_eq!(examples.clients["alice"].models.len(), 3);

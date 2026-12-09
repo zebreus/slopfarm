@@ -1,6 +1,7 @@
 //! Rolling budgets: the most requests may cost within windows of time, such as 1 USD
 //! per minute and 5 USD per 10 minutes, for the models as consumers request them, for
-//! the providers' models that answer and for the clients.
+//! the providers' models that answer and for the clients. A window that is used up stays
+//! so until a share of it is free again.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -64,11 +65,30 @@ struct Ledger {
     pattern: String,
     /// Each window, as configured and as a duration, with the most it may cost.
     limits: Vec<(String, Duration, f64)>,
+    /// The share of its limit that a used-up window waits to be free again.
+    free_again: f64,
     /// What to do past a limit instead of refusing requests.
     throttle: Option<Throttle>,
+    spent: Mutex<Spent>,
+}
+
+/// What the requests of a budget cost, and what that left in each window.
+#[derive(Debug)]
+struct Spent {
     /// What requests cost and when they finished, oldest first, as far back as the
     /// longest window.
-    spent: Mutex<VecDeque<(SystemTime, f64)>>,
+    costs: VecDeque<(SystemTime, f64)>,
+    /// Of each window, what the last cost left in it.
+    tallies: Vec<Tally>,
+}
+
+/// What a cost left in a window.
+#[derive(Debug, Clone, Default)]
+struct Tally {
+    /// How many of the newest costs the window counted, and what they add up to.
+    counted: usize,
+    total: f64,
+    used_up: bool,
 }
 
 /// How a budget that is used up answers: at a pace, one request at a time.
@@ -88,7 +108,7 @@ pub(crate) struct Exceeded {
     pub(crate) pattern: String,
     pub(crate) window: String,
     pub(crate) limit: f64,
-    /// How long until the spending in the window is below the limit again.
+    /// How long until the window takes requests again.
     pub(crate) retry: Duration,
     /// How to answer instead of refusing, if the budget says so.
     pub(crate) throttle: Option<Throttle>,
@@ -113,6 +133,9 @@ pub struct BudgetStatus {
     pub windows: Vec<BudgetWindow>,
     /// The pace past a limit, if the budget throttles instead of refusing.
     pub chars_per_second: Option<f64>,
+    /// The share of its limit that a used-up window waits to be free again; with 0, any
+    /// money that is free will do.
+    pub free_again: f64,
     /// Whether a window is used up, so that requests are refused or throttled.
     pub exceeded: bool,
     /// Whether a throttled request is being answered.
@@ -131,16 +154,15 @@ pub struct BudgetWindow {
     pub spent: f64,
     /// The most they may cost in it, in USD.
     pub limit: f64,
+    /// Whether requests are refused or throttled: from when what they cost reaches the
+    /// limit until the budget's share of it is free again.
+    pub used_up: bool,
     /// How long until more of the limit is free: until enough of the oldest spending is
-    /// older than the window. Once the window is used up, until a tenth of it is free.
+    /// older than the window. Once the window is used up, until it takes requests again.
     pub frees: Duration,
 }
 
 impl BudgetWindow {
-    pub fn used_up(&self) -> bool {
-        self.spent >= self.limit
-    }
-
     /// The window as consumers see it, with the pace past its limit if the budget
     /// throttles.
     fn limit(&self, chars_per_second: Option<f64>) -> Limit {
@@ -152,10 +174,16 @@ impl BudgetWindow {
             } else {
                 1.0
             },
-            used_up: self.used_up(),
+            used_up: self.used_up,
             resets_in: Some(self.frees.as_secs_f64().ceil() as u64),
             limit_usd: Some(self.limit),
-            left_usd: Some(((self.limit - self.spent).max(0.0) * 1e6).round() / 1e6),
+            // A used-up window leaves nothing to spend, though it may have spent less than
+            // its limit.
+            left_usd: Some(if self.used_up {
+                0.0
+            } else {
+                ((self.limit - self.spent) * 1e6).round() / 1e6
+            }),
             chars_per_second,
         }
     }
@@ -178,18 +206,25 @@ impl Budgets {
         config: &config::Budgets,
         names: impl Iterator<Item = &'a str> + Clone,
     ) -> Result<Self, String> {
-        let downstream = config
-            .downstream
-            .iter()
-            .map(|(pattern, budget)| Ledger::new(Layer::Downstream, pattern, &budget.limits, budget.chars_per_second));
+        let free_again = config.free_again.unwrap_or(0.1);
+        if !(0.0..1.0).contains(&free_again) {
+            return Err(format!(
+                "budgets: free_again = {free_again} is no share of a limit, from 0 to below 1"
+            ));
+        }
+        let downstream = config.downstream.iter().map(|(pattern, budget)| {
+            let limits = &budget.limits;
+            Ledger::new(Layer::Downstream, pattern, limits, budget.chars_per_second, free_again)
+        });
+        // Upstream budgets keep to the providers' own limits: any money free will do.
         let upstream = config
             .upstream
             .iter()
-            .map(|(pattern, limits)| Ledger::new(Layer::Upstream, pattern, limits, None));
+            .map(|(pattern, limits)| Ledger::new(Layer::Upstream, pattern, limits, None, 0.0));
         let clients =
             (config.clients.iter()).map(
                 |(pattern, limits)| match names.clone().any(|name| matches(pattern, name)) {
-                    true => Ledger::new(Layer::Client, pattern, limits, None),
+                    true => Ledger::new(Layer::Client, pattern, limits, None, free_again),
                     false => Err(format!(
                         "budget {pattern}: no client under [clients] has a name that it matches"
                     )),
@@ -210,9 +245,13 @@ impl Budgets {
         })
     }
 
-    /// Counts the spending from before slopfarm started.
+    /// Counts the spending from before slopfarm started, in the order the requests
+    /// finished, from twice as far back as the longest window: what each window spent
+    /// before tells whether it is still used up.
     pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
-        for (layer, name, finished, usd) in store.costs(SystemTime::now() - self.horizon()).await? {
+        let mut costs = store.costs(SystemTime::now() - 2 * self.horizon()).await?;
+        costs.sort_by_key(|(_, _, finished, _)| *finished);
+        for (layer, name, finished, usd) in costs {
             self.charge(layer, &name, finished, usd);
         }
         Ok(())
@@ -243,8 +282,8 @@ impl Budgets {
         self.ledgers.iter().map(Ledger::horizon).max().unwrap_or_default()
     }
 
-    /// Whether a request may go ahead now: whether every budget that limits one of its
-    /// names, each of a layer, has money left in every window. Else the used-up budget
+    /// Whether a request may go ahead now: whether no budget that limits one of its
+    /// names, each of a layer, has a window that is used up. Else the used-up budget
     /// that counts: one that refuses requests before one that throttles them, and of those
     /// the one that is free again last.
     pub(crate) fn admit<'a>(
@@ -264,12 +303,7 @@ impl Budgets {
     /// went to.
     pub(crate) fn charge(&self, layer: Layer, name: &str, finished: SystemTime, usd: f64) {
         for ledger in self.of(layer, name) {
-            let mut spent = lock(&ledger.spent);
-            let at = spent
-                .iter()
-                .rposition(|(other, _)| *other <= finished)
-                .map_or(0, |i| i + 1);
-            spent.insert(at, (finished, usd));
+            ledger.charge(finished, usd);
         }
     }
 }
@@ -280,6 +314,7 @@ impl Ledger {
         pattern: &str,
         limits: &BTreeMap<String, f64>,
         chars_per_second: Option<f64>,
+        free_again: f64,
     ) -> Result<Self, String> {
         if limits.is_empty() {
             return Err(format!("budget {pattern}: it has no window such as 1h"));
@@ -302,12 +337,17 @@ impl Ledger {
             Some(pace) => return Err(format!("budget {pattern}: {pace} characters per second is no pace")),
             None => None,
         };
+        let spent = Spent {
+            costs: VecDeque::new(),
+            tallies: vec![Tally::default(); limits.len()],
+        };
         Ok(Self {
             layer,
             pattern: pattern.to_owned(),
             limits,
+            free_again,
             throttle,
-            spent: Mutex::default(),
+            spent: Mutex::new(spent),
         })
     }
 
@@ -321,22 +361,57 @@ impl Ledger {
         self.throttle.as_ref().map(|t| t.chars_per_second)
     }
 
-    /// Each window as it stands. Spending older than the longest window is forgotten.
-    fn windows(&self, now: SystemTime) -> Vec<BudgetWindow> {
+    /// Notes what a request cost when it finished. In each window, the oldest costs age
+    /// out, which may leave it free again, and the cost may use it up. Spending older than
+    /// the longest window is forgotten.
+    fn charge(&self, finished: SystemTime, usd: f64) {
         let mut spent = lock(&self.spent);
-        let horizon = self.horizon();
-        while spent.front().is_some_and(|(at, _)| *at + horizon <= now) {
-            spent.pop_front();
+        let Spent { costs, tallies } = &mut *spent;
+        for ((_, window, limit), tally) in self.limits.iter().zip(tallies) {
+            while let Some(&(at, cost)) = costs.get(costs.len() - tally.counted)
+                && at + *window <= finished
+            {
+                tally.counted -= 1;
+                tally.total -= cost;
+            }
+            tally.used_up = self.used_up(tally.used_up, tally.total, *limit);
+            tally.counted += 1;
+            tally.total += usd;
+            tally.used_up = self.used_up(tally.used_up, tally.total, *limit);
         }
-        (self.limits.iter())
-            .map(|(text, window, limit)| {
-                let recent = || spent.iter().filter(|(at, _)| *at + *window > now);
+        costs.push_back((finished, usd));
+        let horizon = self.horizon();
+        while costs.front().is_some_and(|(at, _)| *at + horizon <= finished) {
+            costs.pop_front();
+        }
+    }
+
+    /// Whether a window is used up with this much spent in it, if it was before: from when
+    /// what it spent reaches its limit until it is free again, so that a consumer who
+    /// waits gets more than one request through.
+    fn used_up(&self, was: bool, spent: f64, limit: f64) -> bool {
+        spent >= limit || (was && spent >= self.again(limit))
+    }
+
+    /// The spending below which a used-up window is free again: its limit less the share
+    /// `free_again` of it.
+    fn again(&self, limit: f64) -> f64 {
+        (1.0 - self.free_again) * limit
+    }
+
+    /// Each window as it stands.
+    fn windows(&self, now: SystemTime) -> Vec<BudgetWindow> {
+        let spent = lock(&self.spent);
+        (self.limits.iter().zip(&spent.tallies))
+            .map(|((text, window, limit), tally)| {
+                let recent = || spent.costs.iter().filter(|(at, _)| *at + *window > now);
                 // From +0.0: a sum of no floats is -0.0, which consumers would see.
                 let total = recent().fold(0.0, |total, (_, cost)| total + cost);
-                // More is free once enough of the oldest costs age out: any cost while money
-                // is left, else enough to free a tenth of the limit, so that a consumer who
-                // waits gets more than one request through.
-                let free = if total < *limit { total } else { 0.9 * limit };
+                // Since the last cost, spending only aged out, which may leave it free again.
+                let used_up = self.used_up(tally.used_up, total, *limit);
+                // More is free once enough of the oldest costs age out: any cost while the
+                // window is not used up, else enough that it is free again.
+                let free = if used_up { self.again(*limit) } else { total };
                 let mut remaining = total;
                 let frees = recent()
                     .find_map(|(at, cost)| {
@@ -349,6 +424,7 @@ impl Ledger {
                     length: *window,
                     spent: total,
                     limit: *limit,
+                    used_up,
                     frees,
                 }
             })
@@ -361,18 +437,19 @@ impl Ledger {
         BudgetStatus {
             pattern: self.pattern.clone(),
             layer: self.layer.name(),
-            exceeded: windows.iter().any(BudgetWindow::used_up),
+            exceeded: windows.iter().any(|window| window.used_up),
             windows,
             chars_per_second: self.pace(),
+            free_again: self.free_again,
             answering: throttle.is_some_and(|t| t.turn.available_permits() == 0),
             waiting: throttle.map_or(0, |t| t.waiting.load(Ordering::Relaxed)),
         }
     }
 
-    /// Of the windows without money left, the one that is free again last.
+    /// Of the windows that are used up, the one that takes requests again last.
     fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
         (self.windows(now).into_iter())
-            .filter(BudgetWindow::used_up)
+            .filter(|window| window.used_up)
             .max_by_key(|window| window.frees)
             .map(|window| Exceeded {
                 layer: self.layer,
@@ -565,6 +642,15 @@ mod tests {
         };
         let error = Budgets::new(&clients, ["guest"].into_iter()).unwrap_err();
         assert!(error.contains("no client"), "{error}");
+        let share = |free_again| {
+            let budgets = config::Budgets {
+                free_again: Some(free_again),
+                ..Default::default()
+            };
+            Budgets::new(&budgets, std::iter::empty()).is_ok()
+        };
+        assert!(share(0.0) && share(0.5));
+        assert!(!share(1.0) && !share(-0.1) && !share(f64::NAN));
     }
 
     #[test]
@@ -693,9 +779,56 @@ mod tests {
         assert_eq!(
             (limit.used, limit.used_up, limit.left_usd, limit.resets_in),
             (1.0, true, Some(0.0), Some(40)),
-            "only without the first two costs is it below the limit"
+            "only without the first two costs is a tenth of it free"
         );
         assert!(budgets.limits(Layer::Upstream, "smart", t0).is_empty());
+    }
+
+    #[test]
+    fn a_used_up_window_takes_requests_again_once_its_share_is_free() {
+        let one = || BTreeMap::from([("1m".to_owned(), 1.0)]);
+        let config = config::Budgets {
+            free_again: Some(0.5),
+            upstream: BTreeMap::from([("up".to_owned(), one())]),
+            downstream: BTreeMap::from([("down".to_owned(), budget(&[("1m", 1.0)], None))]),
+            clients: BTreeMap::from([("guest".to_owned(), one())]),
+        };
+        let budgets = Budgets::new(&config, ["guest"].into_iter()).unwrap();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        let names = [
+            (Layer::Upstream, "up"),
+            (Layer::Downstream, "down"),
+            (Layer::Client, "guest"),
+        ];
+        for (layer, name) in names {
+            for (seconds, usd) in [(0, 0.25), (10, 0.25), (20, 0.625)] {
+                budgets.charge(layer, name, at(seconds), usd);
+            }
+        }
+        let wait = |(layer, name), seconds| {
+            let exceeded = budgets.admit([(layer, name)], at(seconds)).err();
+            exceeded.map(|exceeded| exceeded.retry.as_secs())
+        };
+        // 1.125 of 1 USD: an upstream budget takes requests again once the first cost ages
+        // out, the others once half of the limit is free, without the last cost.
+        let waits: Vec<_> = names.into_iter().map(|name| wait(name, 30)).collect();
+        assert_eq!(waits, [Some(30), Some(50), Some(50)]);
+        let waits: Vec<_> = names.into_iter().map(|name| wait(name, 65)).collect();
+        assert_eq!(waits, [None, Some(15), Some(15)], "0.875 USD");
+        let limit = &budgets.limits(Layer::Downstream, "down", at(65))[0];
+        assert_eq!(
+            (limit.used, limit.used_up, limit.left_usd, limit.resets_in),
+            (0.875, true, Some(0.0), Some(15)),
+            "nothing is left to spend"
+        );
+        let status = budgets.status(at(65));
+        let shares: Vec<_> = status.iter().map(|b| (b.free_again, b.exceeded)).collect();
+        assert_eq!(shares, [(0.5, true), (0.0, false), (0.5, true)]);
+
+        // Once it was free again, a cost uses it up only at the limit.
+        budgets.charge(Layer::Downstream, "down", at(85), 0.75);
+        assert_eq!(wait((Layer::Downstream, "down"), 85), None);
     }
 
     #[test]
@@ -714,6 +847,7 @@ mod tests {
             upstream: BTreeMap::from([("go/*".to_owned(), BTreeMap::from([("5h".to_owned(), 2.0)]))]),
             downstream: BTreeMap::from([("coder|smart".to_owned(), budget(&[("1h", 1.5)], Some(10.0)))]),
             clients: BTreeMap::from([("guest".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
+            ..Default::default()
         };
         let budgets = Budgets::new(&config, ["guest", "me"].into_iter()).unwrap();
         let now = SystemTime::now();

@@ -600,7 +600,7 @@ fn over_budget(model: &str, exceeded: &Exceeded) -> Error {
         Layer::Downstream | Layer::Upstream => model,
     };
     let message = format!(
-        "the budget of {whose}, {} USD per {}, is used up; a tenth of it is free again in {} s",
+        "the budget of {whose}, {} USD per {}, is used up; it takes requests again in {} s",
         exceeded.limit,
         exceeded.window,
         exceeded.retry.as_secs_f64().ceil()
@@ -984,7 +984,7 @@ impl Gateway {
         };
         tracing::info!(model, budget = exceeded.pattern, "throttling a request past its budget");
         let pace = Pace::take(throttle).await;
-        // After the wait, the budget may have money again, or a budget that refuses may
+        // After the wait, the budget may take requests again, or a budget that refuses may
         // have run out.
         match self.budgets.admit(names(), SystemTime::now()) {
             Ok(()) => Ok(None),

@@ -131,6 +131,13 @@ base_url = "http://127.0.0.1:11434/v1"
 # budget that matches a request counts. Clients see what is left of those that limit
 # them at /v1/quotas and in the RateLimit headers of answers.
 #
+# A window that is used up stays so until a share of its limit is free again, as its
+# oldest spending ages out, so that a consumer who waits gets more than one request
+# through: `free_again` of it for downstream and client budgets, any money for upstream
+# ones.
+# [budgets]
+# free_again = 0.1  # default: 0.1
+#
 # Downstream budgets limit the models as consumers request them: aliases, routing models
 # and `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
 # `chars_per_second`, they are answered one at a time at that pace instead.

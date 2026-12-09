@@ -47,7 +47,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /v1/quotas`: what the client's key may still use: the key's name and expiry, and
   each limit of the key and of every model it may use that has one. A limit tells its
   window, how much of it is used, whether it is used up and in how many seconds more of
-  it is free; a budget also its amount and what is left of it, in USD. A model with one
+  it is free, or a used-up budget takes requests again; a budget also its amount and
+  what is left of it to spend, in USD, nothing while it is used up. A model with one
   target, such as `<provider>/<model>`, `internal/<provider>/<model>` or an alias of one
   model, shows that target's budgets and the limits that its provider reports as its
   own. Clients see no other limits of providers, and no patterns of budgets.
@@ -239,6 +240,9 @@ internal = true                             # also internal/<provider>/<model>, 
 
 # The most requests may cost within rolling windows, in USD: for the models as
 # consumers request them, for the provider's model that answers, and for the clients.
+[budgets]
+free_again = 0.2  # a used-up window waits until a fifth of it is free; 0.1 if not set
+
 [budgets.downstream]
 smart = { "1m" = 1, "10m" = 5 }
 "openrouter/*" = { "1d" = 20 }              # shared by all models that match
@@ -273,14 +277,14 @@ alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
 `*/kimi-*` or `fast|smart`; `*` alone is every model. Prices and the `models` of
 clients take the same patterns.
 
-Every budget that matches a request counts. A request goes ahead while each window
-(`30s`, `1m`, `10m`, `1h`, `1d`, …) has money left. Its cost counts once the provider
-answered, against every layer: the cost that OpenRouter, Requesty or OpenCode report,
-else its tokens at the model's price. A cost in the answers of other providers, such as
-one that a relay passes on from its own provider, does not count. A request that
-OpenCode Go's subscription covers costs its share of the 10 USD a month, so the upstream budgets above keep each account to Go's limits of a
-fifth of the month's allowance per 5 hours and half of it per week, also for aliases
-that end up at Go.
+Every budget that matches a request counts. A request goes ahead while no window (`30s`,
+`1m`, `10m`, `1h`, `1d`, …) is used up. Its cost counts once the provider answered,
+against every layer: the cost that OpenRouter, Requesty or OpenCode report, else its
+tokens at the model's price. A cost in the answers of other providers, such as one that
+a relay passes on from its own provider, does not count. A request that OpenCode Go's
+subscription covers costs its share of the 10 USD a month, so the upstream budgets above
+keep each account to Go's limits of a fifth of the month's allowance per 5 hours and
+half of it per week, also for aliases that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
 price that the provider publishes. OpenLux publishes the prices for a key: slopfarm
@@ -304,19 +308,21 @@ provider, and give it an upstream budget and, in its own console, a daily limit 
 key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
-when a tenth of the window is free again, as its oldest spending ages out, so that a
-consumer who waits gets more than one request through. The message names the budget as
-one of the key or of the model requested, never by its pattern. A downstream budget with
-`chars_per_second` throttles instead: requests wait in line and are answered one at a
-time, their text (content, reasoning and tool call arguments) no faster than that pace,
-streamed or whole, until the windows have money again. slopfarm still reads the
-provider's answer at full speed, so the provider never waits. A token is about four
-characters of English.
+when the window takes requests again. A window that is used up stays so until a tenth of
+it is free again, as its oldest spending ages out, so that a consumer who waits gets
+more than one request through; `free_again` under `[budgets]` sets another share for
+downstream and client budgets. An upstream budget takes requests again once any money is
+free. The message names the budget as one of the key or of the model requested, never by
+its pattern. A downstream budget with `chars_per_second` throttles instead: requests
+wait in line and are answered one at a time, their text (content, reasoning and tool
+call arguments) no faster than that pace, streamed or whole, until no window is used up.
+slopfarm still reads the provider's answer at full speed, so the provider never waits. A
+token is about four characters of English.
 
 Requests under way when a budget runs out still finish, so a budget can be exceeded by
 what they cost. Costs are kept in the journal, so budgets survive restarts. The
-dashboard shows the budgets, when a tenth of a used-up window is free again, the prices
-that apply and the multipliers.
+dashboard shows the budgets, when a used-up window takes requests again, the prices that
+apply and the multipliers.
 
 Clients see what is left of their limits at `/v1/quotas`, and each answer tells what is
 left of those that its request counts against in the `RateLimit-Policy` and `RateLimit`

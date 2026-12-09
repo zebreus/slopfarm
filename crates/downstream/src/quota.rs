@@ -41,11 +41,12 @@ pub struct Limit {
     /// Whether requests are refused, or answered slowly, until more of it is free.
     pub used_up: bool,
     /// In how many seconds more of it is free, where known: when the oldest spending in a
-    /// budget's window is older than the window, or when a provider's window resets.
+    /// budget's window is older than the window, or once the window is used up, when it
+    /// takes requests again; when a provider's window resets.
     pub resets_in: Option<u64>,
     /// What a budget allows in its window, in USD.
     pub limit_usd: Option<f64>,
-    /// What is left of that, in USD.
+    /// What is left of that to spend, in USD: nothing while the window is used up.
     pub left_usd: Option<f64>,
     /// The pace that a budget past its limit answers at, in characters per second, where
     /// it does not refuse.

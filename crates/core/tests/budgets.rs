@@ -126,7 +126,7 @@ async fn budgets_refuse_requests_once_used_up() {
     let blocked = json(setup.complete("mock/blocked", false).await).await;
     assert_eq!(
         blocked["error"]["message"],
-        "the budget of mock/blocked, 0 USD per 1m, is used up; a tenth of it is free again in 60 s"
+        "the budget of mock/blocked, 0 USD per 1m, is used up; it takes requests again in 60 s"
     );
     assert_eq!(
         setup.complete("mock/other", false).await.status(),
@@ -263,6 +263,67 @@ async fn budgets_refuse_requests_once_used_up() {
         StatusCode::TOO_MANY_REQUESTS,
         "a target's spending too"
     );
+}
+
+/// In how many seconds a request for the model may try again, if it is refused.
+async fn refused(setup: &Setup<()>, model: &str) -> Option<u64> {
+    let response = setup.complete(model, false).await;
+    match response.status() {
+        StatusCode::OK => None,
+        StatusCode::TOO_MANY_REQUESTS => Some(
+            response.headers()[header::RETRY_AFTER]
+                .to_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        ),
+        status => panic!("{model}: {status}"),
+    }
+}
+
+/// A window that is used up takes requests again once its share is free: `free_again` of
+/// it for a downstream budget, also after a restart, and any money for an upstream one.
+#[tokio::test]
+async fn a_used_up_window_waits_until_its_share_is_free() {
+    let base = serve(provider(false)).await;
+    let config = format!(
+        r#"
+        [providers.mock]
+        base_url = "{base}"
+        [prices]
+        "mock/*small" = {{ input = 40, output = 160 }}
+        "mock/*large" = {{ input = 170, output = 680 }}
+        [budgets]
+        free_again = 0.2
+        [budgets.downstream]
+        "mock/down-*" = {{ "3s" = 1 }}
+        [budgets.upstream]
+        "mock/up-*" = {{ "3s" = 1 }}
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    // 0.20 USD for a small request, and 0.85 for a large one 1.5 s later.
+    for model in ["mock/down-small", "mock/up-small"] {
+        assert_eq!(refused(&setup, model).await, None);
+    }
+    let small = Instant::now();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for model in ["mock/down-large", "mock/up-large"] {
+        assert_eq!(refused(&setup, model).await, None);
+    }
+    // 1.05 of 1 USD: the downstream budget is free again once the large request ages
+    // out, the upstream one once the small one does, 1.5 s earlier.
+    assert_eq!(refused(&setup, "mock/down-small").await, Some(3));
+    let up = refused(&setup, "mock/up-small").await;
+    assert!(matches!(up, Some(1 | 2)), "{up:?}");
+
+    tokio::time::sleep_until((small + Duration::from_millis(3200)).into()).await;
+    assert_eq!(refused(&setup, "mock/up-small").await, None, "0.85 USD");
+    assert!(refused(&setup, "mock/down-small").await.is_some(), "not a fifth free");
+    let dir = setup.dir.clone();
+    setup.records().await;
+    let setup = Setup::new((), dir, &config).await;
+    assert!(refused(&setup, "mock/down-small").await.is_some(), "after a restart");
 }
 
 /// Asks a model as a client; the status and the whole answer.

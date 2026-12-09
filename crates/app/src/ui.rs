@@ -249,7 +249,10 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                             name: window,
                                             part: if limit > 0.0 { spent / limit } else { 1.0 },
                                             amount: format!("{} / {}", usd(spent), usd(limit)),
-                                            when: free_in.map(|seconds| format!("10% free in {}", age(seconds))),
+                                            when: free_in.map(|seconds| match b.free_again {
+                                                0.0 => format!("free in {}", age(seconds)),
+                                                share => format!("{:.0}% free in {}", share * 100.0, age(seconds)),
+                                            }),
                                         }
                                     }
                                 }

@@ -214,10 +214,13 @@ pub struct BudgetRow {
     /// `<provider>/<model>` that answers, `client` the clients.
     pub layer: String,
     /// Each window, such as `1m`, with what was spent in it and its limit, in USD, and in
-    /// how many seconds a tenth of it is free again if it is used up.
+    /// how many seconds it takes requests again if it is used up.
     pub windows: Vec<(String, f64, f64, Option<u64>)>,
     /// The pace past a limit, if the budget throttles instead of refusing.
     pub chars_per_second: Option<f64>,
+    /// The share of its limit that a used-up window waits to be free again; with 0, any
+    /// money that is free will do.
+    pub free_again: f64,
     /// Whether a window is used up.
     pub exceeded: bool,
     /// Whether a throttled request is being answered.
