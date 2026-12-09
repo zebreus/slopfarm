@@ -130,7 +130,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | --- | --- | --- | --- |
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
-| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the messages before the first from the user, such as an agent's system prompt, the same in every turn of a conversation and for conversations that start the same. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
+| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
 | `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
 | `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
@@ -607,9 +607,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   DeepSeek V4.1 Flash: a second conversation with the same system prompt read none of
   its 2,449 tokens from the cache in another session, and 2,432 in the same one. Three
   requests at once in one session were all answered. So slopfarm names one session for
-  the prompts that start with the same tools and messages before the first from the
-  user: the turns of a conversation, its forks and theirs, and the other conversations
-  of an agent with that system prompt.
+  the prompts with the same tools and first message, which every start that it counts as
+  cached has: the turns of a conversation, its forks and theirs, and the other
+  conversations of an agent with that system prompt, also where the agent adds a second
+  system message, as opencode does with each project's instructions. Routing then counts
+  a start as cached at Go only where its session can serve it.
 
 ### OpenLux — [chat completions](https://doc.openlux.ai/en/reference/), [price list](https://api.openlux.ai/api/pricing), [terms](https://www.openlux.ai/policies/terms)
 

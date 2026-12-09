@@ -90,15 +90,26 @@ async fn opencode_gets_one_session_per_start() {
             json!({}),
         ),
         chat(json!([system, user("hi")]), tools),
+        chat(
+            json!([system, {"role": "system", "content": "in project x"}, user("hi")]),
+            json!({}),
+        ),
+        chat(json!([user("hi")]), json!({})),
+        chat(json!([user("else")]), json!({})),
     ];
     for mut request in requests {
         client.stream(&mut request).await.unwrap().count().await;
     }
     let sessions = sessions.lock().unwrap();
     assert_eq!(sessions[0], sessions[1], "later turns of a conversation");
-    assert_eq!(sessions[0], sessions[2], "another conversation that starts the same");
+    assert_eq!(
+        sessions[0], sessions[2],
+        "another conversation that starts the same, whatever its prompt_cache_key"
+    );
     assert_ne!(sessions[0], sessions[3], "another system prompt");
     assert_ne!(sessions[0], sessions[4], "other tools");
+    assert_eq!(sessions[0], sessions[5], "a second system message, as for a project");
+    assert_ne!(sessions[6], sessions[7], "conversations without a system prompt");
 }
 
 #[tokio::test]

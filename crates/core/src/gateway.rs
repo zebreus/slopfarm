@@ -697,10 +697,11 @@ impl<E: Emulate> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
     async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
-        // What the consumer sent, before routing changes it.
-        let sent = (self.journal.keeps_bodies())
-            .then(|| serde_json::to_vec(&request).ok())
-            .flatten();
+        // What the consumer sent, before routing changes it: what a provider has cached of
+        // the prompt depends on the request as it came.
+        let sent = serde_json::to_value(&request).expect("wire types always serialize");
+        let (starts, tokens) = (prefixes::starts(&sent), prefixes::tokens(&sent));
+        let sent = (self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes());
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();
         let forward_usage = stream && stream_options.as_ref().and_then(|o| o.include_usage) == Some(true);
@@ -734,9 +735,6 @@ impl<E: Emulate> Generate<E> for Gateway {
             },
             sent,
         );
-        // What a provider has cached of the prompt depends on the request as it came,
-        // before slopfarm changes it.
-        let starts = prefixes::starts(&request);
         let prepared = async {
             permit(caller.as_ref(), &model)?;
             if request.choices() > MAX_CHOICES {
@@ -751,7 +749,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                     let asked = request.take_reasoning();
                     let budgeted = self.budgeted(caller.as_deref());
                     (
-                        router.route(&request, &starts, asked.clone().flatten(), budgeted)?,
+                        router.route(&request, tokens, &starts, asked.clone().flatten(), budgeted)?,
                         asked,
                     )
                 }

@@ -14,7 +14,6 @@ use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
 use slopfarm_types::Value;
 
 use crate::bodies::Place;
@@ -60,10 +59,7 @@ pub(crate) struct Start {
 }
 
 /// The starts of a request's prompt, the shortest first; none without messages.
-pub(crate) fn starts(request: &impl Serialize) -> Vec<Start> {
-    let Ok(request) = serde_json::to_value(request) else {
-        return Vec::new();
-    };
+pub(crate) fn starts(request: &Value) -> Vec<Start> {
     let Some(messages) = request["messages"].as_array() else {
         return Vec::new();
     };
@@ -82,7 +78,7 @@ pub(crate) fn starts(request: &impl Serialize) -> Vec<Start> {
         .collect()
 }
 
-/// The starts of the prompts that each target answered lately, by `<provider>/<model>`
+/// The starts of the prompts that each target took lately, by `<provider>/<model>`
 /// and hash.
 #[derive(Debug, Default)]
 pub(crate) struct Prefixes(Mutex<HashMap<String, HashMap<u64, Cached>>>);
@@ -90,22 +86,22 @@ pub(crate) struct Prefixes(Mutex<HashMap<String, HashMap<u64, Cached>>>);
 /// A start that a target likely has cached.
 #[derive(Debug)]
 struct Cached {
-    /// When the last prompt that had it was answered.
+    /// When a target last took a prompt that had it.
     at: SystemTime,
     /// Whether a later prompt went on from it.
     continued: bool,
 }
 
 impl Prefixes {
-    /// What the targets likely have cached, from the requests that they answered in the
-    /// last 5 minutes as the journal keeps them: nothing where it keeps no bodies.
+    /// What the targets likely have cached, from the requests that they took in the last
+    /// 5 minutes as the journal keeps them: nothing where it keeps no bodies.
     pub(crate) async fn load(store: &Store, now: SystemTime) -> Self {
         let prefixes = Self::default();
-        let answered = (store.answered(now - LIFE).await).unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot read the requests answered lately");
+        let taken = (store.taken(now - LIFE).await).unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the requests taken lately");
             Vec::new()
         });
-        for (request, at, target) in answered {
+        for (request, at, target) in taken {
             let sent = Place {
                 request,
                 attempt: 0,
@@ -120,7 +116,7 @@ impl Prefixes {
         prefixes
     }
 
-    /// Notes that a target answered a prompt with these starts.
+    /// Notes that a target took a prompt with these starts: it answered, or began to.
     pub(crate) fn note(&self, target: &str, starts: &[Start], now: SystemTime) {
         let Some(last) = starts.last().filter(|last| last.tokens >= CACHEABLE) else {
             return;

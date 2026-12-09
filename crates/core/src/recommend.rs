@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort};
 use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Wire};
@@ -42,7 +42,7 @@ use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, Routed, Target, advertise, input, media};
 use crate::journal::Store;
 use crate::lists::Lists;
-use crate::prefixes::{Prefixes, Start, tokens};
+use crate::prefixes::{Prefixes, Start};
 use crate::pricing::{Prices, plan_share};
 use crate::quota::Quotas;
 
@@ -567,11 +567,6 @@ fn rank<'a>(
     ranked
 }
 
-/// About how many tokens of input a request takes.
-fn input_tokens(request: &impl Serialize) -> u64 {
-    serde_json::to_value(request).map_or(0, |value| tokens(&value))
-}
-
 /// A routing model, for the gateway and the dashboard.
 #[derive(Debug, Clone)]
 pub struct Recommender(Arc<Inner>);
@@ -694,17 +689,17 @@ impl Recommender {
         (catalog.candidates.iter()).filter(move |c| !budgeted || self.countable(c))
     }
 
-    /// The targets to try for a request with these starts that asks for an effort, or for
-    /// none, in order.
+    /// The targets to try for a request of about `tokens` of input with these starts that
+    /// asks for an effort, or for none, in order.
     pub(crate) fn route(
         &self,
         request: &impl Wire,
+        tokens: u64,
         starts: &[Start],
         asked: Option<ReasoningEffort>,
         budgeted: bool,
     ) -> Result<Vec<Target>, Error> {
         let name = self.0.model.name();
-        let tokens = input_tokens(request);
         if tokens > MAX_INPUT_TOKENS {
             let mut error = Error::bad_request(format!(
                 "the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}"
@@ -1676,7 +1671,7 @@ mod tests {
             {"role": "user", "content": "äöü"},
         ]});
         // 1,000 for the text, 1,600 for the image, 3 for the umlauts, and a few for names.
-        let tokens = input_tokens(&request);
+        let tokens = crate::prefixes::tokens(&request);
         assert!((2603..2620).contains(&tokens), "{tokens}");
     }
 }

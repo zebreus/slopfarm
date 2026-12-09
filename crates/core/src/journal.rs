@@ -334,22 +334,23 @@ impl Store {
         Ok(records)
     }
 
-    /// The requests that a target answered since then, oldest first: their IDs, when
-    /// they came and the targets, as `<provider>/<model>`.
-    pub(crate) async fn answered(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String)>, turso::Error> {
+    /// The requests that a target took since then, oldest first: those it answered and
+    /// streams that began, also where the consumer went away or the stream broke. Their
+    /// IDs, when they came and the targets, as `<provider>/<model>`.
+    pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String)>, turso::Error> {
         let conn = self.connect()?;
         let mut rows = conn
             .query(
-                "SELECT id, at, provider || '/' || upstream_model FROM requests WHERE at >= ?1 AND status = 200 \
-                 ORDER BY at",
+                "SELECT id, at, provider || '/' || upstream_model FROM requests \
+                 WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at",
                 (millis(since),),
             )
             .await?;
-        let mut answered = Vec::new();
+        let mut taken = Vec::new();
         while let Some(row) = rows.next().await? {
-            answered.push((row.get(0)?, time(row.get(1)?), row.get(2)?));
+            taken.push((row.get(0)?, time(row.get(1)?), row.get(2)?));
         }
-        Ok(answered)
+        Ok(taken)
     }
 
     /// The providers that a request went to, in order, without their bodies.
@@ -1032,5 +1033,39 @@ mod tests {
         );
         assert_eq!(kept(ids[1]).await, (1, "{\"from\": \"consumer\"}".into()));
         assert_eq!(store.body_usage().await.unwrap().requests, 1);
+    }
+
+    /// The requests whose prompts a target took, and so likely cached: those it answered,
+    /// and streams that began, also where the consumer went away or the stream broke.
+    #[tokio::test]
+    async fn the_requests_that_a_target_took_are_read_back() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let retention = Retention {
+            records: None,
+            bodies: Duration::ZERO,
+            body_limit: 0,
+        };
+        let (journal, writer) = store.journal(retention).unwrap();
+        let now = SystemTime::now();
+        let began = Some(Duration::from_millis(300));
+        for (model, status, ttft) in [("answered", 200, None), ("left", 499, began), ("broke", 502, began)]
+            .into_iter()
+            .chain([("refused", 429, None), ("never began", 499, None)])
+        {
+            let record = Record {
+                upstream_model: model.into(),
+                status,
+                stream: ttft.is_some(),
+                ttft,
+                ..record(now, "m")
+            };
+            journal.record(record, Trail::default());
+        }
+        drop(journal);
+        writer.await;
+        let taken = store.taken(now - Duration::from_secs(1)).await.unwrap();
+        let targets: Vec<_> = taken.iter().map(|(_, _, target)| target.as_str()).collect();
+        assert_eq!(targets, ["p/answered", "p/left", "p/broke"]);
     }
 }

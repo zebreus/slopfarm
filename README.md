@@ -468,23 +468,24 @@ Anthropic's caches keep. A start counts as cached for 5 minutes after the last p
 that had it, the shortest common life of a prompt cache; MiniMax keeps its cache longer.
 It counts for the account that answered; other accounts of a provider share a cache only
 for some models. OpenCode caches by the session that a request names, and slopfarm names
-the same session for prompts that start with the same tools and messages before the
-first from the user. slopfarm keeps the starts in memory, and at start reads them back
-from the requests answered in the last 5 minutes, if it keeps their bodies
-(`keep_days_body`). A request goes to the model whose provider has the longest start of
-it cached, unless the model cannot answer, or is paid by use while one on a plan can
-answer again. Where several have that start, the pick is among them. So a conversation
-keeps its model while its start is cached, and requests from any client that start the
-same, such as the conversations of an agent with one system prompt and set of tools, go
-to the same model and read that start from the cache. The load moves between models and
-accounts at a pick, and the cost decides only there. An agent's compaction that rewrites
-a conversation, as opencode's and Pi's do, keeps the model while its system prompt is
-cached; opencode's summary request repeats the conversation, and Hermes keeps its first
-exchange. Models past a limit their provider reports, past an upstream budget or cooling
-down come last, and are skipped like the targets of an alias. A request with images,
-audio or files goes only to the models that take them, even where another has its start
-cached. Without one, the request gets `400` with `code: "unsupported_feature"` and the
-medium in `param`, such as `images`.
+the same session for prompts with the same tools and first message, which every start
+has, so that prompts that share a start share the session. slopfarm keeps the starts in
+memory, and at start reads them back from the requests of the last 5 minutes that were
+answered or began to stream, if it keeps their bodies (`keep_days_body`). A request goes
+to the model whose provider has the longest start of it cached, unless the model cannot
+answer, or is paid by use while one on a plan can answer again. Where several have that
+start, the pick is among them. So a conversation keeps its model while its start is
+cached, and requests from any client that start the same, such as the conversations of
+an agent with one system prompt and set of tools, go to the same model and read that
+start from the cache. The load moves between models and accounts at a pick, and the cost
+decides only there. An agent's compaction that rewrites a conversation, as opencode's
+and Pi's do, keeps the model while its system prompt is cached; opencode's summary
+request repeats the conversation, and Hermes keeps its first exchange. Models past a
+limit their provider reports, past an upstream budget or cooling down come last, and are
+skipped like the targets of an alias. A request with images, audio or files goes only to
+the models that take them, even where another has its start cached. Without one, the
+request gets `400` with `code: "unsupported_feature"` and the medium in `param`, such as
+`images`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
