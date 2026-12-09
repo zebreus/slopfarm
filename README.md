@@ -101,7 +101,7 @@ is not found there, since it looks like base64 data. A password or token that ho
 key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole. But when a value is
 just a key after lowercase words, which may hold digits, the words stay visible, such as
 `my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named `name`, `id`, `url`, `data`
-or `file_data`, or ending in `_id`, are not searched, nor data URLs, the property names
+or `file_data`, or ending in `_id`, are not searched, nor base64 data URLs, the property names
 that a JSON schema requires, its `$ref` and its `pattern`. They hold names, ids, URLs of
 images and data, which the provider must find or fetch as they are. The rest of a
 schema, such as descriptions and defaults, is searched.

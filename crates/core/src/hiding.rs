@@ -515,19 +515,18 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
         shared(u8::is_ascii_lowercase),
         shared(u8::is_ascii_uppercase),
     );
-    // An escape, such as `\n` or `\u00fc` in JSON text, stays one: the characters of an
-    // escape still to come.
+    // A `\u` escape of JSON text, such as `\u00fc`, is not undone and stays one: the
+    // characters of the escape still to come.
     let mut escape = 0u8;
     secret
-        .chars()
+        .char_indices()
         .zip(stream)
-        .map(|(c, byte)| {
+        .map(|((at, c), byte)| {
+            if escape == 0 && secret[at..].starts_with("\\u") {
+                escape = 6;
+            }
             let escaped = escape > 0;
-            escape = match (escape, c) {
-                (0, '\\') => 1,
-                (1, 'u') => 4,
-                (rest, _) => rest.saturating_sub(1),
-            };
+            escape = escape.saturating_sub(1);
             match kind.spelling {
                 Of(alphabet) => pick(alphabet, byte),
                 Shape if escaped => c,
@@ -577,6 +576,8 @@ impl Unescaped {
                 (b'\\', Some(b'n')) => b'\n',
                 (b'\\', Some(b'r')) => b'\r',
                 (b'\\', Some(b't')) => b'\t',
+                (b'\\', Some(b'b')) => 0x08,
+                (b'\\', Some(b'f')) => 0x0c,
                 (b'\\', Some(&quoted @ (b'"' | b'\\' | b'/'))) => quoted,
                 _ => {
                     read.bytes.push(byte);
@@ -620,6 +621,8 @@ fn respell(spelled: &str, placeholder: &str) -> String {
                 '\n' => 'n',
                 '\r' => 'r',
                 '\t' => 't',
+                '\x08' => 'b',
+                '\x0c' => 'f',
                 c => c,
             });
         } else {
@@ -711,11 +714,11 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
     }
 }
 
-/// Whether a text is a data URL, such as `data:image/png;base64,…`.
+/// Whether a text is a base64 data URL, such as `data:image/png;base64,…`.
 fn data_url(text: &str) -> bool {
     text.strip_prefix("data:")
         .and_then(|rest| rest.split_once(','))
-        .is_some_and(|(media, _)| !media.contains(char::is_whitespace))
+        .is_some_and(|(media, _)| media.ends_with(";base64") && !media.contains(char::is_whitespace))
 }
 
 /// Appends text to the string at a path, making the path if needed.
@@ -1149,6 +1152,19 @@ mod tests {
                 "{secret} became {placeholder}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_placeholder_keeps_only_unicode_escapes() {
+        let secrets = secrets().await;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, b"key");
+        let shaped = secrets.kinds.iter().find(|k| matches!(k.spelling, Shape)).unwrap();
+        let placeholder = derive(&key, shaped, r"Gr\u00fcn\Passw0rd\Secret");
+        assert!(placeholder.contains(r"\u00fc"), "{placeholder}");
+        assert!(
+            !placeholder.contains(r"\P") && !placeholder.contains(r"\S"),
+            "{placeholder}"
+        );
     }
 
     #[tokio::test]
@@ -1641,6 +1657,7 @@ mod tests {
         for text in [
             format!("data: {{\"token\": \"{token}\"}}\n\ndata: [DONE]\n"),
             format!("data:\n  GITHUB_TOKEN: {token}\n"),
+            format!("data:{{\"id\":\"x\",\"token\":\"{token}\"}}"),
         ] {
             let mut value = json!({"role": "tool", "content": text});
             secrets.hide_value(&mut value, &mut Hidden::default());
@@ -1710,6 +1727,7 @@ mod tests {
         for arguments in [
             r#"{"command": "psql postgres://app:Gr\u00fcnPassw0rd@db/app"}"#,
             r#"{"content": "X=1\nDB_PASSWORD=Bl\u00e4ttchen2024\n"}"#,
+            r#"{"content": "X=1\nDB_PASSWORD=Bl\bttchen2024\f"}"#,
         ] {
             let mut hidden = Hidden::default();
             let mut sent = json!(arguments);
