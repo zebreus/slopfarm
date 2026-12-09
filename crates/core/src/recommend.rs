@@ -722,19 +722,14 @@ impl Recommender {
         self.0.shared.preference
     }
 
-    /// Its entry in the model list, with the input it takes: the tokens, and once the
-    /// candidates are worked out, the media that some of them take.
-    pub(crate) fn listed(&self) -> Model {
+    /// Its entry in the model list, with the input it takes: the tokens, and the media that
+    /// some of its candidates take.
+    pub(crate) async fn listed(&self) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
-        let build = |_| {
-            let this = self.clone();
-            async move { this.build().await }
-        };
-        if let Some((_, catalog)) = self.0.catalog.get(build).value {
-            let candidates: Vec<_> = catalog.candidates.iter().filter_map(|c| self.capabilities(c)).collect();
-            advertise(&mut model, &candidates);
-        }
+        let (_, catalog) = self.catalog().await;
+        let candidates: Vec<_> = catalog.candidates.iter().filter_map(|c| self.capabilities(c)).collect();
+        advertise(&mut model, &candidates);
         model
     }
 

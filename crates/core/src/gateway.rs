@@ -1155,13 +1155,14 @@ impl Service for Gateway {
                 })
             });
         let named = (self.aliases.keys())
-            .filter(|alias| !routing_only && !alias.contains('*'))
+            .filter(|alias| !alias.contains('*'))
             .map(|alias| Model::new(alias, "slopfarm"));
-        let mut aliases: Vec<_> = expanded.chain(named).collect();
-        for alias in &mut aliases {
-            self.describe(alias).await;
-        }
-        let aliases = aliases.into_iter().chain(self.routers.iter().map(Recommender::listed));
+        let mut aliases: Vec<_> = (expanded.chain(named))
+            .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
+            .collect();
+        join_all(aliases.iter_mut().map(|alias| self.describe(alias))).await;
+        let routers = join_all(self.routers.iter().map(Recommender::listed)).await;
+        let aliases = aliases.into_iter().chain(routers);
         // Internal clients also see each provider's models under `internal/`.
         let internal = caller.as_ref().is_some_and(|c| c.internal);
         let direct: Vec<_> = (listed.iter())
@@ -1183,7 +1184,7 @@ impl Service for Gateway {
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
         permit(caller.as_ref(), &id)?;
         if let Some(router) = self.router(&id) {
-            return Ok(router.listed());
+            return Ok(router.listed().await);
         }
         let mut model = match self.aliases.contains_key(&id) {
             true => Model::new(id, "slopfarm"),

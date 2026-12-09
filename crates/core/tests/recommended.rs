@@ -776,6 +776,9 @@ async fn the_model_list_has_it() {
     let list = json(get("/v1/models").await).await;
     let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
     assert_eq!(listed.unwrap()["context_length"], 350_000);
+    // Before the first request, with the input that its candidates take.
+    let input = &listed.unwrap()["architecture"]["input_modalities"];
+    assert!(input.as_array().unwrap().contains(&"image".into()), "{input}");
     let model = json(get("/v1/models/slopfarm/recommended-option").await).await;
     assert_eq!(model["owned_by"], "slopfarm");
 
