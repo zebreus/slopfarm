@@ -1,8 +1,9 @@
 //! What the gateway reports to OpenTelemetry: metrics of each request and each attempt,
 //! the tokens and costs of answers, and the budgets and the cooldowns when metrics are
-//! collected; a trace of each request with a span for each attempt, which its log line
-//! carries. The Grafana dashboard queries the metrics by their names in Prometheus. A
-//! binary of its own, since the instruments come from the global providers.
+//! collected; a trace of each request with an inference span of the GenAI conventions for
+//! each attempt, which its log line carries. The Grafana dashboard queries the metrics by
+//! their names in Prometheus. A binary of its own, since the instruments come from the
+//! global providers.
 
 mod common;
 
@@ -93,18 +94,34 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         "{cooling:?}"
     );
 
-    let spans = spans.get_finished_spans().unwrap();
-    let request = spans.iter().find(|span| span.span_kind == SpanKind::Server).unwrap();
+    // The request's span has what the consumer asked and what its budgets count; each
+    // provider's span is an inference span of the GenAI conventions, with what it cost.
+    let finished = spans.get_finished_spans().unwrap();
+    let request = finished.iter().find(|span| span.span_kind == SpanKind::Server).unwrap();
     assert_eq!(request.name, "/chat/completions smart");
-    let attributes = "charged=2 client=agent completion_tokens=500000 cost=2 model=smart prompt_tokens=1000000 \
-                      provider=mock status=200 stream=false throttled=false upstream_model=m";
+    let attributes = "charged=2 client=agent model=smart status=200 stream=false throttled=false";
     assert_eq!(label(request.attributes.iter()), attributes);
-    let attempts: Vec<_> = (spans.iter())
+    let attempts: Vec<_> = (finished.iter())
         .filter(|span| span.parent_span_id == request.span_context.span_id())
         .inspect(|span| assert!(request.start_time <= span.start_time && span.end_time <= request.end_time))
-        .map(|span| (span.name.as_ref(), matches!(span.status, Status::Error { .. })))
+        .inspect(|span| assert_eq!((span.name.as_ref(), &span.span_kind), ("chat m", &SpanKind::Client)))
+        .map(|span| {
+            (
+                label(span.attributes.iter()),
+                matches!(span.status, Status::Error { .. }),
+            )
+        })
         .collect();
-    assert_eq!(attempts, [("broken/m", true), ("mock/m", false)]);
+    let chat = "gen_ai.operation.name=chat gen_ai.provider.name";
+    let answered = "gen_ai.request.model=m gen_ai.response.id=up gen_ai.response.model=m \
+                    gen_ai.usage.input_tokens=1000000 gen_ai.usage.output_tokens=500000";
+    assert_eq!(
+        attempts,
+        [
+            (format!("error.type=500 {chat}=broken gen_ai.request.model=m"), true),
+            (format!("cost=2 {chat}=mock {answered}"), false),
+        ]
+    );
     let logs = logs.get_emitted_logs().unwrap();
     let line = (logs.iter())
         .find(|log| log.record.body() == Some(&AnyValue::from("/chat/completions 200")))
@@ -116,6 +133,13 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     // plan whose windows slopfarm sizes for the points it used: 6 of the week, where 1.2 USD
     // at its share of the plan, 0.45, expect 4.269 of the 12.65 USD that a week holds.
     text(setup.chat(Some(&setup.key("agent")), "smart", true).await).await;
+    let finished = spans.get_finished_spans().unwrap();
+    let streamed = (finished.iter().rev())
+        .find(|span| span.span_kind == SpanKind::Client)
+        .unwrap();
+    let streamed = label(streamed.attributes.iter());
+    assert!(streamed.contains("gen_ai.request.stream=true"), "{streamed}");
+    assert!(streamed.contains("gen_ai.response.time_to_first_chunk="), "{streamed}");
     text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
     let counted = async {
         while setup.limits.status().await.iter().all(|p| p.points.is_empty()) {

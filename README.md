@@ -584,14 +584,33 @@ keeps as structured metadata: client, model, provider, upstream_model, stream, s
 error, prompt_tokens, completion_tokens, cost, charged, throttled, ttft_ms and
 duration_ms; `{service_name="slopfarm"} | status >= 500` finds the failures.
 
-Each request leaves a trace: a span named after the endpoint and the model as
-requested, such as `/chat/completions smart`, with the fields of its log line, and in it
-a span for each provider that the request went to, named `<provider>/<model>`, with its
-status, error, effort and cost. A failed attempt has the status error, and so does a
-request that failed with a 5xx; refusals, such as past a budget, do not. The log line of
-the request carries its trace, so Grafana links one to the other. In Tempo,
+Each request leaves a trace. The span kind tells the two sides apart:
+
+- The request's span, of kind server, is the downstream side: the request as the
+  consumer made it. It is named after the endpoint and the model as requested, such as
+  `/chat/completions smart`. It carries the client, the model, stream, status, error,
+  throttled, and `charged`: what the request counts against the budgets of the model
+  and of the client.
+- In it, a span of kind client for each provider that the request went to is the
+  upstream side. These are inference spans of OpenTelemetry's
+  [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)
+  (v0.1.0, still in development). They are named after the operation and the provider's
+  model, such as `chat MiniMax-M4`, and carry `gen_ai.provider.name`,
+  `gen_ai.request.model`, the effort as `gen_ai.request.reasoning.level`, the answer's
+  `gen_ai.response.id` and `gen_ai.response.model`, its tokens as `gen_ai.usage.*`, and
+  for streams `gen_ai.request.stream` and `gen_ai.response.time_to_first_chunk`. Their
+  `cost` is what the provider cost, which counts against its upstream budgets; the
+  conventions have no attributes for costs.
+
+Only the provider spans carry `gen_ai.*`, so tools that read the conventions count
+each call once. A failed attempt has the status error and its HTTP status as
+`error.type`. A request that failed with a 5xx has the status error too; refusals, such
+as past a budget, do not. The log line of the request carries its trace, so Grafana
+links one to the other. In Tempo,
 `{resource.service.name="slopfarm" && kind = server && status = error}` finds the
 failed requests; without `kind = server`, also those that a fallback saved.
+`{kind = client && span.gen_ai.provider.name = "minimax"}` finds the calls to a
+provider.
 
 [`grafana/slopfarm.json`](grafana/slopfarm.json) is a dashboard of all three: the
 requests, failures, tokens and cost of the time range; requests by model and status,

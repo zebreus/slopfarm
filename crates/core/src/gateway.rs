@@ -917,6 +917,9 @@ impl Gateway {
             None => request,
         };
         let upstream_streams = plan.upstream_streams(stream);
+        if upstream_streams {
+            ticket.streams();
+        }
         // A stream ends with the usage, to record it; it is hidden again if the consumer
         // did not ask.
         let usage_at_end = upstream_streams && capabilities.supports(Feature::StreamUsage);

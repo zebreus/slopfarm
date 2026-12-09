@@ -88,7 +88,7 @@ impl Ticket {
         routed: Option<Routed>,
         watching: Option<Watching>,
     ) -> Option<Tape> {
-        self.trail.attempts.push(Attempt {
+        let attempt = Attempt {
             provider: provider.clone(),
             model: model.to_owned(),
             effort: effort.map(ToString::to_string),
@@ -98,8 +98,9 @@ impl Ticket {
             cost: None,
             charged: None,
             exchanges: Vec::new(),
-        });
-        self.trace.attempt(format!("{provider}/{model}"));
+        };
+        self.trace.attempt(&attempt);
+        self.trail.attempts.push(attempt);
         self.pricing = pricing;
         self.routed = routed;
         self.watching = watching;
@@ -108,16 +109,24 @@ impl Ticket {
         tape
     }
 
+    /// Notes that the provider of the attempt in progress streams its answer.
+    pub(crate) fn streams(&mut self) {
+        self.trace.streams();
+    }
+
     /// Notes that the attempt in progress failed.
     pub(crate) fn fail(&mut self, error: &Error) {
         self.close(Err(error));
     }
 
     /// Ends the attempt in progress, if one is: a stream when it ends, or when the consumer
-    /// went away, which says nothing about the target.
+    /// went away, which says nothing about the target. The record holds what the attempt
+    /// answered until the request ends.
     fn close(&mut self, result: Result<(), &Error>) {
         self.watching = None;
-        let (Some((started, tape)), Some(attempt)) = (self.trying.take(), self.trail.attempts.last_mut()) else {
+        let (Some((started, tape)), Some(attempt), Some(record)) =
+            (self.trying.take(), self.trail.attempts.last_mut(), &self.record)
+        else {
             return;
         };
         attempt.duration = started.elapsed();
@@ -125,7 +134,7 @@ impl Ticket {
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
-        self.trace.close(attempt);
+        self.trace.close(attempt, record);
         if attempt.status != http_499().as_u16() {
             let target = format!("{}/{}", attempt.provider, attempt.model);
             self.cooldowns.note(&target, result, SystemTime::now());
@@ -145,7 +154,8 @@ impl Ticket {
     pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
         if let Some(record) = &mut self.record {
             if record.response_id.is_none() && !answer.id().is_empty() {
-                record.response_id = Some(answer.id().to_owned());
+                let id = record.response_id.insert(answer.id().to_owned());
+                self.trace.answered(id, answer.model_mut());
             }
             if record.stream
                 && record.ttft.is_none()
