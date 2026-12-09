@@ -110,10 +110,13 @@ as the arguments of a tool call, is read with its escapes undone, so the secrets
 Most kinds find a secret by its shape, such as `ghp_` and 36 letters and digits. Others
 find it by the words around it, such as `DB_PASSWORD=` or `postgres://app:…@`. Once
 found, a secret is hidden wherever it appears, in the same request and in later ones,
-also where nothing around it tells that it is one: the model often repeats a secret
-that it read, in its answer or in a command. A secret has at least 8 characters.
-Shorter values, such as `dev` in `postgres://app:dev@db`, stay, since their
-placeholders would be in ordinary words.
+also where nothing around it tells that it is one: the model often repeats a secret that
+it read, in its answer or in a command. A secret has at least 8 characters. Shorter
+values, such as `dev` in `postgres://app:dev@db`, stay, since their placeholders would
+be in ordinary words. So do words, letters in one case or capitalized, such as
+`password` in `http://user:password@proxy`: hidden, the word would change wherever it
+appears, also in the descriptions of tools. What the database remembers that is no
+secret by these rules, slopfarm forgets at start; every secret keeps its placeholder.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random

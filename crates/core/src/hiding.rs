@@ -88,8 +88,8 @@ struct KindSpec {
     allowlist: Vec<String>,
 }
 
-/// The least length of a secret, in bytes. Shorter ones, and their placeholders, are in
-/// ordinary words.
+/// The least length of a secret, in characters. Shorter ones, and their placeholders, are
+/// in ordinary words.
 const LEAST: usize = 8;
 
 /// A secret in a text: where it is, the kind that found it, and its pieces in it
@@ -258,6 +258,15 @@ impl Store {
         Ok(placeholders)
     }
 
+    /// Forgets placeholders, of values that are no secrets.
+    async fn forget(&self, placeholders: impl IntoIterator<Item = &String>) -> Result<(), turso::Error> {
+        let conn = self.connect()?;
+        for placeholder in placeholders {
+            (conn.execute("DELETE FROM secrets WHERE placeholder = ?1", (placeholder.as_str(),))).await?;
+        }
+        Ok(())
+    }
+
     /// Remembers a placeholder and the secret it hides.
     async fn remember(&self, kind: &str, placeholder: &str, secret: &str) -> Result<(), turso::Error> {
         self.connect()?
@@ -275,22 +284,37 @@ impl Store {
 pub(crate) struct Hidden(HashMap<String, String>);
 
 impl Secrets {
-    /// The key and the placeholders made so far, from the database.
+    /// The key and the placeholders made so far, from the database. What it remembers
+    /// that may be no secret by the rules, such as a word, it forgets; every secret keeps
+    /// its placeholder.
     pub(crate) async fn load(store: Store) -> Result<Self, turso::Error> {
         let key = store.hiding_key().await?;
-        let mut known = Known::default();
-        for (placeholder, secret) in store.placeholders().await? {
-            known.insert(placeholder, secret);
-        }
         let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
-        Ok(Self {
+        let mut secrets = Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()),
             kinds: catalog.kind.into_iter().map(Kind::new).collect(),
             allowlist: catalog.allowlist.regexes.iter().map(|r| compile(r)).collect(),
             stopwords: catalog.allowlist.stopwords,
-            known: RwLock::new(known),
+            known: RwLock::default(),
             store,
-        })
+        };
+        let (kept, forgotten): (Vec<_>, Vec<_>) =
+            (secrets.store.placeholders().await?.into_iter()).partition(|(_, secret)| secrets.may_be_secret(secret));
+        if !forgotten.is_empty() {
+            tracing::info!(
+                count = forgotten.len(),
+                "forgetting remembered values that are no secrets"
+            );
+            secrets
+                .store
+                .forget(forgotten.iter().map(|(placeholder, _)| placeholder))
+                .await?;
+        }
+        let known = secrets.known.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for (placeholder, secret) in kept {
+            known.insert(placeholder, secret);
+        }
+        Ok(secrets)
     }
 
     /// Replaces the secrets in a request by their placeholders.
@@ -403,7 +427,7 @@ impl Secrets {
             let secret: String = (pieces.iter())
                 .map(|piece| String::from_utf8_lossy(&read.bytes[piece.clone()]))
                 .collect();
-            let counts = kind.is_none_or(|kind| secret.len() >= LEAST && self.is_secret(kind, &secret));
+            let counts = kind.is_none_or(|kind| self.is_secret(kind, &secret));
             if free && counts {
                 parts.retain(|((other, ..), _)| !overlaps(other));
                 let pieces = (pieces.iter())
@@ -419,15 +443,20 @@ impl Secrets {
     /// Whether a value that a kind found is a secret rather than, say, a number or the
     /// name of a variable.
     fn is_secret(&self, kind: &Kind, secret: &str) -> bool {
-        let lower = secret.to_ascii_lowercase();
-        secret.bytes().any(|b| b.is_ascii_alphabetic())
+        self.may_be_secret(secret)
             && kind.entropy.is_none_or(|least| entropy(secret) >= least)
-            && !self
-                .allowlist
-                .iter()
-                .chain(&kind.allowlist)
-                .any(|r| r.is_match(secret.as_bytes()))
-            && !self.stopwords.iter().any(|word| lower.contains(word.as_str()))
+            && !kind.allowlist.iter().any(|r| r.is_match(secret.as_bytes()))
+    }
+
+    /// Whether a value may be a secret, whatever kind finds it: one of at least 8
+    /// characters with a letter, that is no word and on no list of values that are none.
+    fn may_be_secret(&self, secret: &str) -> bool {
+        let lower = secret.to_ascii_lowercase();
+        secret.chars().count() >= LEAST
+            && secret.chars().any(char::is_alphabetic)
+            && !word(secret)
+            && !self.allowlist.iter().any(|r| r.is_match(secret.as_bytes()))
+            && !self.stopwords.iter().any(|stopword| lower.contains(stopword.as_str()))
     }
 
     /// The placeholder of a secret, which the database remembers: its pieces replaced,
@@ -525,6 +554,14 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Whether a value is a word: letters in one case, or capitalized, such as `password`,
+/// `Sunshine` or `CHANGEME`. As a password it is weak, and hiding it would change the word
+/// wherever it appears, as in the descriptions of tools.
+fn word(value: &str) -> bool {
+    let rest = || value.chars().skip(1);
+    value.chars().all(char::is_alphabetic) && (rest().all(char::is_lowercase) || rest().all(char::is_uppercase))
 }
 
 /// The Shannon entropy of a text, in bits per character.
@@ -1696,18 +1733,44 @@ mod tests {
         }
     }
 
+    /// Short values and words are no secrets, such as the example password of a URL in a
+    /// tool result, seen live: hidden wherever it appears, the word `password` changed.
     #[tokio::test]
-    async fn short_values_are_no_secrets() {
+    async fn short_values_and_words_are_no_secrets() {
         let secrets = secrets().await;
         for text in [
             "postgres://app:dev@db/app",
             "curl -u admin:root https://example.com",
             "machine example.com login me password pass\n",
+            "HTTPS_PROXY=http://user:password@proxy:3128",
+            "postgres://postgres:Postgres@db/app",
+            "curl -u admin:CHANGEME https://example.com",
+            "machine example.com login me password sunshine\n",
         ] {
             let mut hidden = Hidden::default();
             assert!(!secrets.hide_value(&mut json!(text), &mut hidden), "{text}");
             assert!(hidden.is_empty(), "an answer of ordinary words stays: {text}");
         }
+        // Letters in mixed case may be random.
+        assert!(secrets.hide_value(&mut json!("postgres://app:xKqPzRmTvB@db/app"), &mut Hidden::default()));
+    }
+
+    /// What the database remembers that is no secret by the rules, such as a word, is
+    /// forgotten at start; every secret keeps its placeholder.
+    #[tokio::test]
+    async fn remembered_words_are_forgotten_at_start() {
+        let store = Store::open(&crate::temp_dir().join("journal.db")).await.unwrap();
+        store.remember("url_password", "cmmfrdot", "password").await.unwrap();
+        store
+            .remember("url_password", "Qw7rTy2uIo", "Xk9qPz2mWv")
+            .await
+            .unwrap();
+        let secrets = Secrets::load(store.clone()).await.unwrap();
+        let mut text = json!("the password is Xk9qPz2mWv");
+        secrets.hide_value(&mut text, &mut Hidden::default());
+        assert_eq!(text, "the password is Qw7rTy2uIo");
+        let left = store.placeholders().await.unwrap();
+        assert_eq!(left, [("Qw7rTy2uIo".to_owned(), "Xk9qPz2mWv".to_owned())]);
     }
 
     #[tokio::test]
