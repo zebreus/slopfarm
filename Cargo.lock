@@ -4088,6 +4088,7 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "serde_with",
  "slopfarm-types",
  "tokio",
  "tower",

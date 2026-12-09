@@ -308,7 +308,10 @@ async fn a_client_budget_counts_its_requests() {
     }
     let (status, body) = ask(&setup, "guest", "mock/free").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(body.contains("the budget of guest, 1 USD per 1m, is used up"), "{body}");
+    assert!(
+        body.contains("the budget of the key, 1 USD per 1m, is used up"),
+        "{body}"
+    );
     assert_eq!(ask(&setup, "me", "mock/c").await.0, StatusCode::OK);
 
     let dir = setup.dir.clone();

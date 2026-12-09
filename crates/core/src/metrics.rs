@@ -72,13 +72,13 @@ impl Metrics {
                 .with_description(description))
             .with_callback(move |gauge| {
                 for budget in budgets.status(SystemTime::now()) {
-                    for (window, spent, cap) in budget.windows {
+                    for window in budget.windows {
                         let attributes = [
                             KeyValue::new("slopfarm.budget.name", budget.pattern.clone()),
                             KeyValue::new("slopfarm.budget.layer", budget.layer),
-                            KeyValue::new("slopfarm.window", window),
+                            KeyValue::new("slopfarm.window", window.window),
                         ];
-                        gauge.observe(if limit { cap } else { spent }, &attributes);
+                        gauge.observe(if limit { window.limit } else { window.spent }, &attributes);
                     }
                 }
             })

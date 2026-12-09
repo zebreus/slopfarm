@@ -1,6 +1,7 @@
 //! What slopfarm learns about upstream targets: the usage limits that providers report,
 //! and the targets that failed recently. An alias skips a target that is past either,
-//! and the dashboard sees both.
+//! and the dashboard sees both. Keys see what is left of their limits and their models'
+//! at `/v1/quotas` and in the `RateLimit` headers of answers.
 
 mod common;
 
@@ -9,15 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
+use axum::body::Body;
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use common::{Setup, chunk, completion, json, minimax, serve, sse, temp_dir, text};
 
-/// An OpenRouter whose key has its free-model requests for the day used up, or one
-/// that refuses the key.
+/// An OpenRouter that lists the models `a` and `x:free`, whose answers cost 0.5 USD, and
+/// whose key has its free-model requests for the day used up, or one that refuses the key.
 fn openrouter(refuses: bool) -> Router {
     let key = move || async move {
         if refuses {
@@ -30,10 +32,123 @@ fn openrouter(refuses: bool) -> Router {
             axum::Json(json!({"data": {"effective_budget": null, "free_model_daily_requests": free}})),
         )
     };
-    let answer = |axum::Json(body): axum::Json<Value>| async move { completion(&body["model"], "ok", Value::Null) };
+    let list = || async { axum::Json(json!({"object": "list", "data": [{"id": "a"}, {"id": "x:free"}]})) };
+    let answer = |axum::Json(body): axum::Json<Value>| async move {
+        let usage = json!({"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20, "cost": 0.5});
+        completion(&body["model"], "ok", usage)
+    };
     Router::new()
         .route("/v1/key", get(key))
+        .route("/v1/models", get(list))
         .route("/v1/chat/completions", post(answer))
+}
+
+/// What a key sees at `/v1/quotas`.
+async fn quotas(setup: &Setup<()>, key: Option<&str>) -> Response {
+    setup.call(Method::GET, "/v1/quotas", key, Body::empty()).await
+}
+
+/// A key sees what is left of its budgets and of its models' at `/v1/quotas`, and of those
+/// that a request counts against in the `RateLimit` headers of its answer. A model with
+/// one target shows that target's budgets and the limits its provider reports as its own;
+/// keys see no other limits of providers, and refusals name none.
+#[tokio::test]
+async fn keys_see_their_limits_and_those_of_their_models() {
+    let router = serve(openrouter(false)).await;
+    let config = format!(
+        r#"
+        [providers.router]
+        base_url = "{router}"
+        dialect = "openrouter"
+        [aliases]
+        smart = ["router/a", "router/x:free"]
+        free = ["router/x:free"]
+        [clients.guest]
+        key_file = "$DIR/guest"
+        models = ["smart", "free", "router/a"]
+        [clients.me]
+        key_file = "$DIR/me"
+        models = ["smart"]
+        internal = true
+        expires = 2100-01-01
+        [budgets.clients]
+        guest = {{ "1h" = 2 }}
+        [budgets.downstream]
+        smart = {{ "1m" = 1, chars_per_second = 100 }}
+        [budgets.upstream]
+        "router/a" = {{ "1d" = 5 }}
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    setup.limits.status().await;
+    let (guest, me) = (setup.key("guest"), setup.key("me"));
+    assert_eq!(quotas(&setup, None).await.status(), StatusCode::UNAUTHORIZED);
+
+    let budget = |window: &str, seconds: u64, usd: f64| json!({"window": window, "seconds": seconds, "used": 0.0, "used_up": false, "resets_in": seconds, "limit_usd": usd, "left_usd": usd});
+    let mut seen = json(quotas(&setup, Some(&guest)).await).await;
+    let resets = seen["models"][0]["limits"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resets_in");
+    assert!(
+        (1..=86_400).contains(&resets.unwrap().as_u64().unwrap()),
+        "at midnight UTC"
+    );
+    let mut smart = budget("1m", 60, 1.0);
+    smart["chars_per_second"] = json!(100.0);
+    let free = json!({"window": "free models per day", "used": 1.0, "used_up": true});
+    assert_eq!(
+        seen,
+        json!({
+            "name": "guest",
+            "limits": [budget("1h", 3600, 2.0)],
+            "models": [
+                {"id": "free", "limits": [free]},
+                {"id": "router/a", "limits": [budget("1d", 86_400, 5.0)]},
+                {"id": "smart", "limits": [smart]},
+            ],
+        }),
+        "smart has two targets, so their limits are not its own"
+    );
+
+    let answered = setup.chat(Some(&guest), "smart", false).await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(
+        answered.headers()["ratelimit-policy"],
+        r#""key 1h";q=2000000;qu="usd-micros";w=3600, "model 1m";q=1000000;qu="usd-micros";w=60"#
+    );
+    let left = answered.headers()["ratelimit"].to_str().unwrap().to_owned();
+    let left: Vec<_> = left.split(", ").collect();
+    assert!(left[0].starts_with(r#""key 1h";a=1500000;w="#), "{left:?}");
+    assert!(left[1].starts_with(r#""model 1m";a=500000;w="#), "{left:?}");
+
+    let refused = setup.chat(Some(&guest), "free", false).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let message = json(refused).await["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.starts_with("the limit `free models per day` of free is used up; it resets in"),
+        "{message}"
+    );
+
+    let mine = json(quotas(&setup, Some(&me)).await).await;
+    assert_eq!(
+        (&mine["name"], &mine["expires_at"]),
+        (&json!("me"), &json!(4_102_444_800u64))
+    );
+    assert_eq!(mine["limits"], json!([]));
+    let ids: Vec<_> = (mine["models"].as_array().unwrap().iter())
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["internal/router/a", "internal/router/x:free", "smart"]);
+    assert_eq!(
+        mine["models"][0]["limits"][0]["left_usd"], 4.5,
+        "smart's answer counts for its target"
+    );
+    assert_eq!(mine["models"][1]["limits"][0]["window"], "free models per day");
+    assert_eq!(
+        mine["models"][2]["limits"][0]["left_usd"], 0.5,
+        "smart's budget is shared"
+    );
 }
 
 #[tokio::test]

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use serde_json::json;
-use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
+use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
 use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window, Wire};
 
@@ -552,16 +552,14 @@ fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
     }
 }
 
-/// The error for a target whose provider reports its limit used up.
-fn quota_used_up(provider: &str, window: &Window) -> Error {
+/// The error for a request whose target's provider reports its limit used up. Consumers
+/// see the limit as one of the model they requested, and never the provider.
+fn quota_used_up(model: &str, window: &Window) -> Error {
     let wait = (window.resets_at).and_then(|at| at.duration_since(SystemTime::now()).ok());
     let resets = wait.map_or(String::new(), |wait| {
         format!("; it resets in {} s", wait.as_secs_f64().ceil())
     });
-    let message = format!(
-        "the provider {provider} reports its limit `{}` used up{resets}",
-        window.name
-    );
+    let message = format!("the limit `{}` of {model} is used up{resets}", window.name);
     used_up(message, "quota_exceeded", wait)
 }
 
@@ -572,11 +570,16 @@ fn unpriced(model: &str, target: &str, why: &str) -> Error {
     ))
 }
 
-/// The error for a request whose budget is used up.
-fn over_budget(exceeded: &Exceeded) -> Error {
+/// The error for a request whose budget is used up. Consumers see a budget as one of their
+/// key or of the model they requested, and never its pattern, which may name other
+/// clients, models or providers.
+fn over_budget(model: &str, exceeded: &Exceeded) -> Error {
+    let whose = match exceeded.layer {
+        Layer::Client => "the key",
+        Layer::Downstream | Layer::Upstream => model,
+    };
     let message = format!(
-        "the budget of {}, {} USD per {}, is used up; it has money again in {} s",
-        exceeded.pattern,
+        "the budget of {whose}, {} USD per {}, is used up; it has money again in {} s",
         exceeded.limit,
         exceeded.window,
         exceeded.retry.as_secs_f64().ceil()
@@ -766,14 +769,14 @@ impl<E: Emulate> Generate<E> for Gateway {
             let lacked = capabilities.first_missing(media.iter().copied());
             let past = (lacked.map(|feature| unsupported(&format!("the model {target}"), feature))).or_else(|| {
                 match (self.budgets).admit([(Layer::Upstream, target.as_str())], SystemTime::now()) {
-                    Err(exceeded) => Some(over_budget(&exceeded)),
+                    Err(exceeded) => Some(over_budget(&model, &exceeded)),
                     Ok(()) if uncounted => {
                         let why = self.prices.fetched().missing(&provider.name);
                         Some(unpriced(&model, &target, &why))
                     }
                     Ok(()) => (self.quotas)
                         .used_up(provider, &upstream_model)
-                        .map(|window| quota_used_up(&provider.name, &window)),
+                        .map(|window| quota_used_up(&model, &window)),
                 }
             });
             if let Some(error) = past {
@@ -855,7 +858,15 @@ impl<E: Emulate> Generate<E> for Gateway {
                         }
                     };
                     let ignored = ignored.iter().map(ToString::to_string).collect();
-                    return Ok(Reply { answer, ignored });
+                    let limits = slopfarm_downstream::Limits {
+                        key: self.key_limits(caller.as_deref()),
+                        model: self.model_limits(&model),
+                    };
+                    return Ok(Reply {
+                        answer,
+                        ignored,
+                        limits,
+                    });
                 }
                 Err(mut error) => {
                     if let Some(message) = hidden.reveal_text(&error.body.message) {
@@ -946,7 +957,7 @@ impl Gateway {
             return Ok(None);
         };
         let Some(throttle) = exceeded.throttle.clone() else {
-            return Err(over_budget(&exceeded));
+            return Err(over_budget(model, &exceeded));
         };
         tracing::info!(model, budget = exceeded.pattern, "throttling a request past its budget");
         let pace = Pace::take(throttle).await;
@@ -954,9 +965,31 @@ impl Gateway {
         // have run out.
         match self.budgets.admit(names(), SystemTime::now()) {
             Ok(()) => Ok(None),
-            Err(exceeded) if exceeded.throttle.is_none() => Err(over_budget(&exceeded)),
+            Err(exceeded) if exceeded.throttle.is_none() => Err(over_budget(model, &exceeded)),
             Err(_) => Ok(Some(pace)),
         }
+    }
+
+    /// The limits of a client's key, as consumers see them: its budgets.
+    fn key_limits(&self, caller: Option<&Caller>) -> Vec<Limit> {
+        caller.map_or_else(Vec::new, |caller| {
+            (self.budgets).limits(Layer::Client, &caller.name, SystemTime::now())
+        })
+    }
+
+    /// The limits of a model as consumers request it: its budgets, and for a model with
+    /// one target, that target's budgets and the limits its provider reports, as the
+    /// model's own. Consumers see no other limits of providers.
+    fn model_limits(&self, model: &str) -> Vec<Limit> {
+        let now = SystemTime::now();
+        let mut limits = self.budgets.limits(Layer::Downstream, model, now);
+        if self.router(model).is_none()
+            && let Ok([target]) = self.route(model).as_deref()
+        {
+            limits.extend(self.budgets.limits(Layer::Upstream, &target.name(), now));
+            limits.extend(self.quotas.limits(&target.provider, &target.model));
+        }
+        limits
     }
 
     /// The budgets, for the dashboard.
@@ -1179,6 +1212,26 @@ impl Service for Gateway {
             .collect();
         models.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(ModelList::new(models))
+    }
+
+    async fn quotas(&self, caller: Self::Caller) -> Result<slopfarm_downstream::Quotas, Error> {
+        let listed = self.models(caller.clone()).await?;
+        let models = (listed.data.into_iter())
+            .map(|model| ModelLimits {
+                limits: self.model_limits(&model.id),
+                id: model.id,
+            })
+            .filter(|model| !model.limits.is_empty())
+            .collect();
+        let expires = caller.as_ref().and_then(|caller| caller.expires);
+        Ok(slopfarm_downstream::Quotas {
+            name: caller.as_ref().map(|caller| caller.name.to_string()),
+            expires_at: expires
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs()),
+            limits: self.key_limits(caller.as_deref()),
+            models,
+        })
     }
 
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {

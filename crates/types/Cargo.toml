@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-serde_with = { version = "3", default-features = false, features = ["macros"] }
+serde_with.workspace = true
 
 [lints]
 workspace = true

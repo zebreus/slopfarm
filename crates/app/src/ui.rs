@@ -247,12 +247,13 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                     }
                                 }
                                 td {
-                                    for (window, spent, limit) in b.windows {
+                                    for (window, spent, limit, resets_in) in b.windows {
                                         WindowLine {
                                             key: "{window}",
                                             name: window,
                                             part: if limit > 0.0 { spent / limit } else { 1.0 },
                                             amount: format!("{} / {}", usd(spent), usd(limit)),
+                                            resets_in,
                                         }
                                     }
                                 }

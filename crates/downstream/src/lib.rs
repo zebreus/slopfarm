@@ -1,11 +1,12 @@
 //! The consumer-facing side: an OpenAI-compatible HTTP API.
 //!
 //! [`router`] turns a [`Service`] into axum routes and takes care of the HTTP side:
-//! bearer tokens, body limits, OpenAI-shaped errors, and server-sent events with
-//! keep-alive comments. When a consumer disconnects, the reply's stream is dropped,
+//! bearer tokens, body limits, OpenAI-shaped errors, `RateLimit` headers, and server-sent
+//! events with keep-alive comments. When a consumer disconnects, the reply's stream is dropped,
 //! which cancels whatever produces it. [`serve`] runs the routes on a socket.
 
 mod error;
+mod quota;
 mod sse;
 
 use std::future::Future;
@@ -25,6 +26,7 @@ use tokio::net::TcpListener;
 
 pub use axum::http::StatusCode;
 pub use error::Error;
+pub use quota::{Limit, Limits, ModelLimits, Quotas};
 
 /// The largest request body, which leaves room for images and documents.
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -42,6 +44,9 @@ pub trait Service: Send + Sync + 'static {
 
     /// Describes one model.
     fn model(&self, caller: Self::Caller, id: String) -> impl Future<Output = Result<Model, Error>> + Send;
+
+    /// What the caller may still use: the limits of its key and of each model it may use.
+    fn quotas(&self, caller: Self::Caller) -> impl Future<Output = Result<Quotas, Error>> + Send;
 
     /// Answers a request about stored chat completions: listing, reading, updating or
     /// deleting them. The answer is JSON.
@@ -64,6 +69,9 @@ pub struct Reply<E: Endpoint> {
     /// Hints of the request that the provider does not support and that were left
     /// out, such as `seed`; consumers see them in the `slopfarm-ignored` header.
     pub ignored: Vec<String>,
+    /// The limits that the request counts against, which consumers see in the
+    /// `RateLimit-Policy` and `RateLimit` headers.
+    pub limits: Limits,
 }
 
 /// One response, or a stream of chunks.
@@ -98,6 +106,7 @@ pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S
         .route("/v1/completions", post(generate::<S, CompletionRequest>))
         .route("/v1/models", get(models::<S>))
         .route("/v1/models/{*model}", get(model::<S>))
+        .route("/v1/quotas", get(quotas::<S>))
         .route("/v1/{*path}", any(|| async { Error::not_found("unknown endpoint") }))
         .method_not_allowed_fallback(|| async {
             Error::new(
@@ -124,7 +133,11 @@ async fn generate<S: Generate<E>, E: Endpoint>(
     let (caller, body) = read(&*service, request).await?;
     let request: E =
         serde_json::from_slice(&body).map_err(|e| Error::bad_request(format!("invalid request body: {e}")))?;
-    let Reply { answer, ignored } = service.generate(caller, request).await?;
+    let Reply {
+        answer,
+        ignored,
+        limits,
+    } = service.generate(caller, request).await?;
     let mut response = match answer {
         Answer::Complete(response) => axum::Json(response).into_response(),
         Answer::Stream(chunks) => sse::response(chunks),
@@ -136,6 +149,7 @@ async fn generate<S: Generate<E>, E: Endpoint>(
             .headers_mut()
             .insert(HeaderName::from_static("slopfarm-ignored"), value);
     }
+    response.headers_mut().extend(limits.headers());
     Ok(response)
 }
 
@@ -151,6 +165,11 @@ async fn model<S: Service>(
 ) -> Result<axum::Json<Model>, Error> {
     let caller = service.authenticate(bearer(&headers))?;
     Ok(axum::Json(service.model(caller, id).await?))
+}
+
+async fn quotas<S: Service>(State(service): State<Arc<S>>, headers: HeaderMap) -> Result<axum::Json<Quotas>, Error> {
+    let caller = service.authenticate(bearer(&headers))?;
+    Ok(axum::Json(service.quotas(caller).await?))
 }
 
 async fn stored<S: Service>(State(service): State<Arc<S>>, request: Request) -> Result<Response, Error> {

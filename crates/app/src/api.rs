@@ -204,8 +204,9 @@ pub struct BudgetRow {
     /// What it limits: `downstream` the models as consumers request them, `upstream` the
     /// `<provider>/<model>` that answers, `client` the clients.
     pub layer: String,
-    /// Each window, such as `1m`, with what was spent in it and its limit, in USD.
-    pub windows: Vec<(String, f64, f64)>,
+    /// Each window, such as `1m`, with what was spent in it and its limit, in USD, and in
+    /// how many seconds it has money again if it is used up.
+    pub windows: Vec<(String, f64, f64, Option<u64>)>,
     /// The pace past a limit, if the budget throttles instead of refusing.
     pub chars_per_second: Option<f64>,
     /// Whether a window is used up.

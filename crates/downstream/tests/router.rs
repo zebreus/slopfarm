@@ -10,7 +10,9 @@ use axum::response::Response;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, Stored, router};
+use slopfarm_downstream::{
+    Answer, Error, Generate, Limit, Limits, ModelLimits, Quotas, Reply, Service, Stored, router,
+};
 use slopfarm_types::{ChatCompletionChunk, Endpoint, Model, ModelList};
 use tower::ServiceExt;
 
@@ -33,6 +35,20 @@ impl Service for Echo {
 
     async fn model(&self, caller: String, id: String) -> Result<Model, Error> {
         Ok(Model::new(id, caller))
+    }
+
+    async fn quotas(&self, caller: String) -> Result<Quotas, Error> {
+        let Limits { key, model } = limits();
+        let models = vec![ModelLimits {
+            id: "m".into(),
+            limits: model,
+        }];
+        Ok(Quotas {
+            name: Some(caller),
+            expires_at: None,
+            limits: key,
+            models,
+        })
     }
 
     async fn stored(&self, _: String, _: Stored) -> Result<Bytes, Error> {
@@ -61,14 +77,45 @@ impl<E: Endpoint> Generate<E> for Echo {
             Ok(Reply {
                 answer,
                 ignored: Vec::new(),
+                limits: Limits::default(),
             })
         } else {
             let response = json!({"id": "1", "choices": [{"index": 0, "message": {"role": "assistant", "content": model}, "text": model}]});
             Ok(Reply {
                 answer: Answer::Complete(serde_json::from_value(response).unwrap()),
                 ignored: vec!["seed".into()],
+                limits: limits(),
             })
         }
+    }
+}
+
+/// What the complete answers count against: two budgets of the key with the same window,
+/// and a window of the model's provider.
+fn limits() -> Limits {
+    let budget = |usd: f64, left: f64, resets_in| Limit {
+        window: "5h".into(),
+        seconds: Some(18_000),
+        used: 1.0 - left / usd,
+        used_up: left == 0.0,
+        resets_in: Some(resets_in),
+        limit_usd: Some(usd),
+        left_usd: Some(left),
+        chars_per_second: None,
+    };
+    let window = Limit {
+        window: "5 \"hours\"".into(),
+        seconds: None,
+        used: 0.255,
+        used_up: false,
+        resets_in: Some(3600),
+        limit_usd: None,
+        left_usd: None,
+        chars_per_second: None,
+    };
+    Limits {
+        key: vec![budget(2.5, 2.1, 600), budget(10.0, 0.0, 30)],
+        model: vec![window],
     }
 }
 
@@ -208,6 +255,49 @@ async fn models_are_listed_for_the_caller() {
     assert_eq!(json(response).await["data"][0]["owned_by"], "alice");
 }
 
+/// Each limit is a policy named by what it limits and its window, a budget in millionths
+/// of a USD and a provider's window in percent. Equal names get a number.
+#[tokio::test]
+async fn limits_become_rate_limit_headers() {
+    let response = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("alice"),
+        r#"{"model":"m","messages":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        response.headers()["ratelimit-policy"],
+        r#""key 5h";q=2500000;qu="usd-micros";w=18000, "key 5h 2";q=10000000;qu="usd-micros";w=18000, "model 5 \"hours\"";q=100;qu="percent""#
+    );
+    assert_eq!(
+        response.headers()["ratelimit"],
+        r#""key 5h";a=2100000;w=600, "key 5h 2";a=0;w=30, "model 5 \"hours\"";a=74;w=3600"#
+    );
+    let streamed = call(
+        "POST",
+        "/v1/chat/completions",
+        Some("bob"),
+        r#"{"model":"m","messages":[],"stream":true}"#,
+    )
+    .await;
+    assert!(!streamed.headers().contains_key("ratelimit"), "no limits, no headers");
+}
+
+#[tokio::test]
+async fn quotas_are_listed_for_the_caller() {
+    let quotas = json(call("GET", "/v1/quotas", Some("alice"), "").await).await;
+    assert_eq!(quotas["name"], "alice");
+    assert!(quotas.get("expires_at").is_none(), "{quotas}");
+    assert_eq!(quotas["limits"][0]["left_usd"], 2.1);
+    assert_eq!(
+        quotas["models"][0],
+        json!({"id": "m", "limits": [{"window": "5 \"hours\"", "used": 0.255, "used_up": false, "resets_in": 3600}]})
+    );
+    let refused = call("GET", "/v1/quotas", None, "").await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+}
+
 /// A service whose streams never produce anything and report when they are dropped.
 struct Silent(Arc<AtomicBool>);
 
@@ -224,6 +314,7 @@ impl<E: Endpoint> Generate<E> for Silent {
         Ok(Reply {
             answer: Answer::Stream(self.pending()),
             ignored: Vec::new(),
+            limits: Limits::default(),
         })
     }
 }
@@ -241,6 +332,10 @@ impl Service for Silent {
 
     async fn model(&self, _: (), id: String) -> Result<Model, Error> {
         Err(Error::not_found(id))
+    }
+
+    async fn quotas(&self, _: ()) -> Result<Quotas, Error> {
+        Err(Error::not_found("no quotas"))
     }
 
     async fn stored(&self, _: (), _: Stored) -> Result<Bytes, Error> {

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
+use slopfarm_downstream::Limit;
 use slopfarm_types::Model;
 use slopfarm_upstream::Window;
 
@@ -104,14 +105,43 @@ impl Quotas {
         }
     }
 
-    /// The provider's limit for the model that is used up, as last known. Fetches the
-    /// limits in the background when they are not current.
-    pub(crate) fn used_up(&self, provider: &Arc<Provider>, model: &str) -> Option<Window> {
-        let limits = self.limits.get(&provider.name)?;
-        let (_, windows) = limits.get(|_| fetch(provider.clone())).value?;
+    /// The provider's limits for the model that have not reset since they were last
+    /// fetched. Fetches them in the background when they are not current.
+    fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
+        let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|_| fetch(provider.clone())).value);
         let now = SystemTime::now();
-        let current = |window: &Window| window.resets_at.is_none_or(|at| at > now);
-        (windows?.into_iter()).find(|window| window.exhausted && window.limits(model) && current(window))
+        (latest.and_then(|(_, windows)| windows).into_iter().flatten())
+            .filter(|window| window.limits(model) && window.resets_at.is_none_or(|at| at > now))
+            .collect()
+    }
+
+    /// The provider's limit for the model that is used up, as last known.
+    pub(crate) fn used_up(&self, provider: &Arc<Provider>, model: &str) -> Option<Window> {
+        self.windows(provider, model)
+            .into_iter()
+            .find(|window| window.exhausted)
+    }
+
+    /// The provider's limits for the model, as consumers of the model see them.
+    pub(crate) fn limits(&self, provider: &Arc<Provider>, model: &str) -> Vec<Limit> {
+        let now = SystemTime::now();
+        (self.windows(provider, model).into_iter())
+            .map(|window| {
+                let length =
+                    (window.starts_at.zip(window.resets_at)).and_then(|(start, end)| end.duration_since(start).ok());
+                let resets = window.resets_at.and_then(|at| at.duration_since(now).ok());
+                Limit {
+                    seconds: length.map(|length| length.as_secs()),
+                    used: if window.exhausted { 1.0 } else { window.used },
+                    used_up: window.exhausted,
+                    resets_in: resets.map(|wait| wait.as_secs_f64().ceil() as u64),
+                    limit_usd: None,
+                    left_usd: None,
+                    chars_per_second: None,
+                    window: window.name,
+                }
+            })
+            .collect()
     }
 
     /// Fetches the provider's limits again at the next look, such as after it refused

@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use serde::Serialize;
+use slopfarm_downstream::Limit;
 use slopfarm_types::{TEXT_FIELDS, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
@@ -83,6 +84,7 @@ pub(crate) struct Throttle {
 /// A budget that is used up.
 #[derive(Debug)]
 pub(crate) struct Exceeded {
+    pub(crate) layer: Layer,
     pub(crate) pattern: String,
     pub(crate) window: String,
     pub(crate) limit: f64,
@@ -107,8 +109,8 @@ pub struct BudgetStatus {
     /// What it limits: `downstream` the models as consumers request them, `upstream` the
     /// `<provider>/<model>` that answers, `client` the clients.
     pub layer: &'static str,
-    /// Each window, such as `1m`, with what was spent in it and its limit, in USD.
-    pub windows: Vec<(String, f64, f64)>,
+    /// Each window as it stands.
+    pub windows: Vec<BudgetWindow>,
     /// The pace past a limit, if the budget throttles instead of refusing.
     pub chars_per_second: Option<f64>,
     /// Whether a window is used up, so that requests are refused or throttled.
@@ -117,6 +119,45 @@ pub struct BudgetStatus {
     pub answering: bool,
     /// How many throttled requests wait for their turn.
     pub waiting: usize,
+}
+
+/// A window of a budget as it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetWindow {
+    /// As configured, such as `1m`.
+    pub window: String,
+    pub length: Duration,
+    /// What requests cost in it, in USD.
+    pub spent: f64,
+    /// The most they may cost in it, in USD.
+    pub limit: f64,
+    /// How long until more of the limit is free: until enough of the oldest spending is
+    /// older than the window. Once the window is used up, until it has money again.
+    pub frees: Duration,
+}
+
+impl BudgetWindow {
+    pub fn used_up(&self) -> bool {
+        self.spent >= self.limit
+    }
+
+    /// The window as consumers see it, of a budget that answers at a pace past its limit.
+    fn limit(&self, chars_per_second: Option<f64>) -> Limit {
+        Limit {
+            window: self.window.clone(),
+            seconds: Some(self.length.as_secs()),
+            used: if self.limit > 0.0 {
+                (self.spent / self.limit).min(1.0)
+            } else {
+                1.0
+            },
+            used_up: self.used_up(),
+            resets_in: Some(self.frees.as_secs_f64().ceil() as u64),
+            limit_usd: Some(self.limit),
+            left_usd: Some(((self.limit - self.spent).max(0.0) * 1e6).round() / 1e6),
+            chars_per_second,
+        }
+    }
 }
 
 /// The budgets of a gateway, for the dashboard.
@@ -178,37 +219,15 @@ impl Budgets {
 
     /// Every budget as it stands.
     pub(crate) fn status(&self, now: SystemTime) -> Vec<BudgetStatus> {
-        self.ledgers
-            .iter()
-            .map(|ledger| {
-                let spent = lock(&ledger.spent);
-                let windows: Vec<_> = ledger
-                    .limits
-                    .iter()
-                    .map(|(text, window, limit)| {
-                        let total = spent
-                            .iter()
-                            .filter(|(at, _)| *at + *window > now)
-                            .map(|(_, cost)| cost)
-                            .sum();
-                        (text.clone(), total, *limit)
-                    })
-                    .collect();
-                BudgetStatus {
-                    pattern: ledger.pattern.clone(),
-                    layer: ledger.layer.name(),
-                    exceeded: windows.iter().any(|(_, spent, limit)| spent >= limit),
-                    windows,
-                    chars_per_second: ledger.throttle.as_ref().map(|t| t.chars_per_second),
-                    answering: ledger
-                        .throttle
-                        .as_ref()
-                        .is_some_and(|t| t.turn.available_permits() == 0),
-                    waiting: ledger
-                        .throttle
-                        .as_ref()
-                        .map_or(0, |t| t.waiting.load(Ordering::Relaxed)),
-                }
+        self.ledgers.iter().map(|ledger| ledger.status(now)).collect()
+    }
+
+    /// The windows of the budgets of the layer that limit a name, as consumers see them.
+    pub(crate) fn limits(&self, layer: Layer, name: &str, now: SystemTime) -> Vec<Limit> {
+        (self.of(layer, name))
+            .flat_map(|ledger| {
+                let pace = ledger.pace();
+                ledger.windows(now).into_iter().map(move |window| window.limit(pace))
             })
             .collect()
     }
@@ -296,37 +315,69 @@ impl Ledger {
         self.limits.last().map(|(_, window, _)| *window).unwrap_or_default()
     }
 
-    /// Of the windows without money left, the one that has money again last.
-    fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
+    /// The pace past a limit, if the budget throttles instead of refusing.
+    fn pace(&self) -> Option<f64> {
+        self.throttle.as_ref().map(|t| t.chars_per_second)
+    }
+
+    /// Each window as it stands. Spending older than the longest window is forgotten.
+    fn windows(&self, now: SystemTime) -> Vec<BudgetWindow> {
         let mut spent = lock(&self.spent);
         let horizon = self.horizon();
         while spent.front().is_some_and(|(at, _)| *at + horizon <= now) {
             spent.pop_front();
         }
         (self.limits.iter())
-            .filter_map(|(text, window, limit)| {
+            .map(|(text, window, limit)| {
                 let recent = || spent.iter().filter(|(at, _)| *at + *window > now);
                 let total: f64 = recent().map(|(_, cost)| cost).sum();
-                if total < *limit {
-                    return None;
-                }
-                // The window has money again once enough of its oldest costs age out.
+                // More is free once enough of the oldest costs age out: any cost while money
+                // is left, else enough to get below the limit.
                 let mut remaining = total;
-                let retry = recent()
+                let frees = recent()
                     .find_map(|(at, cost)| {
                         remaining -= cost;
-                        (remaining < *limit).then(|| (*at + *window).duration_since(now).unwrap_or_default())
+                        (remaining < limit.min(total)).then(|| (*at + *window).duration_since(now).unwrap_or_default())
                     })
                     .unwrap_or(*window);
-                Some(Exceeded {
-                    pattern: self.pattern.clone(),
+                BudgetWindow {
                     window: text.clone(),
+                    length: *window,
+                    spent: total,
                     limit: *limit,
-                    retry,
-                    throttle: self.throttle.clone(),
-                })
+                    frees,
+                }
             })
-            .max_by_key(|exceeded| exceeded.retry)
+            .collect()
+    }
+
+    fn status(&self, now: SystemTime) -> BudgetStatus {
+        let windows = self.windows(now);
+        let throttle = self.throttle.as_ref();
+        BudgetStatus {
+            pattern: self.pattern.clone(),
+            layer: self.layer.name(),
+            exceeded: windows.iter().any(BudgetWindow::used_up),
+            windows,
+            chars_per_second: self.pace(),
+            answering: throttle.is_some_and(|t| t.turn.available_permits() == 0),
+            waiting: throttle.map_or(0, |t| t.waiting.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// Of the windows without money left, the one that has money again last.
+    fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
+        (self.windows(now).into_iter())
+            .filter(BudgetWindow::used_up)
+            .max_by_key(|window| window.frees)
+            .map(|window| Exceeded {
+                layer: self.layer,
+                pattern: self.pattern.clone(),
+                window: window.window,
+                limit: window.limit,
+                retry: window.frees,
+                throttle: self.throttle.clone(),
+            })
     }
 }
 
@@ -607,6 +658,41 @@ mod tests {
     }
 
     #[test]
+    fn consumers_see_what_is_left_and_when_more_is_free() {
+        let budgets = downstream([("smart", budget(&[("1m", 1.0)], Some(50.0)))]).unwrap();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        let limits = |now| budgets.limits(Layer::Downstream, "smart", now);
+        let whole = Limit {
+            window: "1m".into(),
+            seconds: Some(60),
+            used: 0.0,
+            used_up: false,
+            resets_in: Some(60),
+            limit_usd: Some(1.0),
+            left_usd: Some(1.0),
+            chars_per_second: Some(50.0),
+        };
+        assert_eq!(limits(t0), [whole]);
+        budgets.charge(Layer::Downstream, "smart", at(0), 0.2);
+        budgets.charge(Layer::Downstream, "smart", at(10), 0.4);
+        let limit = &limits(at(20))[0];
+        assert_eq!(
+            (limit.left_usd, limit.resets_in),
+            (Some(0.4), Some(40)),
+            "the first cost is free again at 60 s"
+        );
+        budgets.charge(Layer::Downstream, "smart", at(20), 0.6);
+        let limit = &limits(at(30))[0];
+        assert_eq!(
+            (limit.used, limit.used_up, limit.left_usd, limit.resets_in),
+            (1.0, true, Some(0.0), Some(40)),
+            "only without the first two costs is it below the limit"
+        );
+        assert!(budgets.limits(Layer::Upstream, "smart", t0).is_empty());
+    }
+
+    #[test]
     fn a_pattern_shares_its_budget() {
         let budgets = budgets(&[("openrouter/*", &[("1h", 1.0)])]);
         let now = SystemTime::now();
@@ -658,7 +744,7 @@ mod tests {
         budgets.charge(Layer::Downstream, "smart", now, 0.5);
         budgets.charge(Layer::Client, "guest", now, 0.5);
         budgets.charge(Layer::Upstream, "go/free", now, 0.0);
-        let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].1).collect();
+        let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].spent).collect();
         assert_eq!(spent, [1.5, 2.0, 0.5]);
         assert!(budgets.admit([(Layer::Downstream, "coder")], now).is_err());
         budgets.charge(Layer::Client, "guest", now, 0.5);

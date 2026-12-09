@@ -29,7 +29,7 @@ mod trace;
 
 pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 pub use bodies::{BodyUsage, Place};
-pub use budget::{BudgetStatus, Spending};
+pub use budget::{BudgetStatus, BudgetWindow, Spending};
 pub use config::{
     ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, Provider,
     Source, Targets, standard_paths,

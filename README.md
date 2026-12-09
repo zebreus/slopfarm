@@ -35,13 +35,19 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
   models of every provider that the client may use. Each provider's list is fetched again
   in the background once it is 10 minutes old, and the database keeps it as fetched last.
-  For a client of the routing models alone, the list does not wait for the providers'
-  lists. Each entry names the input that slopfarm passes on to the model as OpenRouter's
-  list does, in `architecture.input_modalities`: `text`, and `image`, `audio` and `file`
-  where the model takes them. An alias or a routing model takes what some of its models
-  take; a routing model says so once it has worked out its candidates. A provider's model
-  keeps what the provider lists, with `context_length` where the list states the context
-  in another way, such as OpenCode Go's.
+  Each entry names the input that slopfarm passes on to the model as OpenRouter's list
+  does, in `architecture.input_modalities`: `text`, and `image`, `audio` and `file` where
+  the model takes them. An alias or a routing model takes what some of its models take;
+  after a start, the list waits up to a minute for the routing models' candidates. A
+  provider's model keeps what the provider lists, with `context_length` where the list
+  states the context in another way, such as OpenCode Go's.
+- `GET /v1/quotas`: what the client's key may still use: the key's name and expiry, and
+  each limit of the key and of every model it may use that has one. A limit tells its
+  window, how much of it is used, whether it is used up and in how many seconds more of
+  it is free; a budget also its amount and what is left of it, in USD. A model with one
+  target, such as `<provider>/<model>`, `internal/<provider>/<model>` or an alias of one
+  model, shows that target's budgets and the limits that its provider reports as its
+  own. Clients see no other limits of providers, and no patterns of budgets.
 - `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
   `password` in the state directory, which slopfarm creates with a random password; any
   user name will do. The data and code that the dashboard loads ask for it too.
@@ -290,7 +296,8 @@ provider, and give it an upstream budget and, in its own console, a daily limit 
 key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
-when enough spending is older than the window. A downstream budget with
+when enough spending is older than the window. The message names the budget as one of
+the key or of the model requested, never by its pattern. A downstream budget with
 `chars_per_second` throttles instead: requests wait in line and are answered one at a time, their text (content,
 reasoning and tool call arguments) no faster than that pace, streamed or whole, until
 the windows have money again. slopfarm still reads the provider's answer at full speed,
@@ -298,7 +305,17 @@ so the provider never waits. A token is about four characters of English.
 
 Requests under way when a budget runs out still finish, so a budget can be exceeded by
 what they cost. Costs are kept in the journal, so budgets survive restarts. The
-dashboard shows the budgets, the prices that apply and the multipliers.
+dashboard shows the budgets, when a used-up window has money again, the prices that
+apply and the multipliers.
+
+Clients see what is left of their limits at `/v1/quotas`, and each answer tells what is
+left of those that its request counts against in the `RateLimit-Policy` and `RateLimit`
+headers of the IETF's
+[draft 12](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/): one
+policy for each limit, named by what it limits and its window, such as `"key 5h"` or
+`"model 1m"`. Budgets count in millionths of a USD (`qu="usd-micros"`) and the
+providers' windows in percent (`qu="percent"`), units that the draft does not register.
+A streamed answer's headers leave out what it costs, which is not known yet.
 
 Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
 monthly allowance, MiniMax and Ablitron the windows of a plan, OpenRouter the key's
@@ -307,7 +324,8 @@ if it has one. slopfarm reads them at most once a minute, and again after a prov
 refused a request, so they also count what was used outside slopfarm. A target whose
 provider reports its limit for the model used up is skipped like one past its budget; a
 request for that model alone gets `429` with `code: "quota_exceeded"` and a
-`Retry-After` for when the limit resets. That keeps most requests to Ablitron on its
+`Retry-After` for when the limit resets; its message names the limit as one of the model
+requested, not of the provider. That keeps most requests to Ablitron on its
 plan, which would pay them from prepaid credit past a limit;
 [Ablitron](docs/providers.md#ablitron--docs-pricing-pro-core) says when credit may still
 pay. The dashboard shows each provider's limits, and for OpenCode Go what they leave of

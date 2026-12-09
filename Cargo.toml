@@ -28,6 +28,7 @@ opentelemetry-appender-tracing = "0.33"
 opentelemetry_sdk = { version = "0.33", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_with = { version = "3", default-features = false, features = ["macros"] }
 thiserror = "2"
 tokio = "1"
 tracing = "0.1"

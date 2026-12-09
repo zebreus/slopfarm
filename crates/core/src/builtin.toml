@@ -127,7 +127,8 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Rolling budgets: the most requests may cost within windows such as 30s, 1m, 10m, 1h
 # or 1d, in USD. The models or clients that match a pattern share its budget, and every
-# budget that matches a request counts.
+# budget that matches a request counts. Clients see what is left of those that limit
+# them at /v1/quotas and in the RateLimit headers of answers.
 #
 # Downstream budgets limit the models as consumers request them: aliases, routing models
 # and `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
