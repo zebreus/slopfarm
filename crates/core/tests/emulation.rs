@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, chunks, json, serve, serve_images, sse, streamed_text, temp_dir, text};
+use common::{Seen, Setup, chunk, chunks, json, serve, serve_images, sse, streamed_text, temp_dir, text};
 
 /// A provider that lacks the features named in `lacks` and rejects requests using them.
 #[derive(Clone, Default)]
@@ -24,8 +24,8 @@ fn rejection(feature: &str) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
 }
 
-fn chunk(delta: Value) -> Value {
-    json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [{"index": 0, "delta": delta}]})
+fn delta(delta: Value) -> Value {
+    chunk("m", json!([{"index": 0, "delta": delta}]))
 }
 
 impl Limited {
@@ -58,21 +58,21 @@ impl Limited {
         if body["stream"] == true {
             let mut events = if tools {
                 vec![
-                    chunk(
+                    delta(
                         json!({"role": "assistant", "tool_calls": [{"index": 0, "id": "a", "type": "function", "function": {"name": "f", "arguments": "{\"x\":"}}]}),
                     ),
-                    chunk(json!({"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]})),
-                    chunk(
+                    delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]})),
+                    delta(
                         json!({"tool_calls": [{"index": 1, "id": "b", "type": "function", "function": {"name": "g", "arguments": "{}"}}]}),
                     ),
                 ]
             } else {
                 ["Hel", "lo E", "ND wo", "rld"]
                     .iter()
-                    .map(|piece| chunk(json!({"content": piece})))
+                    .map(|piece| delta(json!({"content": piece})))
                     .collect()
             };
-            let mut last = chunk(json!({}));
+            let mut last = delta(json!({}));
             last["choices"][0]["finish_reason"] = json!(if tools { "tool_calls" } else { "stop" });
             if body["model"] == "usage-on-last" {
                 // Some providers attach usage to the last content chunk.
@@ -80,7 +80,9 @@ impl Limited {
             }
             events.push(last);
             if body["stream_options"]["include_usage"] == true && body["model"] != "usage-on-last" {
-                events.push(json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [], "usage": usage}));
+                let mut usage_only = chunk("m", json!([]));
+                usage_only["usage"] = usage;
+                events.push(usage_only);
             }
             return sse(events);
         }

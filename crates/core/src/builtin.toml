@@ -102,9 +102,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]
 # "go/*" = ["go-1/*", "go-2/*"]
 
-# Patterns of model names, under [prices] and [budgets] and in the `models` of clients:
-# alternatives separated by `|`, in which `*` stands for any text, such as `go/*`,
-# `*/kimi-*` or `fast|smart`.
+# Patterns of model names, under [prices] and [budgets] and in the `models` of clients,
+# and of client names under [budgets.clients]: alternatives separated by `|`, in which
+# `*` stands for any text, such as `go/*`, `*/kimi-*` or `fast|smart`.
 
 # What models cost, for budgets, in USD per million tokens, by patterns of
 # `<provider>/<model>`; the longest pattern that matches counts. The cost that
@@ -120,8 +120,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # "openai/gpt-5" = { input = 1.25, output = 10, cached_input = 0.125 }
 
 # Rolling budgets: the most requests may cost within windows such as 30s, 1m, 10m, 1h
-# or 1d, in USD. The models that match a pattern share its budget, and every budget
-# that matches a request counts.
+# or 1d, in USD. The models or clients that match a pattern share its budget, and every
+# budget that matches a request counts.
 #
 # Downstream budgets limit the models as consumers request them: aliases, routing models
 # and `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
@@ -154,24 +154,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # With them, routing models pick for each conversation one of the models of the
 # providers that name them in `routing_models`, of those that take 350,000 tokens and
 # score at their best setting: at least `score_floor` for `slopfarm/recommended-option`,
-# anything for `slopfarm/dangerously-skip-refusals`. A new conversation gets one at
-# random of the free models and those on a plan, or of the free models and those paid by
-# use while none on a plan can answer. A request is expected to cost its input at the price of cached input,
-# and an answer as long as the model's answers of the last 7 days on average, at the
-# price of output. A model's chance falls with how far it is from the best value, in
-# doublings of that cost, where 5 points of score count as one: hardly for a little, to
-# half for one, a fifth for two; a free model counts at half the cheapest that costs
-# something. It falls again with how far the model is from its provider's frontier of
-# score and cost: with how many doublings it costs more than the cheapest of its
-# provider's that scores as high, and with how many points it scores less than the best
-# of its provider's that costs no more. With `score_preference`, it grows from 5 points
-# below that score to 4 times at it and above, a little more near it. A model's best
-# setting is the one that Artificial Analysis measured with the highest score, of those
-# its provider can run. A model runs there, at the nearest effort its provider takes,
-# unless the request asks for an effort: then at that one, or the nearest its provider
-# takes. Model names match without the date of a version. Downstream budgets of a
-# routing model count what answers cost, and those of a free model at its list price;
-# answers report that as their cost.
+# anything for `slopfarm/dangerously-skip-refusals`. With `score_preference`, a model's
+# chance grows from 5 points below that score to 4 times at it and above, a little more
+# near it. slopfarm's README says how the models are picked and at which effort they
+# run.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"

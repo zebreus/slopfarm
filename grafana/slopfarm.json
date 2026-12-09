@@ -290,7 +290,7 @@
         "w": 5,
         "h": 4
       },
-      "description": "What the providers that answered cost, as budgets count it.",
+      "description": "What the providers cost, as upstream budgets count it.",
       "id": 5
     },
     {
@@ -488,7 +488,7 @@
         "w": 12,
         "h": 8
       },
-      "description": "499: the consumer went away. 429: past a budget.",
+      "description": "499: the consumer went away. 429: past a budget or a provider's limit, or rate-limited by the provider.",
       "id": 8
     },
     {
@@ -776,7 +776,7 @@
         "w": 12,
         "h": 8
       },
-      "description": "What the attempts cost, as budgets count it.",
+      "description": "What the attempts cost, as upstream budgets count it.",
       "id": 14
     },
     {

@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, completion, json, serve, sse, temp_dir};
+use common::{Setup, artificial_analysis, benchmark, chunk, completion, json, serve, sse, temp_dir};
 
 /// What a request below costs at Codex-Gpt-2, the dearer of the key's two groups that
 /// serve gpt-6.1-terra: 123 prompt tokens at 0.5 × 2 USD per million, 3968 cached ones
@@ -52,12 +52,11 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
                            "prompt_tokens_details": {"cached_tokens": 3968}, "cost": 0});
         let model = body["model"].clone();
         if body["stream"] == true {
-            let chunk = |choices: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": choices});
-            let mut last = chunk(json!([]));
+            let mut last = chunk(&model, json!([]));
             last["usage"] = usage;
             return sse([
-                chunk(json!([{"index": 0, "delta": {"content": "hi"}}])),
-                chunk(json!([{"index": 0, "delta": {}, "finish_reason": "stop"}])),
+                chunk(&model, json!([{"index": 0, "delta": {"content": "hi"}}])),
+                chunk(&model, json!([{"index": 0, "delta": {}, "finish_reason": "stop"}])),
                 last,
             ]);
         }

@@ -18,7 +18,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, completion, json, serve, sse, temp_dir, text};
+use common::{Setup, chunk, completion, json, serve, sse, temp_dir, text};
 
 /// The text of every answer: 50 characters.
 const TEXT: &str = "fifty characters of text, which take half a second";
@@ -33,13 +33,12 @@ fn provider(reports: bool) -> Router {
         }
         let choice = |delta: Value, finish: Value| json!([{"index": 0, "delta": delta, "finish_reason": finish}]);
         if body["stream"] == true {
-            let chunk = |choices: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": choices});
             let mut events = vec![
-                chunk(choice(json!({"content": TEXT}), Value::Null)),
-                chunk(choice(json!({}), json!("stop"))),
+                chunk("m", choice(json!({"content": TEXT}), Value::Null)),
+                chunk("m", choice(json!({}), json!("stop"))),
             ];
             if body["stream_options"]["include_usage"] == true {
-                let mut last = chunk(json!([]));
+                let mut last = chunk("m", json!([]));
                 last["usage"] = usage;
                 events.push(last);
             }
@@ -404,11 +403,12 @@ async fn streamed_copies_that_finished_count_when_another_fails() {
     let calls = Arc::new(AtomicUsize::new(0));
     let answer = move || async move {
         if calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
-            return sse([
-                json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m",
-                "choices": [{"index": 0, "delta": {"content": TEXT}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000}}),
-            ]);
+            let mut answer = chunk(
+                "m",
+                json!([{"index": 0, "delta": {"content": TEXT}, "finish_reason": "stop"}]),
+            );
+            answer["usage"] = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
+            return sse([answer]);
         }
         let error = async {
             tokio::time::sleep(Duration::from_millis(200)).await;

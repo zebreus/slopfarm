@@ -14,7 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, completion, json, minimax, serve, sse, temp_dir, text};
+use common::{Setup, chunk, completion, json, minimax, serve, sse, temp_dir, text};
 
 /// An OpenRouter whose key has its free-model requests for the day used up, or one
 /// that refuses the key.
@@ -110,8 +110,7 @@ fn flaky() -> Router {
             }
             "gone" => error(StatusCode::NOT_FOUND, "no such model"),
             "crashing" => sse([
-                json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "crashing",
-                "choices": [{"index": 0, "delta": {"content": "and then"}}]}),
+                chunk("crashing", json!([{"index": 0, "delta": {"content": "and then"}}])),
                 json!({"error": {"message": "the model crashed", "type": "server_error"}}),
             ]),
             model => completion(model, "ok", Value::Null),

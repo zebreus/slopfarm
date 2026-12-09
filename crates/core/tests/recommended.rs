@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, chunks, completion, json, serve, sse, text};
+use common::{Setup, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, sse, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -52,12 +52,10 @@ fn answer(body: &Value, reported: Value) -> Response {
         .extend(reported.as_object().unwrap().clone());
     let model = &body["model"];
     if body["stream"] == true {
-        let chunk = |choices: Value, usage: Value| {
-            json!({"id": "x", "object": "chat.completion.chunk", "created": 1, "model": model,
-                "choices": choices, "usage": usage})
-        };
         let choices = json!([{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]);
-        return sse([chunk(choices, Value::Null), chunk(json!([]), usage)]);
+        let mut last = chunk(model, json!([]));
+        last["usage"] = usage;
+        return sse([chunk(model, choices), last]);
     }
     completion(model, "ok", usage)
 }

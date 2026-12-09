@@ -10,13 +10,7 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use slopfarm_core::{Place, Store};
 
-use common::{Setup, serve, sse, temp_dir};
-
-/// A secret that the provider must never see, built from pieces so that scanners do not
-/// take it for real.
-fn secret() -> String {
-    format!("{}{}", "AK", "IAQ3ZRV7T2N8LMXWCB")
-}
+use common::{Setup, chunk, secrets, serve, sse, temp_dir};
 
 /// A gateway with an alias whose first provider is down and whose second streams the
 /// text of the last message back.
@@ -32,8 +26,8 @@ async fn gateway(keep_days_body: u32) -> Setup<()> {
         "/v1/chat/completions",
         post(|axum::Json(body): axum::Json<Value>| async move {
             let text = body["messages"][0]["content"].clone();
-            let chunk = |delta: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [{"index": 0, "delta": delta}]});
-            sse([chunk(json!({"content": text})), chunk(json!({}))])
+            let delta = |delta: Value| chunk("m", json!([{"index": 0, "delta": delta}]));
+            sse([delta(json!({"content": text})), delta(json!({}))])
         }),
     );
     let config = format!(
@@ -47,10 +41,12 @@ async fn gateway(keep_days_body: u32) -> Setup<()> {
 
 /// Streams a message with the secret through the alias; the store and the ID of the record.
 async fn ask(setup: Setup<()>) -> (Store, i64) {
-    let body = json!({"model": "both", "stream": true, "messages": [{"role": "user", "content": format!("key {}", secret())}]});
+    let [aws, ..] = secrets();
+    let body =
+        json!({"model": "both", "stream": true, "messages": [{"role": "user", "content": format!("key {aws}")}]});
     let response = setup.post(None, &body).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(common::text(response).await.contains(&secret()));
+    assert!(common::text(response).await.contains(&aws));
     let store = setup.store.clone();
     let records = setup.records().await;
     assert_eq!((records.len(), records[0].attempts), (1, 2));
@@ -70,6 +66,7 @@ async fn body(store: &Store, request: i64, attempt: u32, answer: bool) -> String
 
 #[tokio::test]
 async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
+    let [aws, ..] = secrets();
     let (store, id) = ask(gateway(7).await).await;
 
     let attempts: Vec<_> = (store.attempts(id).await.unwrap().into_iter())
@@ -86,16 +83,16 @@ async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
     // The consumer's side has the secret, as it was sent and as it came back.
     let sent: Value = serde_json::from_str(&body(&store, id, 0, false).await).unwrap();
     assert_eq!(sent["model"], "both");
-    assert!(sent["messages"][0]["content"].as_str().unwrap().contains(&secret()));
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains(&aws));
     let got = body(&store, id, 0, true).await;
     let chunks: Vec<Value> = got.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(chunks[0]["choices"][0]["delta"]["content"], format!("key {}", secret()));
+    assert_eq!(chunks[0]["choices"][0]["delta"]["content"], format!("key {aws}"));
 
     // The providers' side has only the placeholder, as slopfarm spelled the requests and
     // as the bytes of the answers came.
     for attempt in [1, 2] {
         let sent = body(&store, id, attempt, false).await;
-        assert!(sent.contains("\"model\":\"m\"") && !sent.contains(&secret()), "{sent}");
+        assert!(sent.contains("\"model\":\"m\"") && !sent.contains(&aws), "{sent}");
     }
     assert_eq!(
         body(&store, id, 1, true).await,
@@ -106,7 +103,7 @@ async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
         streamed.starts_with("data: {") && streamed.ends_with("data: [DONE]\n\n"),
         "{streamed}"
     );
-    assert!(!streamed.contains(&secret()));
+    assert!(!streamed.contains(&aws));
 
     let usage = store.body_usage().await.unwrap();
     assert_eq!(usage.requests, 1);

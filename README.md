@@ -479,15 +479,10 @@ each provider and marks those with `plan = true` or a `plan_price`; OpenCode Go'
 candidates count as on a plan without the mark.
 
 ```toml
-[providers.minimax]
-base_url = "https://api.minimax.io/v1"
-api_key_file = "/run/secrets/minimax-plan"
-plan_price = 55                             # a subscription: before models paid by use
-
 [providers.ablitron]
 base_url = "https://ablitron.com/v1"
 api_key_file = "/run/secrets/ablitron"
-plan = true
+plan = true                                 # a subscription: before models paid by use
 routing_models = ["slopfarm/dangerously-skip-refusals"]  # not the recommended option
 ```
 

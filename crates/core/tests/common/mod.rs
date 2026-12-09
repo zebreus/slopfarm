@@ -40,6 +40,22 @@ pub fn completion(model: impl serde::Serialize, content: &str, usage: Value) -> 
     axum::Json(answer).into_response()
 }
 
+/// A chunk of a provider's stream: `choices` from `model`.
+pub fn chunk(model: impl serde::Serialize, choices: Value) -> Value {
+    json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": choices})
+}
+
+/// Secrets of four kinds, built from pieces so that scanners do not take them for real:
+/// the last of a provider that no kind names.
+pub fn secrets() -> [String; 4] {
+    [
+        format!("{}{}", "AK", "IAQ3ZRV7T2N8LMXWCB"),
+        format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM"),
+        format!("{}{}", "sk-ant-", "api03-") + &"Ab3_Cd5-Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7".repeat(2) + "AA",
+        format!("{}{}", "ow", "m_9ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm"),
+    ]
+}
+
 /// What a mock provider received: the headers and body of each request.
 #[derive(Clone, Default)]
 pub struct Seen(pub Arc<Mutex<Vec<(HeaderMap, Value)>>>);

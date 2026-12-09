@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, chunks, completion, serve, sse, streamed_text, temp_dir};
+use common::{Seen, Setup, chunk, chunks, completion, secrets, serve, sse, streamed_text, temp_dir};
 
 /// A provider that answers with the text of the last message, streamed in pieces of
 /// five characters, and keeps every request it gets.
@@ -19,13 +19,17 @@ fn echo(seen: Seen) -> Router {
             .as_str()
             .unwrap()
             .to_owned();
-        let chunk = |choice: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [choice]});
         if body["stream"] == true {
             let pieces = text.chars().collect::<Vec<_>>();
             return sse(pieces
                 .chunks(5)
-                .map(|piece| chunk(json!({"index": 0, "delta": {"content": piece.iter().collect::<String>()}})))
-                .chain([chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop"}))]));
+                .map(|piece| {
+                    chunk(
+                        "m",
+                        json!([{"index": 0, "delta": {"content": piece.iter().collect::<String>()}}]),
+                    )
+                })
+                .chain([chunk("m", json!([{"index": 0, "delta": {}, "finish_reason": "stop"}]))]));
         }
         completion("m", &text, Value::Null)
     };
@@ -52,17 +56,6 @@ impl Setup<Seen> {
         }
         streamed_text(&chunks(&body), 0)
     }
-}
-
-/// Secrets of four kinds, built from pieces so that scanners do not take them for real:
-/// the last of a provider that no kind names.
-fn secrets() -> [String; 4] {
-    [
-        format!("{}{}", "AK", "IAQ3ZRV7T2N8LMXWCB"),
-        format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM"),
-        format!("{}{}", "sk-ant-", "api03-") + &"Ab3_Cd5-Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3Wx5Yz7".repeat(2) + "AA",
-        format!("{}{}", "ow", "m_9ddjgs3fse747mq384908krdxqx293rr8frenvrt98rxm"),
-    ]
 }
 
 #[tokio::test]

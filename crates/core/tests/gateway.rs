@@ -13,7 +13,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use slopfarm_core::{Config, Gateway, Source, Store};
 
-use common::{Seen, Setup, json, serve, sse, temp_dir, text};
+use common::{Seen, Setup, chunk, json, secrets, serve, sse, temp_dir, text};
 
 /// A provider that answers every model, streaming or not.
 fn provider(seen: Seen) -> Router {
@@ -26,11 +26,12 @@ fn provider(seen: Seen) -> Router {
                 let usage = json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10,
                                    "prompt_tokens_details": {"cached_tokens": 4, "cache_write_tokens": 2}, "completion_tokens_details": {"reasoning_tokens": 1}});
                 if body["stream"] == true {
-                    let chunk = |content: &str| json!({"id": "1", "object": "chat.completion.chunk", "created": 1, "model": model,
-                        "choices": [{"index": 0, "delta": {"content": content}}], "usage": null}).to_string();
-                    let mut events = vec![chunk("Hel"), chunk("lo")];
+                    let piece = |content: &str| chunk(&model, json!([{"index": 0, "delta": {"content": content}}]));
+                    let mut events = vec![piece("Hel"), piece("lo")];
                     if body["stream_options"]["include_usage"] == true {
-                        events.push(json!({"id": "1", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": [], "usage": usage}).to_string());
+                        let mut last = chunk(&model, json!([]));
+                        last["usage"] = usage;
+                        events.push(last);
                     }
                     sse(events)
                 } else {
@@ -239,7 +240,7 @@ async fn internal_names_take_the_common_path() {
     )
     .await;
     let me = setup.key("me");
-    let github = format!("{}{}", "gh", "p_Zq8XkL2mN4pR6sT8vW0yA1bC3dE5fG7hJ9kM");
+    let [_, github, ..] = secrets();
     let body =
         json!({"model": "internal/mock/small", "messages": [{"role": "user", "content": format!("token {github}")}]});
     assert_eq!(setup.post(Some(&me), &body).await.status(), StatusCode::OK);

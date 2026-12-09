@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Setup, chunks, serve, serve_images, sse, temp_dir, text};
+use common::{Setup, chunk, chunks, serve, serve_images, sse, temp_dir, text};
 
 /// Why a provider's documentation rules out a request, if it does.
 type Rules = fn(&Value) -> Option<&'static str>;
@@ -895,14 +895,18 @@ fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
         }
         let n = body["n"].as_u64().unwrap_or(1);
         let usage = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
-        let chunk = |choices: Value| json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": choices});
         if body["stream"] == true {
             let mut events: Vec<Value> = (0..n)
-                .map(|i| chunk(json!([{"index": i, "delta": {"role": "assistant", "content": "ok"}}])))
-                .chain((0..n).map(|i| chunk(json!([{"index": i, "delta": {}, "finish_reason": "stop"}]))))
+                .map(|i| {
+                    chunk(
+                        "m",
+                        json!([{"index": i, "delta": {"role": "assistant", "content": "ok"}}]),
+                    )
+                })
+                .chain((0..n).map(|i| chunk("m", json!([{"index": i, "delta": {}, "finish_reason": "stop"}]))))
                 .collect();
             if body["stream_options"]["include_usage"] == true {
-                let mut last = chunk(json!([]));
+                let mut last = chunk("m", json!([]));
                 last["usage"] = usage;
                 events.push(last);
             }
