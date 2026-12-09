@@ -127,7 +127,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> EventStream<T> {
                 }
                 Poll::Ready(Some(Err(error))) => {
                     *state = State::Done;
-                    return Poll::Ready(Some(Err(Error::Body(error))));
+                    return Poll::Ready(Some(Err(Error::Body(error.into()))));
                 }
                 Poll::Ready(None) => *state = State::BodyEnded,
                 Poll::Pending => {
@@ -175,7 +175,7 @@ pub(crate) fn parse<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
 
 /// Reads a whole JSON body.
 pub(crate) async fn read_json<T: DeserializeOwned + Normalize>(body: Incoming, track: &Track) -> Result<T, Error> {
-    let bytes = body.collect().await.map_err(Error::Body)?.to_bytes();
+    let bytes = body.collect().await.map_err(|e| Error::Body(e.into()))?.to_bytes();
     track.record(&bytes);
     let mut whole: T = parse(&bytes)?;
     whole.normalize(&mut T::State::default());

@@ -77,6 +77,10 @@ pub async fn serve_images() -> String {
         .route(
             "/page",
             get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>") }),
+        )
+        .route(
+            "/large.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], vec![0; 17 << 20]) }),
         );
     serve(router).await.strip_suffix("/v1").unwrap().to_owned()
 }

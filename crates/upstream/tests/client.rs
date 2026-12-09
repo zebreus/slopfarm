@@ -12,7 +12,7 @@ use axum::routing::{get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
-use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape};
+use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape, Web};
 use tokio::sync::mpsc;
 
 use common::{chat, chunk, connect, event_stream, request, serve, sse};
@@ -192,7 +192,7 @@ async fn error_status_keeps_status_and_message() {
             panic!("expected an API error")
         };
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(retry_after.unwrap(), "7");
+        assert_eq!(retry_after, Some(std::time::Duration::from_secs(7)));
         assert_eq!(body.message, "slow down");
         assert_eq!(body.kind.as_deref(), Some("rate_limit_error"));
     }
@@ -323,6 +323,31 @@ async fn unreachable_endpoint() {
         .send(&mut request())
         .await;
     assert!(matches!(result, Err(Error::Request(_))));
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("refused"), "the error says why: {error}");
+}
+
+/// A GET to the web follows redirects, and gives up on a body that stalls.
+#[tokio::test]
+async fn web_requests_follow_redirects_and_give_up_on_stalled_bodies() {
+    let stalled = || async { Body::from_stream(futures_util::stream::pending::<Result<Bytes, Infallible>>()) };
+    let app = Router::new()
+        .route(
+            "/v1/moved",
+            get(|| async { axum::response::Redirect::temporary("here") }),
+        )
+        .route("/v1/here", get(|| async { "here" }))
+        .route("/v1/stalled", get(stalled));
+    let base = serve(app).await;
+    let web = Web::default();
+    let moved = web
+        .get(&format!("{base}/moved"), &[], 100, Duration::from_secs(5))
+        .await;
+    assert_eq!(moved.unwrap().body(), "here");
+    let stalled = web
+        .get(&format!("{base}/stalled"), &[], 100, Duration::from_millis(200))
+        .await;
+    assert!(matches!(stalled, Err(Error::Timeout)), "{stalled:?}");
 }
 
 #[test]

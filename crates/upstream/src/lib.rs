@@ -28,7 +28,7 @@ mod sse;
 mod stream;
 mod tape;
 
-pub use client::{Client, Web, web};
+pub use client::{Client, Web};
 pub use dialect::Dialect;
 pub use error::Error;
 pub use features::{Capabilities, Feature, Wire};

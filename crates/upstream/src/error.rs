@@ -1,4 +1,6 @@
-use http::{HeaderValue, StatusCode};
+use std::time::Duration;
+
+use http::StatusCode;
 use serde_json::Value;
 use slopfarm_types::ErrorBody;
 
@@ -7,19 +9,19 @@ use slopfarm_types::ErrorBody;
 pub enum Error {
     #[error("invalid client configuration: {0}")]
     Config(String),
-    #[error("cannot reach the upstream endpoint")]
-    Request(#[source] hyper_util::client::legacy::Error),
-    #[error("cannot read the upstream response")]
-    Body(#[source] hyper::Error),
-    #[error("cannot decode the upstream response")]
-    Decode(#[source] serde_json::Error),
+    #[error("cannot reach the upstream endpoint: {}", chain(.0))]
+    Request(hyper_util::client::legacy::Error),
+    #[error("cannot read the upstream response: {}", chain(&**.0))]
+    Body(Box<dyn std::error::Error + Send + Sync>),
+    #[error("cannot decode the upstream response: {0}")]
+    Decode(serde_json::Error),
     /// The endpoint answered with an error status.
     #[error("upstream responded {status}: {}", body.message)]
     Api {
         status: StatusCode,
         body: Box<ErrorBody>,
-        /// When to try again, as the endpoint said in `Retry-After`.
-        retry_after: Option<HeaderValue>,
+        /// When to try again, as the endpoint said in `Retry-After` in seconds.
+        retry_after: Option<Duration>,
     },
     /// The endpoint reported an error in a successful response, as an error event of
     /// a stream or as an error object.
@@ -37,6 +39,17 @@ pub enum Error {
     /// The request uses a feature that the endpoint lacks; nothing was sent.
     #[error("the upstream endpoint does not support {0}")]
     Unsupported(crate::Feature),
+}
+
+/// An error with all its sources.
+fn chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        message = format!("{message}: {error}");
+        source = error.source();
+    }
+    message
 }
 
 /// Reads an error from a response body of any shape.

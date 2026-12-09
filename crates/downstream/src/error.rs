@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use slopfarm_types::{ErrorBody, ErrorResponse};
@@ -7,8 +9,8 @@ use slopfarm_types::{ErrorBody, ErrorResponse};
 pub struct Error {
     pub status: StatusCode,
     pub body: Box<ErrorBody>,
-    /// When to try again, sent as `Retry-After`.
-    pub retry_after: Option<HeaderValue>,
+    /// When to try again, sent as `Retry-After` in whole seconds, rounded up.
+    pub retry_after: Option<Duration>,
 }
 
 impl Error {
@@ -75,8 +77,9 @@ impl From<axum::extract::rejection::BytesRejection> for Error {
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let mut response = (self.status, axum::Json(ErrorResponse { error: *self.body })).into_response();
-        if let Some(retry_after) = self.retry_after {
-            response.headers_mut().insert(header::RETRY_AFTER, retry_after);
+        if let Some(wait) = self.retry_after {
+            let seconds = HeaderValue::from(wait.as_secs_f64().ceil() as u64);
+            response.headers_mut().insert(header::RETRY_AFTER, seconds);
         }
         response
     }

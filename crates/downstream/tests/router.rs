@@ -289,11 +289,22 @@ async fn oversized_bodies_are_refused() {
     assert_eq!(json(response).await["error"]["type"], "invalid_request_error");
 }
 
+/// A request without a key is refused before its body is read.
+#[tokio::test]
+async fn bodies_are_read_after_the_key_is_checked() {
+    for path in ["/v1/chat/completions", "/v1/chat/completions/x"] {
+        let endless = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+        let request = Request::post(path).body(Body::from_stream(endless)).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), router(Echo).oneshot(request)).await;
+        assert_eq!(response.expect(path).unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+}
+
 #[test]
 fn retry_after_becomes_a_header() {
     use axum::response::IntoResponse;
     let mut error = Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", "slow down");
-    error.retry_after = Some(axum::http::HeaderValue::from_static("12"));
+    error.retry_after = Some(Duration::from_millis(11_200));
     let response = error.into_response();
     assert_eq!(response.headers()[header::RETRY_AFTER], "12");
 }

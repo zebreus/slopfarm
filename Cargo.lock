@@ -4055,7 +4055,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "http-body-util",
- "hyper",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry_sdk",
@@ -4122,6 +4121,7 @@ dependencies = [
  "slopfarm-types",
  "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]

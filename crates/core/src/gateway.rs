@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use futures_util::future::join_all;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Web, Window, web};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Price, Tape, Web, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -18,7 +18,7 @@ use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture
 use crate::cooldown::Cooldowns;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
 use crate::hiding::{Hidden, Revealed, Secrets};
-use crate::images::inline;
+use crate::images::{MAX_TOTAL, inline};
 use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
@@ -237,7 +237,7 @@ impl Gateway {
             clients: clients(config)?,
             journal,
             store,
-            web: web(),
+            web: Web::default(),
             secrets,
             budgets,
             quotas,
@@ -500,21 +500,15 @@ fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
 
 /// The error for a target whose provider reports its limit used up.
 fn quota_used_up(provider: &str, window: &Window) -> Error {
-    let seconds = (window.resets_at)
-        .and_then(|at| at.duration_since(SystemTime::now()).ok())
-        .map(|wait| wait.as_secs().max(1));
-    let resets = seconds.map_or(String::new(), |s| format!("; it resets in {s} s"));
-    let mut error = Error::new(
-        StatusCode::TOO_MANY_REQUESTS,
-        "rate_limit_error",
-        format!(
-            "the provider {provider} reports its limit `{}` used up{resets}",
-            window.name
-        ),
-    )
-    .with_code("quota_exceeded");
-    error.retry_after = seconds.map(hyper::header::HeaderValue::from);
-    error
+    let wait = (window.resets_at).and_then(|at| at.duration_since(SystemTime::now()).ok());
+    let resets = wait.map_or(String::new(), |wait| {
+        format!("; it resets in {} s", wait.as_secs_f64().ceil())
+    });
+    let message = format!(
+        "the provider {provider} reports its limit `{}` used up{resets}",
+        window.name
+    );
+    used_up(message, "quota_exceeded", wait)
 }
 
 /// The error for a target whose cost a budget would count, but slopfarm cannot tell.
@@ -526,17 +520,20 @@ fn unpriced(model: &str, target: &str, why: &str) -> Error {
 
 /// The error for a request whose budget is used up.
 fn over_budget(exceeded: &Exceeded) -> Error {
-    let seconds = exceeded.retry.as_secs_f64().ceil().max(1.0) as u64;
-    let mut error = Error::new(
-        StatusCode::TOO_MANY_REQUESTS,
-        "rate_limit_error",
-        format!(
-            "the budget of {}, {} USD per {}, is used up; it has money again in {seconds} s",
-            exceeded.pattern, exceeded.limit, exceeded.window
-        ),
-    )
-    .with_code("budget_exceeded");
-    error.retry_after = Some(hyper::header::HeaderValue::from(seconds));
+    let message = format!(
+        "the budget of {}, {} USD per {}, is used up; it has money again in {} s",
+        exceeded.pattern,
+        exceeded.limit,
+        exceeded.window,
+        exceeded.retry.as_secs_f64().ceil()
+    );
+    used_up(message, "budget_exceeded", Some(exceeded.retry))
+}
+
+/// The error for a limit that is used up, to try again after `wait`.
+fn used_up(message: String, code: &str, wait: Option<Duration>) -> Error {
+    let mut error = Error::new(StatusCode::TOO_MANY_REQUESTS, "rate_limit_error", message).with_code(code);
+    error.retry_after = wait;
     error
 }
 
@@ -888,16 +885,14 @@ impl Gateway {
         )
     }
 
-    /// Fetches the images of a request and puts them in it, for a provider that takes
-    /// images only inline. Later attempts get them inline too.
+    /// Fetches the images of a request one after another and puts them in it, for a
+    /// provider that takes images only inline. Later attempts get them inline too.
     async fn inline_images<E: Emulate>(&self, request: &mut E) -> Result<(), Error> {
-        let fetches = request.remote_images().into_iter().map(|url| async move {
-            *url = inline(&self.web, url)
-                .await
-                .map_err(|reason| invalid_image(url, &reason))?;
-            Ok::<_, Error>(())
-        });
-        join_all(fetches).await.into_iter().collect()
+        let mut left = MAX_TOTAL;
+        for url in request.remote_images() {
+            *url = (inline(&self.web, url, &mut left).await).map_err(|reason| invalid_image(url, &reason))?;
+        }
+        Ok(())
     }
 
     /// Serves a request with one provider, emulating what it lacks of what the target
@@ -1193,19 +1188,8 @@ pub(crate) fn upstream_error(error: slopfarm_upstream::Error) -> Error {
         Upstream::Timeout => Error::gateway_timeout("the provider did not answer in time"),
         Upstream::Stalled => Error::gateway_timeout("the provider stopped sending"),
         Upstream::Empty => Error::bad_gateway("the provider streamed no answer"),
-        other => Error::bad_gateway(chain(&other)),
+        other => Error::bad_gateway(other.to_string()),
     }
-}
-
-/// An error with all its sources.
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(error) = source {
-        message = format!("{message}: {error}");
-        source = error.source();
-    }
-    message
 }
 
 #[cfg(test)]

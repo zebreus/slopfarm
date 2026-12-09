@@ -17,11 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use http_body_util::{BodyExt, Empty, Limited};
-use hyper::Request;
-use hyper::header::USER_AGENT;
 use serde::Deserialize;
-use slopfarm_upstream::{Price, Web, web};
+use slopfarm_upstream::{Price, Web};
 
 use crate::cache::{Cache, Fetch};
 use crate::journal::{Store, first, millis, time};
@@ -106,7 +103,7 @@ impl Benchmarks {
         Self(Arc::new(Source {
             api: models,
             key_file,
-            web: web(),
+            web: Web::default(),
             list: Cache::new(list, due),
             store,
         }))
@@ -203,15 +200,11 @@ impl Source {
         let mut page = 1;
         while page <= PAGES {
             let url = format!("{}{}?page={page}", self.api, if free { "/free" } else { "" });
-            let request = Request::get(url)
-                .header("x-api-key", &key)
-                .header(USER_AGENT, "slopfarm")
-                .body(Empty::new())
-                .map_err(|e| Failure::from(e.to_string()))?;
-            let response = tokio::time::timeout(TIMEOUT, self.web.request(request))
-                .await
-                .map_err(|_| Failure::from("Artificial Analysis did not answer in time".to_owned()))?
-                .map_err(|e| Failure::from(format!("cannot reach Artificial Analysis: {e}")))?;
+            let response = (self
+                .web
+                .get(&url, &[("x-api-key", key.as_str())], PAGE_BYTES, TIMEOUT)
+                .await)
+                .map_err(|e| Failure::from(format!("cannot fetch from Artificial Analysis: {e}")))?;
             let header = |name: &str| {
                 let value = response.headers().get(name)?.to_str().ok()?;
                 value.parse::<u64>().ok()
@@ -232,11 +225,7 @@ impl Source {
                 continue;
             }
             let wait = header("retry-after").map(Duration::from_secs);
-            let body = Limited::new(response.into_body(), PAGE_BYTES)
-                .collect()
-                .await
-                .map_err(|e| Failure::from(format!("cannot read the list: {e}")))?
-                .to_bytes();
+            let body = response.body();
             if status != 200 {
                 let message = String::from_utf8_lossy(&body[..body.len().min(300)]);
                 return Err(Failure {
@@ -245,7 +234,7 @@ impl Source {
                 });
             }
             let page_of: Page =
-                serde_json::from_slice(&body).map_err(|e| Failure::from(format!("cannot read the list: {e}")))?;
+                serde_json::from_slice(body).map_err(|e| Failure::from(format!("cannot read the list: {e}")))?;
             fetched.models.extend(page_of.data);
             fetched.version = page_of.intelligence_index_version;
             fetched.pages += 1;

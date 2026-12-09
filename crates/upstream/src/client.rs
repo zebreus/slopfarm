@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
-use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT};
 use http::{HeaderMap, Method, Request, Response, Uri};
-use http_body_util::{BodyExt, Empty, Full};
+use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::body::{Body, Incoming};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy;
@@ -25,25 +25,65 @@ use crate::{Capabilities, Chunks, Dialect, Error, Price, Tape, Window, Wire, pri
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 /// How long a lookup may take: the model list, or the limits or prices of the key.
 const LOOKUP: Duration = Duration::from_secs(30);
+/// How slopfarm names itself to the servers it asks.
+const AGENT: HeaderValue = HeaderValue::from_static(concat!("slopfarm/", env!("CARGO_PKG_VERSION")));
+/// The most redirects that a GET request to the web follows.
+const REDIRECTS: usize = 5;
 
-/// A client for one OpenAI-compatible API, such as `https://api.openai.com/v1`.
-///
-/// The client knows the [`Dialect`] of the API: it refuses requests that need what the
-/// API lacks with [`Error::Unsupported`], spells requests the way the API expects, and
-/// brings answers into the shape the OpenAI API promises.
-///
-/// Cloning is cheap; clones share the connection pool. Connections use HTTP/2 when
-/// the server offers it and Nagle's algorithm is off, so small chunks are not delayed.
 /// A client for GET requests to the web, such as for images, over http or https.
-pub type Web = Http<Empty<Bytes>>;
+/// Cloning is cheap; clones share the connection pool.
+#[derive(Debug, Clone)]
+pub struct Web(Http<Empty<Bytes>>);
+
+impl Default for Web {
+    fn default() -> Self {
+        Self(http())
+    }
+}
+
+impl Web {
+    /// The answer to a GET request with these headers, after up to 5 redirects, with its
+    /// body of at most `limit` bytes; all within `timeout`.
+    pub async fn get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        limit: usize,
+        timeout: Duration,
+    ) -> Result<Response<Bytes>, Error> {
+        let invalid = |e: &dyn std::fmt::Display| Error::Config(format!("invalid URL {url}: {e}"));
+        let mut url = url::Url::parse(url).map_err(|e| invalid(&e))?;
+        let mut redirects = 0;
+        timed(timeout, async {
+            loop {
+                let mut request = Request::get(url.as_str()).header(USER_AGENT, AGENT);
+                for (name, value) in headers {
+                    request = request.header(*name, *value);
+                }
+                let response = (self
+                    .0
+                    .request(request.body(Empty::new()).map_err(|e| invalid(&e))?)
+                    .await)
+                    .map_err(Error::Request)?;
+                let location = (response.headers().get(LOCATION)).and_then(|to| url.join(to.to_str().ok()?).ok());
+                match location {
+                    Some(next) if response.status().is_redirection() && redirects < REDIRECTS => {
+                        (url, redirects) = (next, redirects + 1);
+                    }
+                    _ => {
+                        let (parts, body) = response.into_parts();
+                        let body = Limited::new(body, limit).collect().await.map_err(Error::Body)?;
+                        return Ok(Response::from_parts(parts, body.to_bytes()));
+                    }
+                }
+            }
+        })
+        .await
+    }
+}
 
 /// An HTTP client for http and https URLs that sends bodies of type `B`.
 type Http<B> = legacy::Client<HttpsConnector<HttpConnector>, B>;
-
-/// A new client for the web.
-pub fn web() -> Web {
-    http()
-}
 
 fn http<B: Body + Send>() -> Http<B>
 where
@@ -63,6 +103,14 @@ where
         .build(connector)
 }
 
+/// A client for one OpenAI-compatible API, such as `https://api.openai.com/v1`.
+///
+/// The client knows the [`Dialect`] of the API: it refuses requests that need what the
+/// API lacks with [`Error::Unsupported`], spells requests the way the API expects, and
+/// brings answers into the shape the OpenAI API promises.
+///
+/// Cloning is cheap; clones share the connection pool. Connections use HTTP/2 when
+/// the server offers it and Nagle's algorithm is off, so small chunks are not delayed.
 #[derive(Debug, Clone)]
 pub struct Client {
     http: Http<Full<Bytes>>,
@@ -95,10 +143,7 @@ impl Client {
         let client = Self {
             http: http(),
             base: base.into(),
-            headers: HeaderMap::from_iter([(
-                USER_AGENT,
-                HeaderValue::from_static(concat!("slopfarm/", env!("CARGO_PKG_VERSION"))),
-            )]),
+            headers: HeaderMap::from_iter([(USER_AGENT, AGENT)]),
             timeout: Duration::from_secs(600),
             idle_timeout: Duration::from_secs(300),
             dialect: Dialect::Generic,
@@ -258,7 +303,12 @@ impl Client {
     /// The body of the answer to a request.
     async fn fetch(&self, method: Method, url: &str, body: Bytes) -> Result<Bytes, Error> {
         let response = (self.execute(method, url, Full::new(body), None, &Track::default())).await?;
-        Ok(response.into_body().collect().await.map_err(Error::Body)?.to_bytes())
+        Ok(response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| Error::Body(e.into()))?
+            .to_bytes())
     }
 
     /// Passes a request about stored chat completions on, such as `GET /{id}/messages`
@@ -319,7 +369,9 @@ impl Client {
         if status.is_success() {
             return Ok(response);
         }
-        let retry_after = response.headers().get(RETRY_AFTER).cloned();
+        let retry_after = (response.headers().get(RETRY_AFTER))
+            .and_then(|after| after.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
         let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
         track.record(&bytes);
         let mut body = error_body(&bytes);

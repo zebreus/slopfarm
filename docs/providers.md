@@ -953,8 +953,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 ## Image URLs
 
 For a provider that takes images but not image URLs, slopfarm fetches each http(s)
-image and sends it as a `data:` URL: up to 20 MB, within 30 seconds, through up to 5
-redirects, and only content of an `image/` type. A URL it cannot fetch fails with 400
+image and sends it as a `data:` URL: one after another, up to 20 MB each and 64 MB for
+all images of a request, each within 30 seconds, through up to 5 redirects, and only
+content of an `image/` type. A URL it cannot fetch fails with 400
 and `code: "invalid_image_url"`. slopfarm fetches from where it runs, so a client can
 make it reach addresses in its network; give clients keys if that matters.
 

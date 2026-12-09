@@ -49,11 +49,8 @@ impl Cooldowns {
         match result {
             Ok(()) => drop(lock(&self.0).remove(target)),
             Err(error) if !wrong(error) && !lacking(error) => {
-                let wait = (error.retry_after.as_ref())
-                    .and_then(|after| after.to_str().ok()?.parse().ok())
-                    .map(Duration::from_secs);
                 let reason = format!("{} {}", error.status.as_u16(), error.body.message);
-                self.failed(target, wait, reason, now);
+                self.failed(target, error.retry_after, reason, now);
             }
             Err(_) => {}
         }

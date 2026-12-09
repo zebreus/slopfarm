@@ -15,9 +15,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_core::Stream;
@@ -111,13 +110,18 @@ pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S
         .with_state(Arc::new(service))
 }
 
+/// The caller of a request, and then its body: a request without a key is refused before
+/// its body is read.
+async fn read<S: Service>(service: &S, request: Request) -> Result<(S::Caller, Bytes), Error> {
+    let caller = service.authenticate(bearer(request.headers()))?;
+    Ok((caller, Bytes::from_request(request, &()).await?))
+}
+
 async fn generate<S: Generate<E>, E: Endpoint>(
     State(service): State<Arc<S>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    request: Request,
 ) -> Result<Response, Error> {
-    let caller = service.authenticate(bearer(&headers))?;
-    let body = body?;
+    let (caller, body) = read(&*service, request).await?;
     let request: E =
         serde_json::from_slice(&body).map_err(|e| Error::bad_request(format!("invalid request body: {e}")))?;
     let Reply { answer, ignored } = service.generate(caller, request).await?;
@@ -149,15 +153,9 @@ async fn model<S: Service>(
     Ok(axum::Json(service.model(caller, id).await?))
 }
 
-async fn stored<S: Service>(
-    State(service): State<Arc<S>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Error> {
-    let caller = service.authenticate(bearer(&headers))?;
-    let body = body?;
+async fn stored<S: Service>(State(service): State<Arc<S>>, request: Request) -> Result<Response, Error> {
+    let (method, uri) = (request.method().clone(), request.uri().clone());
+    let (caller, body) = read(&*service, request).await?;
     let path = uri
         .path()
         .strip_prefix("/v1/chat/completions")
