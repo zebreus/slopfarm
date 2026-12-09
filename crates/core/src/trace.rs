@@ -1,135 +1,325 @@
-//! The trace of each request for OpenTelemetry: a span for the request as the consumer
-//! made it, and within it a span for each provider that it went to. The spans of the
-//! providers are inference spans of OpenTelemetry's GenAI semantic conventions; the span of
-//! the request carries no `gen_ai.*` attributes, so that tools that read the conventions
-//! count each call once. Each span carries the cost that its side's budgets count. The spans
-//! come from the global tracer provider, which the application sets up; without one, they
-//! record nothing.
+//! What OpenTelemetry learns of each request, in the terms of its GenAI semantic
+//! conventions (v0.1.0). To the consumer, slopfarm is a model server; to each provider that
+//! the request goes to, a client. The request has a span of kind server and the
+//! measurements of model servers, `gen_ai.server.*`. Each attempt has an inference span of
+//! kind client and the measurements of inference clients, `gen_ai.client.inference.*`,
+//! which share its attributes. Of the spans, only the inference spans carry `gen_ai.*`, so
+//! that tools that read the conventions count each call once. What the conventions have no
+//! names for, such as the client and costs, is under `slopfarm.*`. The spans come from the
+//! global tracer provider, which the application sets up; without one, they record nothing.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use opentelemetry::global::{self, BoxedSpan};
 use opentelemetry::trace::{Span, SpanKind, Status, TraceContextExt, Tracer};
-use opentelemetry::{Context, ContextGuard, KeyValue, Value};
+use opentelemetry::{Array, Context, ContextGuard, KeyValue, StringValue, Value};
+use slopfarm_types::Reported;
+use slopfarm_upstream::Dialect;
 
+use crate::gateway::Provider;
 use crate::journal::{Attempt, Record};
+use crate::metrics::Metrics;
 
-/// The spans of a request in progress.
+/// The spans and measurements of a request in progress.
 #[derive(Debug)]
 pub(crate) struct Trace {
+    metrics: Metrics,
     /// The context with the span of the request.
     request: Context,
+    started: Instant,
     /// What the endpoint does, as the conventions name it.
     operation: &'static str,
-    /// The span of the attempt in progress.
-    attempt: Option<BoxedSpan>,
-    /// Whether the provider of the attempt in progress streams its answer.
+    /// The model as requested and the client, which every span and measurement carries.
+    consumer: Vec<KeyValue>,
+    /// Whether the consumer streams, so that the answer comes chunk by chunk.
+    stream: bool,
+    /// How long the request took to the first chunk of its answer.
+    first_token: Option<Duration>,
+    attempt: Option<Inference>,
+}
+
+/// The attempt in progress.
+#[derive(Debug)]
+struct Inference {
+    span: BoxedSpan,
+    started: Instant,
+    /// The attributes of its measurements.
+    attributes: Vec<KeyValue>,
+    /// Whether the provider streams and its chunks come as it sends them.
     streams: bool,
+    /// Whether the answer's ID and model are noted.
+    answered: bool,
+    /// When the latest chunk came, and how long the first took.
+    latest: Option<Instant>,
+    first_chunk: Option<Duration>,
+    /// Why each choice stopped, by its index.
+    finish_reasons: BTreeMap<u32, String>,
+}
+
+/// What a request asks of the model.
+#[derive(Debug, Default)]
+pub(crate) struct Settings {
+    pub(crate) max_tokens: Option<u32>,
+    pub(crate) temperature: Option<f64>,
+    pub(crate) top_p: Option<f64>,
+    pub(crate) frequency_penalty: Option<f64>,
+    pub(crate) presence_penalty: Option<f64>,
+    pub(crate) stop: Vec<String>,
+    pub(crate) seed: Option<i64>,
+    /// The reasoning effort.
+    pub(crate) effort: Option<String>,
+    /// The output that a response format asks for: `text` or `json`.
+    pub(crate) output: Option<&'static str>,
 }
 
 impl Trace {
     /// Starts the span of a request.
-    pub(crate) fn new(record: &Record) -> Self {
+    pub(crate) fn new(metrics: Metrics, record: &Record) -> Self {
+        let operation = match &*record.endpoint {
+            "/completions" => "text_completion",
+            _ => "chat",
+        };
         let tracer = global::tracer("slopfarm");
-        let name = format!("{} {}", record.endpoint, record.model);
-        let span = tracer.span_builder(name).with_kind(SpanKind::Server).start(&tracer);
+        let span = (tracer.span_builder(format!("{operation} {}", record.model)))
+            .with_kind(SpanKind::Server)
+            .start(&tracer);
+        let mut consumer = vec![KeyValue::new("slopfarm.model", record.model.clone())];
+        consumer.extend((record.client.as_ref()).map(|client| KeyValue::new("slopfarm.client", client.to_string())));
         Self {
+            metrics,
             request: Context::current_with_span(span),
-            operation: match &*record.endpoint {
-                "/completions" => "text_completion",
-                _ => "chat",
-            },
+            started: Instant::now(),
+            operation,
+            consumer,
+            stream: record.stream,
+            first_token: None,
             attempt: None,
-            streams: false,
         }
     }
 
-    /// Starts the span of an attempt.
-    pub(crate) fn attempt(&mut self, attempt: &Attempt) {
+    /// Starts the inference span of an attempt with a provider's model.
+    pub(crate) fn attempt(&mut self, provider: &Provider, model: &str) {
+        let mut attributes = vec![
+            KeyValue::new("gen_ai.operation.name", self.operation),
+            KeyValue::new("gen_ai.provider.name", provider_name(provider.dialect)),
+            KeyValue::new("gen_ai.request.model", model.to_owned()),
+            KeyValue::new("slopfarm.provider", provider.name.clone()),
+        ];
+        if let Ok(url) = url::Url::parse(provider.client.get().base_url())
+            && let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
+        {
+            attributes.push(KeyValue::new(
+                "server.address",
+                host.trim_matches(['[', ']']).to_owned(),
+            ));
+            attributes.push(KeyValue::new("server.port", i64::from(port)));
+        }
+        attributes.extend(self.consumer.iter().cloned());
         let tracer = global::tracer("slopfarm");
-        let span = (tracer.span_builder(format!("{} {}", self.operation, attempt.model)))
+        let span = (tracer.span_builder(format!("{} {model}", self.operation)))
             .with_kind(SpanKind::Client)
-            .with_attributes(present([
-                ("gen_ai.operation.name", Some(self.operation.into())),
-                ("gen_ai.provider.name", Some(attempt.provider.to_string().into())),
-                ("gen_ai.request.model", Some(attempt.model.clone().into())),
-                (
-                    "gen_ai.request.reasoning.level",
-                    attempt.effort.clone().map(Value::from),
-                ),
-            ]));
-        self.attempt = Some(span.start_with_context(&tracer, &self.request));
-        self.streams = false;
+            .with_attributes(attributes.clone())
+            .start_with_context(&tracer, &self.request);
+        self.attempt = Some(Inference {
+            span,
+            started: Instant::now(),
+            attributes,
+            streams: false,
+            answered: false,
+            latest: None,
+            first_chunk: None,
+            finish_reasons: BTreeMap::new(),
+        });
     }
 
-    /// Notes that the provider streams its answer.
-    pub(crate) fn streams(&mut self) {
-        if let Some(span) = &mut self.attempt {
-            span.set_attribute(KeyValue::new("gen_ai.request.stream", true));
-            self.streams = true;
+    /// Notes what the attempt in progress sends the provider: the request's settings, the
+    /// choices that the consumer asked for, and whether the provider streams.
+    pub(crate) fn sends(&mut self, settings: Settings, choices: u32, streams: bool) {
+        let Some(inference) = &mut self.attempt else { return };
+        let Settings {
+            max_tokens,
+            temperature,
+            top_p,
+            frequency_penalty,
+            presence_penalty,
+            stop,
+            seed,
+            effort,
+            output,
+        } = settings;
+        inference.span.set_attributes(present([
+            ("gen_ai.request.max_tokens", max_tokens.map(|n| Value::I64(n.into()))),
+            ("gen_ai.request.temperature", temperature.map(Value::F64)),
+            ("gen_ai.request.top_p", top_p.map(Value::F64)),
+            ("gen_ai.request.frequency_penalty", frequency_penalty.map(Value::F64)),
+            ("gen_ai.request.presence_penalty", presence_penalty.map(Value::F64)),
+            (
+                "gen_ai.request.stop_sequences",
+                (!stop.is_empty()).then(|| strings(stop)),
+            ),
+            ("gen_ai.request.seed", seed.map(Value::I64)),
+            (
+                "gen_ai.request.choice.count",
+                (choices != 1).then(|| Value::I64(choices.into())),
+            ),
+            ("gen_ai.request.reasoning.level", effort.map(Value::from)),
+            ("gen_ai.output.type", output.map(Value::from)),
+            ("gen_ai.request.stream", streams.then_some(Value::Bool(true))),
+        ]));
+        inference.streams = streams && self.stream;
+    }
+
+    /// Notes the provider's answer, whole or each chunk, before a routing model renames its
+    /// model: its ID and model, why its choices stopped, and when its chunks came.
+    pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
+        let Some(inference) = &mut self.attempt else { return };
+        if !inference.answered && !answer.id().is_empty() {
+            inference.answered = true;
+            let id = KeyValue::new("gen_ai.response.id", answer.id().to_owned());
+            inference.span.set_attribute(id);
+            let model = answer.model_mut();
+            if !model.is_empty() {
+                let model = KeyValue::new("gen_ai.response.model", model.clone());
+                inference.span.set_attribute(model.clone());
+                inference.attributes.push(model);
+            }
+        }
+        for (index, reason) in answer.finish_reasons() {
+            inference.finish_reasons.insert(index, reason.to_string());
+        }
+        if !self.stream {
+            return;
+        }
+        let now = Instant::now();
+        self.first_token.get_or_insert(now - self.started);
+        if inference.streams {
+            match inference.latest.replace(now) {
+                Some(latest) => (self.metrics.output_chunk).record((now - latest).as_secs_f64(), &inference.attributes),
+                None => inference.first_chunk = Some(now - inference.started),
+            }
         }
     }
 
-    /// Notes the ID of the provider's answer and the model that it names, before a routing
-    /// model renames it.
-    pub(crate) fn answered(&mut self, id: &str, model: &str) {
-        if let Some(span) = &mut self.attempt {
-            span.set_attributes(present([
-                ("gen_ai.response.id", Some(id.to_owned().into())),
-                (
-                    "gen_ai.response.model",
-                    (!model.is_empty()).then(|| model.to_owned().into()),
-                ),
-            ]));
-        }
-    }
-
-    /// Ends the span of the attempt in progress with its outcome: the tokens and the time to
-    /// the first chunk of the answer in `record`, if it answered, and what it cost.
+    /// Ends the inference span of the attempt in progress with its outcome, and measures
+    /// the attempt: the tokens of its answer in `record`, if it answered, and what it cost.
     pub(crate) fn close(&mut self, attempt: &Attempt, record: &Record) {
-        let Some(mut span) = self.attempt.take() else { return };
+        let Some(Inference {
+            mut span,
+            mut attributes,
+            first_chunk,
+            finish_reasons,
+            ..
+        }) = self.attempt.take()
+        else {
+            return;
+        };
         let int = |n: Option<u64>| n.map(|n| Value::I64(n as i64));
-        let first_chunk = record.ttft.filter(|_| self.streams);
+        // The parts of the input and the output count where they are not zero.
+        let part = |n: Option<u64>| int(n.filter(|&n| n > 0));
         span.set_attributes(present([
             ("gen_ai.usage.input_tokens", int(record.prompt_tokens)),
             ("gen_ai.usage.output_tokens", int(record.completion_tokens)),
-            ("gen_ai.usage.cache_read.input_tokens", int(record.cached_tokens)),
-            ("gen_ai.usage.cache_write.input_tokens", int(record.cache_write_tokens)),
-            ("gen_ai.usage.reasoning.output_tokens", int(record.reasoning_tokens)),
+            ("gen_ai.usage.cache_read.input_tokens", part(record.cached_tokens)),
+            ("gen_ai.usage.cache_write.input_tokens", part(record.cache_write_tokens)),
+            ("gen_ai.usage.reasoning.output_tokens", part(record.reasoning_tokens)),
+            (
+                "gen_ai.response.finish_reasons",
+                (!finish_reasons.is_empty()).then(|| strings(finish_reasons.into_values())),
+            ),
             (
                 "gen_ai.response.time_to_first_chunk",
-                first_chunk.map(|ttft| ttft.as_secs_f64().into()),
+                first_chunk.map(|first| first.as_secs_f64().into()),
             ),
-            ("cost", attempt.cost.map(Value::from)),
+            ("slopfarm.cost", attempt.cost.map(Value::from)),
         ]));
-        // A consumer that went away says nothing about the target.
-        if attempt.status >= 400 && attempt.status != 499 {
-            span.set_attribute(KeyValue::new("error.type", attempt.status.to_string()));
-            span.set_status(Status::error(attempt.error.clone().unwrap_or_default()));
+        let metrics = &self.metrics;
+        // Providers rarely tell the modality of tokens; reasoning has none.
+        let modality = [&attributes[..], &[KeyValue::new("gen_ai.token.modality", "unknown")]].concat();
+        let tokens = [record.prompt_tokens, record.completion_tokens];
+        let parts = [record.cached_tokens, record.cache_write_tokens];
+        for (counter, n) in metrics.tokens.iter().zip(tokens.into_iter().chain(parts)) {
+            if let Some(n) = n.filter(|&n| n > 0) {
+                counter.add(n, &modality);
+            }
+        }
+        if let Some(n) = record.reasoning_tokens.filter(|&n| n > 0) {
+            metrics.reasoning.add(n, &attributes);
+        }
+        for (histogram, n) in metrics.operation_tokens.iter().zip(tokens) {
+            if let Some(n) = n {
+                histogram.record(n, &attributes);
+            }
+        }
+        if let Some(usd) = attempt.cost {
+            metrics.cost.add(usd, &attributes);
+        }
+        if attempt.status >= 400 {
+            let error = KeyValue::new("error.type", attempt.status.to_string());
+            span.set_attribute(error.clone());
+            attributes.push(error);
+            // A consumer that went away says nothing about the target.
+            if attempt.status != 499 {
+                span.set_status(Status::error(attempt.error.clone().unwrap_or_default()));
+            }
+        }
+        metrics.inference.record(attempt.duration.as_secs_f64(), &attributes);
+        if let Some(first) = first_chunk {
+            metrics.first_chunk.record(first.as_secs_f64(), &attributes);
         }
         span.end();
     }
 
-    /// Ends the span of the request with its outcome. Until the guard drops, the span is
-    /// the current one, so that the request's log line carries the trace.
+    /// Ends the span of the request with its outcome, and measures the request. Until the
+    /// guard drops, the span is the current one, so that the request's log line carries the
+    /// trace.
     pub(crate) fn end(&self, record: &Record) -> ContextGuard {
         let span = self.request.span();
+        span.set_attributes(self.consumer.iter().cloned());
         span.set_attributes(present([
-            (
-                "client",
-                record.client.as_deref().map(|client| client.to_owned().into()),
-            ),
-            ("model", Some(record.model.clone().into())),
-            ("stream", Some(record.stream.into())),
-            ("status", Some(i64::from(record.status).into())),
-            ("error", record.error.clone().map(Value::from)),
-            ("charged", record.charged.map(Value::from)),
-            ("throttled", Some(record.throttled.into())),
+            ("http.response.status_code", Some(i64::from(record.status).into())),
+            ("slopfarm.stream", Some(record.stream.into())),
+            ("slopfarm.charged", record.charged.map(Value::from)),
+            ("slopfarm.throttled", Some(record.throttled.into())),
         ]));
+        let error = (record.status >= 400).then(|| KeyValue::new("error.type", record.status.to_string()));
         // Refusals, such as of an unknown model or past a budget, are no failures of slopfarm.
         if record.status >= 500 {
+            span.set_attributes(error.clone());
             span.set_status(Status::error(record.error.clone().unwrap_or_default()));
         }
         span.end();
+        let mut attributes = vec![
+            KeyValue::new("gen_ai.operation.name", self.operation),
+            KeyValue::new("gen_ai.provider.name", "slopfarm"),
+            KeyValue::new("gen_ai.request.model", record.model.clone()),
+        ];
+        attributes.extend(self.consumer.iter().cloned().chain(error));
+        self.metrics.request.record(record.duration.as_secs_f64(), &attributes);
+        if let (200, Some(first)) = (record.status, self.first_token) {
+            self.metrics.first_token.record(first.as_secs_f64(), &attributes);
+            // The time after the first chunk, over the tokens after the first.
+            if let Some(tokens) = record.completion_tokens.filter(|&n| n > 1) {
+                let rest = record.duration.saturating_sub(first).as_secs_f64();
+                self.metrics
+                    .output_token
+                    .record(rest / (tokens - 1) as f64, &attributes);
+            }
+        }
         self.request.clone().attach()
+    }
+}
+
+/// A provider's name in the conventions: the name they know it by, if any, else its
+/// dialect's. A provider of no known dialect speaks the OpenAI API, which is all that is
+/// known of it.
+fn provider_name(dialect: Dialect) -> String {
+    match dialect {
+        Dialect::Generic | Dialect::OpenAi => "openai".into(),
+        Dialect::Azure => "azure.ai.openai".into(),
+        Dialect::Gemini => "gcp.gemini".into(),
+        Dialect::XAi => "x_ai".into(),
+        dialect => dialect.to_string(),
     }
 }
 
@@ -138,4 +328,29 @@ fn present<const N: usize>(attributes: [(&'static str, Option<Value>); N]) -> im
     attributes
         .into_iter()
         .filter_map(|(key, value)| Some(KeyValue::new(key, value?)))
+}
+
+/// A list of strings as a value.
+fn strings(values: impl IntoIterator<Item = String>) -> Value {
+    Value::Array(Array::String(values.into_iter().map(StringValue::from).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The conventions name some providers otherwise than their dialects.
+    #[test]
+    fn providers_go_by_the_conventions_names() {
+        let dialects = [
+            Dialect::Generic,
+            Dialect::Azure,
+            Dialect::Gemini,
+            Dialect::XAi,
+            Dialect::DeepSeek,
+        ];
+        let names = dialects.map(provider_name);
+        assert_eq!(names, ["openai", "azure.ai.openai", "gcp.gemini", "x_ai", "deepseek"]);
+        assert_eq!(provider_name(Dialect::OpenRouter), "openrouter");
+    }
 }

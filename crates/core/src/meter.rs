@@ -14,12 +14,12 @@ use slopfarm_upstream::Tape;
 use crate::budget::{Budgets, Layer};
 use crate::cooldown::Cooldowns;
 use crate::emulate::{Piece, Upstream};
-use crate::gateway::{Routed, upstream_error};
+use crate::gateway::{Provider, Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::metrics::Metrics;
 use crate::pricing::Pricing;
 use crate::quota::Watching;
-use crate::trace::Trace;
+use crate::trace::{Settings, Trace};
 
 /// A request in progress. It completes its record when the request finishes, or
 /// when it is dropped because the consumer went away. It keeps the bodies on both
@@ -31,8 +31,7 @@ pub(crate) struct Ticket {
     budgets: Arc<Budgets>,
     /// The targets that failed recently, which each attempt's outcome updates.
     cooldowns: Arc<Cooldowns>,
-    metrics: Metrics,
-    /// The spans of the request and of the attempt in progress.
+    /// The spans and measurements of the request and of the attempt in progress.
     trace: Trace,
     started: Instant,
     /// How the request counts against budgets, by the model it went to last.
@@ -64,8 +63,7 @@ impl Ticket {
             journal,
             budgets,
             cooldowns,
-            metrics,
-            trace: Trace::new(&record),
+            trace: Trace::new(metrics, &record),
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
@@ -81,7 +79,7 @@ impl Ticket {
     /// one; the tape to record what goes over the wire on, if bodies are kept.
     pub(crate) fn attempt(
         &mut self,
-        provider: &Arc<str>,
+        provider: &Provider,
         model: &str,
         effort: Option<&ReasoningEffort>,
         pricing: Pricing,
@@ -89,7 +87,7 @@ impl Ticket {
         watching: Option<Watching>,
     ) -> Option<Tape> {
         let attempt = Attempt {
-            provider: provider.clone(),
+            provider: provider.name.clone(),
             model: model.to_owned(),
             effort: effort.map(ToString::to_string),
             status: 0,
@@ -99,7 +97,7 @@ impl Ticket {
             charged: None,
             exchanges: Vec::new(),
         };
-        self.trace.attempt(&attempt);
+        self.trace.attempt(provider, model);
         self.trail.attempts.push(attempt);
         self.pricing = pricing;
         self.routed = routed;
@@ -109,9 +107,10 @@ impl Ticket {
         tape
     }
 
-    /// Notes that the provider of the attempt in progress streams its answer.
-    pub(crate) fn streams(&mut self) {
-        self.trace.streams();
+    /// Notes what the attempt in progress sends the provider: the request's settings, the
+    /// choices that the consumer asked for, and whether the provider streams.
+    pub(crate) fn sends(&mut self, settings: Settings, choices: u32, streams: bool) {
+        self.trace.sends(settings, choices, streams);
     }
 
     /// Notes that the attempt in progress failed.
@@ -154,8 +153,7 @@ impl Ticket {
     pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
         if let Some(record) = &mut self.record {
             if record.response_id.is_none() && !answer.id().is_empty() {
-                let id = record.response_id.insert(answer.id().to_owned());
-                self.trace.answered(id, answer.model_mut());
+                record.response_id = Some(answer.id().to_owned());
             }
             if record.stream
                 && record.ttft.is_none()
@@ -164,6 +162,7 @@ impl Ticket {
                 record.ttft = Some(started.elapsed());
             }
         }
+        self.trace.answer(answer);
         if let Some(routed) = &self.routed {
             routed.name.clone_into(answer.model_mut());
         }
@@ -287,7 +286,6 @@ impl Ticket {
             record.endpoint,
             record.status,
         );
-        self.metrics.record(&record, &self.trail.attempts);
         self.journal.record(record, std::mem::take(&mut self.trail));
     }
 }

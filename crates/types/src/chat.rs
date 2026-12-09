@@ -984,6 +984,9 @@ impl Reported for ChatCompletion {
     fn has_choices(&self) -> bool {
         !self.choices.is_empty()
     }
+    fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
+        (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
+    }
 }
 
 /// One generated answer.
@@ -1069,6 +1072,9 @@ impl Reported for ChatCompletionChunk {
     }
     fn has_choices(&self) -> bool {
         !self.choices.is_empty()
+    }
+    fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
+        (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
     }
 }
 

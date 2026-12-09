@@ -1,7 +1,9 @@
-//! What slopfarm measures for OpenTelemetry: each request and each attempt when it ends,
-//! and the budgets, the providers' limits, the points of plans' windows that requests used
-//! and the cooldowns whenever metrics are collected. The instruments come from the global
-//! meter provider, which the application sets up; without one, they measure nothing.
+//! What slopfarm measures for OpenTelemetry: each request and each of its attempts with the
+//! instruments of the GenAI semantic conventions, and what each attempt cost, which
+//! [`Trace`](crate::trace::Trace) records; and whenever metrics are collected, the budgets,
+//! the providers' limits, the points of plans' windows that requests used and the
+//! cooldowns. The instruments come from the global meter provider, which the application
+//! sets up; without one, they measure nothing.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -11,20 +13,38 @@ use opentelemetry::metrics::{Counter, Histogram};
 
 use crate::budget::Budgets;
 use crate::cooldown::Cooldowns;
-use crate::journal::{Attempt, Record};
 use crate::quota::Quotas;
 
-/// The upper bounds of the buckets of durations, in seconds.
-const SECONDS: [f64; 12] = [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
+/// The upper bounds of the buckets of durations, in seconds, as the conventions have them.
+const SECONDS: [f64; 14] = [
+    0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92,
+];
+
+/// The buckets of model servers' times to the first token.
+const FIRST_TOKEN: [f64; 16] = [
+    0.001, 0.005, 0.01, 0.02, 0.04, 0.06, 0.08, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+];
+
+/// The buckets of model servers' times per output token.
+const PER_TOKEN: [f64; 13] = [0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 2.5];
 
 /// The instruments that measure requests and attempts.
 #[derive(Debug, Clone)]
 pub(crate) struct Metrics {
-    requests: Histogram<f64>,
-    attempts: Histogram<f64>,
-    first_token: Histogram<f64>,
-    tokens: Counter<u64>,
-    cost: Counter<f64>,
+    /// How long each attempt took, to its first chunk, and from chunk to chunk.
+    pub(crate) inference: Histogram<f64>,
+    pub(crate) first_chunk: Histogram<f64>,
+    pub(crate) output_chunk: Histogram<f64>,
+    /// The input, output, cache read and cache write tokens of answers.
+    pub(crate) tokens: [Counter<u64>; 4],
+    pub(crate) reasoning: Counter<u64>,
+    /// The input and output tokens of each answer.
+    pub(crate) operation_tokens: [Histogram<u64>; 2],
+    pub(crate) cost: Counter<f64>,
+    /// How long each request took, to its first token, and per token after it.
+    pub(crate) request: Histogram<f64>,
+    pub(crate) first_token: Histogram<f64>,
+    pub(crate) output_token: Histogram<f64>,
 }
 
 impl Metrics {
@@ -53,9 +73,9 @@ impl Metrics {
                 for budget in budgets.status(SystemTime::now()) {
                     for (window, spent, cap) in budget.windows {
                         let attributes = [
-                            KeyValue::new("budget", budget.pattern.clone()),
-                            KeyValue::new("layer", budget.layer),
-                            KeyValue::new("window", window),
+                            KeyValue::new("slopfarm.budget.name", budget.pattern.clone()),
+                            KeyValue::new("slopfarm.budget.layer", budget.layer),
+                            KeyValue::new("slopfarm.window", window),
                         ];
                         gauge.observe(if limit { cap } else { spent }, &attributes);
                     }
@@ -82,9 +102,9 @@ impl Metrics {
                     for (provider, points) in quotas.points() {
                         for points in points {
                             let attributes = [
-                                KeyValue::new("provider", provider.to_string()),
-                                KeyValue::new("window", points.window),
-                                KeyValue::new("model", points.model),
+                                KeyValue::new("slopfarm.provider", provider.to_string()),
+                                KeyValue::new("slopfarm.window", points.window),
+                                KeyValue::new("gen_ai.request.model", points.model),
                             ];
                             counter.observe(if seen { points.seen } else { points.expected }, &attributes);
                         }
@@ -100,8 +120,8 @@ impl Metrics {
             for (provider, windows) in quotas.latest() {
                 for window in windows {
                     let attributes = [
-                        KeyValue::new("provider", provider.to_string()),
-                        KeyValue::new("window", window.name),
+                        KeyValue::new("slopfarm.provider", provider.to_string()),
+                        KeyValue::new("slopfarm.window", window.name),
                     ];
                     gauge.observe(window.used, &attributes);
                 }
@@ -114,74 +134,81 @@ impl Metrics {
                 let now = SystemTime::now();
                 for cooldown in cooldowns.current(now) {
                     let left = cooldown.until.duration_since(now).unwrap_or_default();
-                    gauge.observe(left.as_secs_f64(), &[KeyValue::new("target", cooldown.target)]);
+                    gauge.observe(left.as_secs_f64(), &[KeyValue::new("slopfarm.target", cooldown.target)]);
                 }
             })
             .build();
-        let seconds = |name: &'static str, description: &'static str| {
+        let seconds = |name: &'static str, description: &'static str, buckets: &[f64]| {
             (meter.f64_histogram(name).with_unit("s").with_description(description))
-                .with_boundaries(SECONDS.to_vec())
+                .with_boundaries(buckets.to_vec())
+                .build()
+        };
+        let usage = |name: &str, description: &'static str| {
+            (meter.u64_counter(format!("gen_ai.client.inference.usage.{name}")))
+                .with_unit("{token}")
+                .with_description(description)
+                .build()
+        };
+        // Powers of four, as the conventions have them.
+        let tokens: Vec<f64> = (0..14).map(|n| 4f64.powi(n)).collect();
+        let operation_tokens = |side: &str| {
+            (meter.u64_histogram(format!("gen_ai.client.inference.operation.{side}_tokens")))
+                .with_unit("{token}")
+                .with_description(format!("The {side} tokens of each answer."))
+                .with_boundaries(tokens.clone())
                 .build()
         };
         Self {
-            requests: seconds(
-                "slopfarm.request.duration",
-                "How long requests took, to the end of the answer.",
+            inference: seconds(
+                "gen_ai.client.inference.duration",
+                "How long each attempt with a provider took.",
+                &SECONDS,
             ),
-            attempts: seconds(
-                "slopfarm.attempt.duration",
-                "How long each provider that a request went to took.",
+            first_chunk: seconds(
+                "gen_ai.client.inference.time_to_first_chunk",
+                "How long each stream from a provider took to its first chunk.",
+                &SECONDS,
+            ),
+            output_chunk: seconds(
+                "gen_ai.client.inference.time_per_output_chunk",
+                "How long each chunk of a stream from a provider took after the one before.",
+                &SECONDS,
+            ),
+            tokens: [
+                usage("input_tokens", "The input tokens of answers."),
+                usage("output_tokens", "The output tokens of answers."),
+                usage(
+                    "cache_read.input_tokens",
+                    "The input tokens of answers read from the cache.",
+                ),
+                usage(
+                    "cache_write.input_tokens",
+                    "The input tokens of answers written to the cache.",
+                ),
+            ],
+            reasoning: usage(
+                "reasoning.output_tokens",
+                "The output tokens of answers spent on reasoning.",
+            ),
+            operation_tokens: [operation_tokens("input"), operation_tokens("output")],
+            cost: (meter.f64_counter("slopfarm.cost.usd").with_unit("{USD}"))
+                .with_description("What each attempt cost.")
+                .build(),
+            request: seconds(
+                "gen_ai.server.request.duration",
+                "How long each request took, to the end of its answer.",
+                &SECONDS,
             ),
             first_token: seconds(
-                "slopfarm.time_to_first_token",
-                "How long streams took to their first chunk.",
+                "gen_ai.server.time_to_first_token",
+                "How long each stream that was answered took to its first chunk.",
+                &FIRST_TOKEN,
             ),
-            tokens: (meter.u64_counter("slopfarm.tokens").with_unit("{token}"))
-                .with_description(
-                    "The tokens of answers; cached and cache_write count in prompt, reasoning in completion.",
-                )
-                .build(),
-            cost: (meter.f64_counter("slopfarm.cost.usd").with_unit("{USD}"))
-                .with_description("What requests cost, by the provider that each attempt went to.")
-                .build(),
-        }
-    }
-
-    /// Measures a request that ended, and each provider it went to.
-    pub(crate) fn record(&self, record: &Record, attempts: &[Attempt]) {
-        let at = |provider: &str, model: &str| {
-            let mut attributes = vec![
-                KeyValue::new("model", record.model.clone()),
-                KeyValue::new("provider", provider.to_owned()),
-                KeyValue::new("upstream_model", model.to_owned()),
-            ];
-            attributes.extend((record.client.as_ref()).map(|client| KeyValue::new("client", client.to_string())));
-            attributes
-        };
-        let mut answered = at(&record.provider, &record.upstream_model);
-        if let Some(ttft) = record.ttft {
-            self.first_token.record(ttft.as_secs_f64(), &answered);
-        }
-        let tokens = [
-            ("prompt", record.prompt_tokens),
-            ("completion", record.completion_tokens),
-            ("cached", record.cached_tokens),
-            ("cache_write", record.cache_write_tokens),
-            ("reasoning", record.reasoning_tokens),
-        ];
-        for (kind, count) in tokens.into_iter().filter_map(|(kind, count)| Some((kind, count?))) {
-            self.tokens
-                .add(count, &[&answered[..], &[KeyValue::new("type", kind)]].concat());
-        }
-        answered.push(KeyValue::new("status", i64::from(record.status)));
-        self.requests.record(record.duration.as_secs_f64(), &answered);
-        for attempt in attempts {
-            let mut attributes = at(&attempt.provider, &attempt.model);
-            if let Some(usd) = attempt.cost {
-                self.cost.add(usd, &attributes);
-            }
-            attributes.push(KeyValue::new("status", i64::from(attempt.status)));
-            self.attempts.record(attempt.duration.as_secs_f64(), &attributes);
+            output_token: seconds(
+                "gen_ai.server.time_per_output_token",
+                "How long each stream that was answered took per output token after the first.",
+                &PER_TOKEN,
+            ),
         }
     }
 }

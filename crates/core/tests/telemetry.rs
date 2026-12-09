@@ -1,9 +1,9 @@
-//! What the gateway reports to OpenTelemetry: metrics of each request and each attempt,
-//! the tokens and costs of answers, and the budgets and the cooldowns when metrics are
-//! collected; a trace of each request with an inference span of the GenAI conventions for
-//! each attempt, which its log line carries. The Grafana dashboard queries the metrics by
-//! their names in Prometheus. A binary of its own, since the instruments come from the
-//! global providers.
+//! What the gateway reports to OpenTelemetry in the terms of the GenAI conventions: each
+//! request as a model server and each attempt as an inference client, in spans and metrics
+//! that share their attributes; the costs of attempts, and the budgets and the cooldowns
+//! when metrics are collected. The request's log line carries its trace. The Grafana
+//! dashboard queries the metrics and their attributes by their names in Prometheus. A
+//! binary of its own, since the instruments come from the global providers.
 
 mod common;
 
@@ -19,7 +19,7 @@ use opentelemetry::logs::AnyValue;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLoggerProvider};
-use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics};
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData, ResourceMetrics, ScopeMetrics};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use regex::Regex;
@@ -44,7 +44,9 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let _logging = (tracing_subscriber::registry())
         .with(OpenTelemetryTracingBridge::new(&loggers))
         .set_default();
-    let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000});
+    let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000,
+        "prompt_tokens_details": {"cached_tokens": 200_000, "cache_write_tokens": 100_000},
+        "completion_tokens_details": {"reasoning_tokens": 300_000}});
     let answer = move || {
         let usage = usage.clone();
         async move { completion("m", "hi", usage) }
@@ -69,37 +71,58 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let body = json(response).await;
     assert_eq!(body["choices"][0]["message"]["content"], "hi", "{body}");
 
+    // The request is measured as a model server's; each attempt as an inference client's,
+    // with the attributes of its span. Only the provider that answered has tokens and costs.
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
-    let at =
-        |provider: &str, rest: &str| format!("client=agent model=smart provider={provider} {rest}upstream_model=m");
+    let served = "gen_ai.operation.name=chat gen_ai.provider.name=slopfarm gen_ai.request.model=smart \
+                   slopfarm.client=agent slopfarm.model=smart";
     assert_eq!(
-        points(&exported, "slopfarm.request.duration"),
-        [(at("mock", "status=200 "), 1.0)]
+        points(&exported, "gen_ai.server.request.duration"),
+        [(served.into(), 1.0)]
     );
-    let attempts = [(at("broken", "status=500 "), 1.0), (at("mock", "status=200 "), 1.0)];
-    assert_eq!(points(&exported, "slopfarm.attempt.duration"), attempts);
-    let tokens = [
-        (at("mock", "type=completion "), 500_000.0),
-        (at("mock", "type=prompt "), 1_000_000.0),
-    ];
-    assert_eq!(points(&exported, "slopfarm.tokens"), tokens);
-    assert_eq!(points(&exported, "slopfarm.cost.usd"), [(at("mock", ""), 2.0)]);
-    let budget = "budget=smart layer=downstream window=1h".to_owned();
+    let inference = |provider: &str, url: &str, rest: &str| {
+        let port = url::Url::parse(url).unwrap().port().unwrap();
+        sorted(&format!(
+            "gen_ai.operation.name=chat gen_ai.provider.name=openai gen_ai.request.model=m server.address=127.0.0.1 \
+             server.port={port} slopfarm.client=agent slopfarm.model=smart slopfarm.provider={provider} {rest}"
+        ))
+    };
+    let failed = inference("broken", &broken, "error.type=500");
+    let answered = inference("mock", &mock, "gen_ai.response.model=m");
+    let attempts = [(failed.clone(), 1.0), (answered.clone(), 1.0)];
+    assert_eq!(points(&exported, "gen_ai.client.inference.duration"), attempts);
+    let unknown = sorted(&format!("{answered} gen_ai.token.modality=unknown"));
+    for (tokens, count) in [
+        ("input_tokens", 1_000_000.0),
+        ("output_tokens", 500_000.0),
+        ("cache_read.input_tokens", 200_000.0),
+        ("cache_write.input_tokens", 100_000.0),
+    ] {
+        let name = format!("gen_ai.client.inference.usage.{tokens}");
+        assert_eq!(points(&exported, &name), [(unknown.clone(), count)], "{name}");
+    }
+    let reasoning = points(&exported, "gen_ai.client.inference.usage.reasoning.output_tokens");
+    assert_eq!(reasoning, [(answered.clone(), 300_000.0)]);
+    let operations = points(&exported, "gen_ai.client.inference.operation.output_tokens");
+    assert_eq!(operations, [(answered.clone(), 1.0)]);
+    assert_eq!(points(&exported, "slopfarm.cost.usd"), [(answered.clone(), 2.0)]);
+    let budget = "slopfarm.budget.layer=downstream slopfarm.budget.name=smart slopfarm.window=1h".to_owned();
     assert_eq!(points(&exported, "slopfarm.budget.spent.usd"), [(budget.clone(), 2.0)]);
     assert_eq!(points(&exported, "slopfarm.budget.limit.usd"), [(budget, 10.0)]);
     let cooling = points(&exported, "slopfarm.cooldown");
     assert!(
-        matches!(&cooling[..], [(target, seconds)] if target == "target=broken/m" && *seconds > 0.0),
+        matches!(&cooling[..], [(target, seconds)] if target == "slopfarm.target=broken/m" && *seconds > 0.0),
         "{cooling:?}"
     );
 
     // The request's span has what the consumer asked and what its budgets count; each
-    // provider's span is an inference span of the GenAI conventions, with what it cost.
+    // provider's span is an inference span, with what it cost.
     let finished = spans.get_finished_spans().unwrap();
     let request = finished.iter().find(|span| span.span_kind == SpanKind::Server).unwrap();
-    assert_eq!(request.name, "/chat/completions smart");
-    let attributes = "charged=2 client=agent model=smart status=200 stream=false throttled=false";
+    assert_eq!(request.name, "chat smart");
+    let attributes = "http.response.status_code=200 slopfarm.charged=2 slopfarm.client=agent slopfarm.model=smart \
+                      slopfarm.stream=false slopfarm.throttled=false";
     assert_eq!(label(request.attributes.iter()), attributes);
     let attempts: Vec<_> = (finished.iter())
         .filter(|span| span.parent_span_id == request.span_context.span_id())
@@ -112,15 +135,13 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
             )
         })
         .collect();
-    let chat = "gen_ai.operation.name=chat gen_ai.provider.name";
-    let answered = "gen_ai.request.model=m gen_ai.response.id=up gen_ai.response.model=m \
-                    gen_ai.usage.input_tokens=1000000 gen_ai.usage.output_tokens=500000";
+    let answer = "gen_ai.response.id=up gen_ai.response.finish_reasons=[\"stop\"] gen_ai.usage.input_tokens=1000000 \
+                  gen_ai.usage.output_tokens=500000 gen_ai.usage.cache_read.input_tokens=200000 \
+                  gen_ai.usage.cache_write.input_tokens=100000 gen_ai.usage.reasoning.output_tokens=300000 \
+                  slopfarm.cost=2";
     assert_eq!(
         attempts,
-        [
-            (format!("error.type=500 {chat}=broken gen_ai.request.model=m"), true),
-            (format!("cost=2 {chat}=mock {answered}"), false),
-        ]
+        [(failed, true), (sorted(&format!("{answered} {answer}")), false)]
     );
     let logs = logs.get_emitted_logs().unwrap();
     let line = (logs.iter())
@@ -129,18 +150,33 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let trace = line.record.trace_context().map(|context| context.trace_id);
     assert_eq!(trace, Some(request.span_context.trace_id()));
 
-    // A stream for the time to its first token, the providers' limits, and a request on a
-    // plan whose windows slopfarm sizes for the points it used: 6 of the week, where 1.2 USD
-    // at its share of the plan, 0.45, expect 4.269 of the 12.65 USD that a week holds.
-    text(setup.chat(Some(&setup.key("agent")), "smart", true).await).await;
-    let finished = spans.get_finished_spans().unwrap();
-    let streamed = (finished.iter().rev())
-        .find(|span| span.span_kind == SpanKind::Client)
-        .unwrap();
-    let streamed = label(streamed.attributes.iter());
-    assert!(streamed.contains("gen_ai.request.stream=true"), "{streamed}");
+    // A stream with settings for the time to its first token, the providers' limits, and a
+    // request on a plan whose windows slopfarm sizes for the points it used: 6 of the week,
+    // where 1.2 USD at its share of the plan, 0.45, expect 4.269 of the 12.65 USD that a week
+    // holds.
+    let settings = json!({"model": "smart", "stream": true, "messages": [{"role": "user", "content": "Say hi"}],
+        "max_completion_tokens": 100, "temperature": 0.5, "top_p": 0.9, "frequency_penalty": 0.1,
+        "presence_penalty": 0.2, "stop": ["x"], "seed": 7, "n": 2, "reasoning_effort": "low",
+        "response_format": {"type": "json_object"}});
+    text(setup.post(Some(&setup.key("agent")), &settings).await).await;
+    let last = |kind: SpanKind| {
+        let finished = spans.get_finished_spans().unwrap();
+        let span = finished.into_iter().rev().find(|span| span.span_kind == kind).unwrap();
+        label(span.attributes.iter())
+    };
+    let streamed = last(SpanKind::Client);
+    let asked: Vec<_> = (streamed.split(' '))
+        .filter(|pair| pair.starts_with("gen_ai.request.") || pair.starts_with("gen_ai.output."))
+        .collect();
+    let asked_for = "gen_ai.output.type=json gen_ai.request.choice.count=2 gen_ai.request.frequency_penalty=0.1 \
+                     gen_ai.request.max_tokens=100 gen_ai.request.model=m gen_ai.request.presence_penalty=0.2 \
+                     gen_ai.request.reasoning.level=low gen_ai.request.seed=7 gen_ai.request.stop_sequences=[\"x\"] \
+                     gen_ai.request.stream=true gen_ai.request.temperature=0.5 gen_ai.request.top_p=0.9";
+    assert_eq!(asked.join(" "), asked_for);
     assert!(streamed.contains("gen_ai.response.time_to_first_chunk="), "{streamed}");
+    assert!(last(SpanKind::Server).contains("slopfarm.stream=true"));
     text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
+    assert!(last(SpanKind::Client).contains("gen_ai.provider.name=minimax"));
     let counted = async {
         while setup.limits.status().await.iter().all(|p| p.points.is_empty()) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -149,13 +185,17 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     tokio::time::timeout(Duration::from_secs(5), counted).await.unwrap();
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
-    let week = "model=MiniMax-M4 provider=plan window=week".to_owned();
+    let week = "gen_ai.request.model=MiniMax-M4 slopfarm.provider=plan slopfarm.window=week".to_owned();
     assert_eq!(points(&exported, "slopfarm.plan.points.seen"), [(week.clone(), 6.0)]);
     let expected = points(&exported, "slopfarm.plan.points.expected");
     assert!(
         matches!(&expected[..], [(at, points)] if *at == week && (points - 4.269).abs() < 0.001),
         "{expected:?}"
     );
+    let first_token = points(&exported, "gen_ai.server.time_to_first_token");
+    assert_eq!(first_token, [(served.into(), 1.0)]);
+
+    // The dashboard queries only metrics and attributes that slopfarm exports.
     let mut names = HashSet::new();
     for metric in exported.last().unwrap().scope_metrics().flat_map(ScopeMetrics::metrics) {
         let unit = match metric.unit() {
@@ -165,21 +205,26 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         };
         let name = format!("{}{unit}", metric.name().replace('.', "_"));
         let series: &[&str] = match metric.data() {
-            AggregatedMetrics::F64(MetricData::Histogram(_)) => &["_bucket", "_count", "_sum"],
+            AggregatedMetrics::F64(MetricData::Histogram(_)) | AggregatedMetrics::U64(MetricData::Histogram(_)) => {
+                &["_bucket", "_count", "_sum"]
+            }
             AggregatedMetrics::F64(MetricData::Sum(_)) | AggregatedMetrics::U64(MetricData::Sum(_)) => &["_total"],
             _ => &[""],
         };
         names.extend(series.iter().map(|suffix| format!("{name}{suffix}")));
+        let attributes = data(metric).into_iter().flat_map(|(attributes, _)| attributes);
+        names.extend(attributes.map(|kv| kv.key.as_str().replace('.', "_")));
     }
     let dashboard = include_str!("../../../grafana/slopfarm.json");
-    let queried: HashSet<_> = Regex::new("slopfarm_[a-z_]+")
+    let queried: HashSet<_> = Regex::new("(?:gen_ai|slopfarm)_[a-z_]+")
         .unwrap()
         .find_iter(dashboard)
         .map(|m| m.as_str().to_owned())
         .collect();
+    let missing: Vec<_> = queried.difference(&names).collect();
     assert!(
-        queried.is_subset(&names),
-        "the dashboard queries {queried:?}, but slopfarm exports {names:?}"
+        missing.is_empty(),
+        "the dashboard queries {missing:?}, which slopfarm does not export"
     );
     assert!(!queried.is_empty());
 }
@@ -191,6 +236,13 @@ fn label<'a>(attributes: impl Iterator<Item = &'a KeyValue>) -> String {
     pairs.join(" ")
 }
 
+/// Attributes as [`label`] gives them, from `key=value` pairs in any order.
+fn sorted(pairs: &str) -> String {
+    let mut pairs: Vec<_> = pairs.split_whitespace().collect();
+    pairs.sort_unstable();
+    pairs.join(" ")
+}
+
 /// The data points of a metric in the latest export, in order: their attributes, and
 /// their value, or a histogram's count.
 fn points(exported: &[ResourceMetrics], name: &str) -> Vec<(String, f64)> {
@@ -198,23 +250,31 @@ fn points(exported: &[ResourceMetrics], name: &str) -> Vec<(String, f64)> {
     let metric = metrics
         .find(|metric| metric.name() == name)
         .unwrap_or_else(|| panic!("no {name}"));
-    let mut points: Vec<_> = match metric.data() {
-        AggregatedMetrics::F64(MetricData::Histogram(h)) => h
-            .data_points()
-            .map(|p| (label(p.attributes()), p.count() as f64))
-            .collect(),
-        AggregatedMetrics::F64(MetricData::Sum(s)) => {
-            s.data_points().map(|p| (label(p.attributes()), p.value())).collect()
-        }
-        AggregatedMetrics::U64(MetricData::Sum(s)) => s
-            .data_points()
-            .map(|p| (label(p.attributes()), p.value() as f64))
-            .collect(),
-        AggregatedMetrics::F64(MetricData::Gauge(g)) => {
-            g.data_points().map(|p| (label(p.attributes()), p.value())).collect()
-        }
-        _ => panic!("{name} is of an unexpected kind"),
-    };
+    let mut points: Vec<_> = (data(metric).into_iter())
+        .map(|(attributes, value)| (label(attributes.iter()), value))
+        .collect();
     points.sort_by(|a, b| a.0.cmp(&b.0));
     points
+}
+
+/// The data points of a metric: their attributes, and their value, or a histogram's count.
+fn data(metric: &Metric) -> Vec<(Vec<KeyValue>, f64)> {
+    match metric.data() {
+        AggregatedMetrics::F64(MetricData::Histogram(h)) => (h.data_points())
+            .map(|p| (p.attributes().cloned().collect(), p.count() as f64))
+            .collect(),
+        AggregatedMetrics::U64(MetricData::Histogram(h)) => (h.data_points())
+            .map(|p| (p.attributes().cloned().collect(), p.count() as f64))
+            .collect(),
+        AggregatedMetrics::F64(MetricData::Sum(s)) => (s.data_points())
+            .map(|p| (p.attributes().cloned().collect(), p.value()))
+            .collect(),
+        AggregatedMetrics::U64(MetricData::Sum(s)) => (s.data_points())
+            .map(|p| (p.attributes().cloned().collect(), p.value() as f64))
+            .collect(),
+        AggregatedMetrics::F64(MetricData::Gauge(g)) => (g.data_points())
+            .map(|p| (p.attributes().cloned().collect(), p.value()))
+            .collect(),
+        _ => panic!("{} is of an unexpected kind", metric.name()),
+    }
 }

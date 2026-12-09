@@ -179,6 +179,11 @@ impl Client {
         &self.capabilities
     }
 
+    /// The URL of the API, without a trailing slash.
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
     /// Fails with [`Error::Unsupported`] if the request needs a feature that the API
     /// lacks, streamed or not.
     fn check(&self, request: &impl Wire, streaming: bool) -> Result<(), Error> {

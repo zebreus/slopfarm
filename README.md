@@ -584,33 +584,45 @@ keeps as structured metadata: client, model, provider, upstream_model, stream, s
 error, prompt_tokens, completion_tokens, cost, charged, throttled, ttft_ms and
 duration_ms; `{service_name="slopfarm"} | status >= 500` finds the failures.
 
+slopfarm describes requests in the terms of OpenTelemetry's
+[GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/tree/v0.1.0/docs/gen-ai)
+(v0.1.0, still in development). To the consumer, slopfarm is a model server; to each
+provider that a request goes to, an inference client. What the conventions have no names
+for is under `slopfarm.*`: the model as the consumer requested it (`slopfarm.model`), the
+`slopfarm.client`, the `slopfarm.provider` as configured, costs and budgets. Prompts,
+answers and conversation IDs are not recorded.
+
 Each request leaves a trace. The span kind tells the two sides apart:
 
-- The request's span, of kind server, is the downstream side: the request as the
-  consumer made it. It is named after the endpoint and the model as requested, such as
-  `/chat/completions smart`. It carries the client, the model, stream, status, error,
-  throttled, and `charged`: what the request counts against the budgets of the model
-  and of the client.
+- The request's span, of kind server, is the downstream side. It is named after the
+  operation and the model as requested, such as `chat smart`. It carries
+  `slopfarm.model`, `slopfarm.client`, `slopfarm.stream`, `slopfarm.throttled`, the
+  `http.response.status_code`, and `slopfarm.charged`: what the request counts against
+  the budgets of the model and of the client.
 - In it, a span of kind client for each provider that the request went to is the
-  upstream side. These are inference spans of OpenTelemetry's
-  [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)
-  (v0.1.0, still in development). They are named after the operation and the provider's
-  model, such as `chat MiniMax-M4`, and carry `gen_ai.provider.name`,
-  `gen_ai.request.model`, the effort as `gen_ai.request.reasoning.level`, the answer's
-  `gen_ai.response.id` and `gen_ai.response.model`, its tokens as `gen_ai.usage.*`, and
-  for streams `gen_ai.request.stream` and `gen_ai.response.time_to_first_chunk`. Their
-  `cost` is what the provider cost, which counts against its upstream budgets; the
-  conventions have no attributes for costs.
+  upstream side: an
+  [inference span](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md).
+  It is named after the operation and the provider's model, such as `chat MiniMax-M4`.
+  It carries the provider as `gen_ai.provider.name`: the name that the conventions know
+  it by, such as `deepseek` or `x_ai`, else its dialect's, such as `openrouter`, and
+  `openai` for a provider of no known dialect. It carries the provider's
+  `server.address` and `server.port`, `gen_ai.request.model`, the settings of the request
+  as sent (`gen_ai.request.max_tokens`, `temperature`, `top_p`, `frequency_penalty`,
+  `presence_penalty`, `stop_sequences`, `seed`, `choice.count`, `reasoning.level`,
+  `stream`, and `gen_ai.output.type`), the answer's `gen_ai.response.id`, `model` and
+  `finish_reasons`, its tokens as `gen_ai.usage.*`, and for streams
+  `gen_ai.response.time_to_first_chunk`. Its `slopfarm.cost` is what the provider cost,
+  which counts against its upstream budgets.
 
-Only the provider spans carry `gen_ai.*`, so tools that read the conventions count
-each call once. A failed attempt has the status error and its HTTP status as
-`error.type`. A request that failed with a 5xx has the status error too; refusals, such
-as past a budget, do not. The log line of the request carries its trace, so Grafana
-links one to the other. In Tempo,
+Of the spans, only the provider spans carry `gen_ai.*`, so tools that read the
+conventions count each call once. A failed attempt has the status error and its HTTP
+status as `error.type`; one that the consumer went away from has only the `error.type`
+499, since it says nothing about the provider. A request that failed with a 5xx has the
+status error and the `error.type` too; refusals, such as past a budget, do not. The log
+line of the request carries its trace, so Grafana links one to the other. In Tempo,
 `{resource.service.name="slopfarm" && kind = server && status = error}` finds the
 failed requests; without `kind = server`, also those that a fallback saved.
-`{kind = client && span.gen_ai.provider.name = "minimax"}` finds the calls to a
-provider.
+`{kind = client && span.slopfarm.provider = "minimax"}` finds the calls to a provider.
 
 [`grafana/slopfarm.json`](grafana/slopfarm.json) is a dashboard of all three: the
 requests, failures, tokens and cost of the time range; requests by model and status,
@@ -627,30 +639,40 @@ services.grafana.provision.dashboards.settings.providers = [
 ];
 ```
 
-The metrics, with the names that Prometheus gives them:
+The metrics, with the names that Prometheus gives them, where dots become underscores:
 
 | Metric | Kind | What it measures |
 | --- | --- | --- |
-| `slopfarm_request_duration_seconds` | histogram | Each request, to the end of its answer. |
-| `slopfarm_attempt_duration_seconds` | histogram | Each provider that a request went to. |
-| `slopfarm_time_to_first_token_seconds` | histogram | Each stream, to its first chunk. |
-| `slopfarm_tokens_total` | counter | The tokens of answers, by `type`: `prompt`, `completion`, and the parts of them `cached`, `cache_write` and `reasoning`. |
+| `gen_ai_server_request_duration_seconds` | histogram | Each request, to the end of its answer. |
+| `gen_ai_server_time_to_first_token_seconds` | histogram | Each stream that was answered, to its first chunk. |
+| `gen_ai_server_time_per_output_token_seconds` | histogram | Each stream that was answered: the time after its first chunk per output token after the first. |
+| `gen_ai_client_inference_duration_seconds` | histogram | Each attempt with a provider. |
+| `gen_ai_client_inference_time_to_first_chunk_seconds` | histogram | Each attempt whose provider streams, to its first chunk. |
+| `gen_ai_client_inference_time_per_output_chunk_seconds` | histogram | Each chunk of such a stream after the first, from the chunk before it. |
+| `gen_ai_client_inference_usage_input_tokens_total`, `gen_ai_client_inference_usage_output_tokens_total` | counter | The input and output tokens of answers. |
+| `gen_ai_client_inference_usage_cache_read_input_tokens_total`, `gen_ai_client_inference_usage_cache_write_input_tokens_total`, `gen_ai_client_inference_usage_reasoning_output_tokens_total` | counter | The parts of them read from the cache, written to it, and spent on reasoning. |
+| `gen_ai_client_inference_operation_input_tokens`, `gen_ai_client_inference_operation_output_tokens` | histogram | The input and output tokens of each answer. |
 | `slopfarm_cost_usd_total` | counter | What each attempt cost: as the provider reported it, or by its price, times the provider's cost multiplier. |
-| `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `budget`, `layer` and `window`. |
-| `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `provider` and `window`, as last fetched. |
-| `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `provider`, `window` and `model`, where slopfarm sizes the windows, such as MiniMax's. |
-| `slopfarm_cooldown_seconds` | gauge | How long a `target` that failed is still skipped. |
+| `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
+| `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
+| `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `slopfarm_provider`, `slopfarm_window` and `gen_ai_request_model`, where slopfarm sizes the windows, such as MiniMax's. |
+| `slopfarm_cooldown_seconds` | gauge | How long a `slopfarm_target` that failed is still skipped. |
 
-Requests, attempts, first tokens, tokens and costs carry the model as requested
-(`model`), the `provider`, the provider's model (`upstream_model`), the `client` if
-clients are configured. The durations of requests and attempts also carry the HTTP
-`status`. A request refused before it reached a provider has no provider. For example:
+The measurements of requests carry `gen_ai.operation.name`, `gen_ai.provider.name`
+`slopfarm`, the model as requested as `gen_ai.request.model` and `slopfarm.model`, the
+`slopfarm.client` if clients are configured, and for a request that was not answered,
+its HTTP status as `error.type`. Those of attempts, and their costs, carry the
+attributes of their spans: the provider, its server, the provider's model as
+`gen_ai.request.model` and `gen_ai.response.model`, `slopfarm.model` and
+`slopfarm.client`; their durations also `error.type`. The token counters carry
+`gen_ai.token.modality`, `unknown` since providers rarely tell it, except the reasoning
+tokens. The histograms have the buckets of the conventions. For example:
 
 ```promql
 # The median time to the first token of each model in the last hour
-histogram_quantile(0.5, sum by (model, le) (rate(slopfarm_time_to_first_token_seconds_bucket[1h])))
+histogram_quantile(0.5, sum by (slopfarm_model, le) (rate(gen_ai_server_time_to_first_token_seconds_bucket[1h])))
 # What each provider cost in the last day
-sum by (provider) (increase(slopfarm_cost_usd_total[1d]))
+sum by (slopfarm_provider) (increase(slopfarm_cost_usd_total[1d]))
 ```
 
 ## Architecture

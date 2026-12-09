@@ -170,6 +170,8 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
     fn usage_mut(&mut self) -> &mut Option<Usage>;
     /// Whether the object has choices; the final usage chunk of a stream has none.
     fn has_choices(&self) -> bool;
+    /// Why each choice that ended stopped, by the choice's index.
+    fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)>;
 }
 
 /// Options for a streamed response.

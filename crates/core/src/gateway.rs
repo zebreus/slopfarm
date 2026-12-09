@@ -693,7 +693,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 _ => None,
             };
             let watching = self.quotas.watch(&provider.name, &upstream_model);
-            let tape = ticket.attempt(&provider.name, &upstream_model, sent, pricing, routed, watching);
+            let tape = ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching);
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
             let error = match self
@@ -917,9 +917,7 @@ impl Gateway {
             None => request,
         };
         let upstream_streams = plan.upstream_streams(stream);
-        if upstream_streams {
-            ticket.streams();
-        }
+        ticket.sends(target.settings(), choices, upstream_streams);
         // A stream ends with the usage, to record it; it is hidden again if the consumer
         // did not ask.
         let usage_at_end = upstream_streams && capabilities.supports(Feature::StreamUsage);

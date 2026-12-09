@@ -18,6 +18,8 @@ use slopfarm_types::{
 };
 use slopfarm_upstream::{Capabilities, Feature, Wire};
 
+use crate::trace::Settings;
+
 /// A stream of upstream chunks.
 pub(crate) type Upstream<T> = slopfarm_upstream::Chunks<T>;
 
@@ -29,6 +31,9 @@ pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> 
 
     /// How many choices the consumer asked for.
     fn choices(&self) -> u32;
+
+    /// What the request asks of the model, for its trace.
+    fn settings(&self) -> Settings;
 
     /// The URLs of images that are not inline.
     fn remote_images(&mut self) -> Vec<&mut String>;
@@ -147,6 +152,25 @@ fn stop_list(stop: Option<Stop>) -> Vec<String> {
 impl Emulate for ChatRequest {
     fn choices(&self) -> u32 {
         self.n.unwrap_or(1).max(1)
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            max_tokens: self.max_completion_tokens.or(self.max_tokens),
+            temperature: self.temperature,
+            top_p: self.top_p,
+            frequency_penalty: self.frequency_penalty,
+            presence_penalty: self.presence_penalty,
+            stop: stop_list(self.stop.clone()),
+            seed: self.seed,
+            effort: (self.reasoning_effort.as_ref().map(ToString::to_string))
+                .or_else(|| Some(self.extra.get("reasoning")?["effort"].as_str()?.to_owned())),
+            output: match self.response_format {
+                Some(ResponseFormat::Text { .. }) => Some("text"),
+                Some(ResponseFormat::JsonObject { .. } | ResponseFormat::JsonSchema { .. }) => Some("json"),
+                _ => None,
+            },
+        }
     }
 
     fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>> {
@@ -375,6 +399,19 @@ fn without_prompt_caching(request: &mut ChatRequest) {
 impl Emulate for CompletionRequest {
     fn choices(&self) -> u32 {
         self.n.unwrap_or(1).max(1)
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            max_tokens: self.max_tokens,
+            temperature: self.temperature,
+            top_p: self.top_p,
+            frequency_penalty: self.frequency_penalty,
+            presence_penalty: self.presence_penalty,
+            stop: stop_list(self.stop.clone()),
+            seed: self.seed,
+            ..Settings::default()
+        }
     }
 
     fn remote_images(&mut self) -> Vec<&mut String> {
