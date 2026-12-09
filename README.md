@@ -304,18 +304,19 @@ of the plan's price, a week's share of a month, and the 5 hours a tenth of that.
 these sizes, the dashboard shows what the windows leave of each model, as for OpenCode
 Go.
 
-The shares were seen on one tier, and MiniMax can change them, so slopfarm checks them
-against its own requests. It reads the windows when a request to the plan begins, and
-again 0.5 s after the last request that ran with it ended. The points that each window
-went down by in between are the points seen; the points expected are what the requests
-cost at API prices, times the shares, over what the window holds. Where several models
-ran at once, they share the points seen by what each was expected to use. The windows
+The shares were seen on Explore, for 55 USD a month. Per USD, Go gives a sixth less
+use, and Build and Scale about 5% more; and MiniMax can change them. So slopfarm checks
+the shares against its own requests. It reads the windows when a request to the plan
+begins, and again 0.5 s after the last request that ran with it ended. The points that
+each window went down by in between are the points seen; the points expected are what
+the requests cost at API prices, times the shares, over what the window holds. A
+window's points seen go to the models it limits, by what each was expected to use. The windows
 report whole percents, so one request seldom moves a point, but over many requests the
 points seen add up to those expected while the shares hold. The dashboard shows both
 since slopfarm started, and marks a model whose points seen differ from those expected
 by more than a quarter, and by more than chance explains: twice the square root of the
 points expected. Grafana shows their ratio. Requests with the same key outside slopfarm
-count too, but only while slopfarm's run.
+count too, but only while slopfarm's requests run.
 
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the

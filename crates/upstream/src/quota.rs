@@ -15,6 +15,11 @@ use crate::{Dialect, Error};
 /// allowance.
 const GO_WINDOWS: [(&str, f64); 3] = [("5 hours", 0.2), ("week", 0.5), ("month", 1.0)];
 
+/// What the 5 hours and the week of a MiniMax plan hold, as shares of what the plan costs
+/// a month: the week its share of a month, and the 5 hours a tenth of the week (seen live
+/// on 2026-12-08).
+const MINIMAX_WINDOWS: [f64; 2] = [0.023, 0.23];
+
 /// new-api's units of spending per USD, as OpenLux counts them.
 const QUOTA_PER_USD: f64 = 500_000.0;
 
@@ -34,8 +39,8 @@ pub struct Window {
     pub resets_at: Option<SystemTime>,
     /// Whether the provider refuses the models it limits until it resets.
     pub exhausted: bool,
-    /// What it holds in USD of the plan: OpenCode Go's share of its monthly price, and
-    /// where a provider publishes no allowance, what slopfarm sizes it at.
+    /// What it holds in USD of the plan, where slopfarm knows: its share of what the plan
+    /// costs a month.
     pub holds: Option<f64>,
     limits: Models,
 }
@@ -81,8 +86,9 @@ impl Api {
         }
     }
 
-    /// The limits in the API's answer.
-    pub(crate) fn read(self, body: &[u8], now: SystemTime) -> Result<Vec<Window>, Error> {
+    /// The limits in the API's answer, for a plan that costs `plan_price` a month in USD
+    /// where the provider publishes no allowance.
+    pub(crate) fn read(self, body: &[u8], now: SystemTime, plan_price: Option<f64>) -> Result<Vec<Window>, Error> {
         let windows = match self {
             Self::OpenCodeGo => {
                 let GoUsage { usage } = parse(body)?;
@@ -106,7 +112,9 @@ impl Api {
                     let message = remains.base_resp.status_msg;
                     return Err(Error::Reported(Box::new(ErrorBody::new("api_error", message))));
                 }
-                remains.model_remains.into_iter().flat_map(Group::windows).collect()
+                (remains.model_remains.into_iter())
+                    .flat_map(|group| group.windows(plan_price))
+                    .collect()
             }
             Self::OpenRouterKey => {
                 let Key { data } = parse(body)?;
@@ -220,22 +228,22 @@ struct Group {
 
 impl Group {
     /// Only the `general` group holds the text models; MiniMax-M4 counts toward its
-    /// week alone.
-    fn windows(self) -> [Window; 2] {
+    /// week alone. Its windows hold their shares of the plan's price.
+    fn windows(self, plan_price: Option<f64>) -> [Window; 2] {
         let general = self.model_name == "general";
         let name = |window: &str| match general {
             true => window.to_owned(),
             false => format!("{}: {window}", self.model_name),
         };
         let at = |millis| Some(UNIX_EPOCH + Duration::from_millis(millis));
-        let window = |name: String, remaining: f64, status: u8, (start, end), limits: Models| Window {
+        let window = |name: String, remaining: f64, status: u8, (start, end), limits: Models, share: f64| Window {
             name,
             used: 1.0 - remaining / 100.0,
             detail: None,
             starts_at: at(start),
             resets_at: at(end),
             exhausted: status == 2,
-            holds: None,
+            holds: plan_price.filter(|_| general).map(|price| share * price),
             limits,
         };
         let (five_hours, week): (Models, Models) = match general {
@@ -249,6 +257,7 @@ impl Group {
                 self.current_interval_status,
                 (self.start_time, self.end_time),
                 five_hours,
+                MINIMAX_WINDOWS[0],
             ),
             window(
                 name("week"),
@@ -256,6 +265,7 @@ impl Group {
                 self.current_weekly_status,
                 (self.weekly_start_time, self.weekly_end_time),
                 week,
+                MINIMAX_WINDOWS[1],
             ),
         ]
     }
@@ -379,7 +389,7 @@ mod tests {
 
     fn read(api: Api, body: serde_json::Value) -> Vec<Window> {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
-        api.read(body.to_string().as_bytes(), now).unwrap()
+        api.read(body.to_string().as_bytes(), now, Some(55.0)).unwrap()
     }
 
     #[test]
@@ -456,6 +466,11 @@ mod tests {
         assert!((windows[0].used - 0.01).abs() < 1e-9);
         assert!(!windows[0].limits("MiniMax-M4"), "M4 counts toward the week alone");
         assert!(windows[1].limits("MiniMax-M4"));
+        let holds: Vec<_> = windows
+            .iter()
+            .map(|w| (w.holds.unwrap() * 1000.0).round() / 1000.0)
+            .collect();
+        assert_eq!(holds, [1.265, 12.65], "of a plan for 55 USD a month");
         assert_eq!(
             (windows[1].starts_at, windows[1].resets_at),
             (
@@ -467,6 +482,7 @@ mod tests {
         let refused = Api::MiniMaxPlan.read(
             br#"{"base_resp": {"status_code": 1004, "status_msg": "login fail"}}"#,
             SystemTime::now(),
+            None,
         );
         assert!(matches!(refused, Err(Error::Reported(body)) if body.message == "login fail"));
     }

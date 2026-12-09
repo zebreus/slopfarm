@@ -28,6 +28,10 @@ use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::secret::{Watched, create_key};
 
+/// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
+/// a copy of the request for each choice, all at once.
+const MAX_CHOICES: u32 = 128;
+
 /// The gateway. It serves the consumer API through [`slopfarm_downstream::router`].
 #[derive(Debug)]
 pub struct Gateway {
@@ -97,7 +101,7 @@ pub(crate) struct Routed {
     /// The model's name as answers give it.
     pub(crate) name: String,
     /// The list price that a free model's answers count at, for the budgets of the routing
-    /// model; others count what they cost.
+    /// model and of the client; others count what they cost.
     pub(crate) price: Option<Price>,
 }
 
@@ -188,7 +192,8 @@ impl Gateway {
             );
         }
 
-        let budgets = Arc::new(Budgets::new(&config.budgets).map_err(ConfigError::Invalid)?);
+        let names = config.clients.keys().map(String::as_str);
+        let budgets = Arc::new(Budgets::new(&config.budgets, names).map_err(ConfigError::Invalid)?);
         budgets.load(&store).await?;
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
@@ -312,7 +317,7 @@ impl Config {
         for (name, client) in &self.clients {
             expiry(name, client)?;
         }
-        Budgets::new(&self.budgets).map_err(ConfigError::Invalid)?;
+        Budgets::new(&self.budgets, self.clients.keys().map(String::as_str)).map_err(ConfigError::Invalid)?;
         Ok(())
     }
 }
@@ -515,7 +520,7 @@ fn quota_used_up(provider: &str, window: &Window) -> Error {
 /// The error for a target whose cost a budget would count, but slopfarm cannot tell.
 fn unpriced(model: &str, target: &str, why: &str) -> Error {
     internal(format!(
-        "a budget limits {model} through {target}, but slopfarm cannot tell what that costs; {why}"
+        "a budget would count what {model} costs through {target}, but slopfarm cannot tell; {why}"
     ))
 }
 
@@ -607,6 +612,11 @@ impl<E: Emulate> Generate<E> for Gateway {
         );
         let prepared = async {
             permit(caller.as_ref(), &model)?;
+            if request.choices() > MAX_CHOICES {
+                let mut error = Error::bad_request(format!("`n` may be at most {MAX_CHOICES}"));
+                error.body.param = Some("n".into());
+                return Err(error);
+            }
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
             let (targets, asked) = match self.router(&model) {
@@ -629,12 +639,13 @@ impl<E: Emulate> Generate<E> for Gateway {
         };
         ticket.throttle(pace.is_some());
 
-        // Targets that failed recently go last, and only the first of them is tried, since
-        // things change upstream.
+        // Targets that failed recently go last, and only the one that cools down soonest is
+        // tried, since things change upstream.
         let now = SystemTime::now();
-        let (fresh, cooling): (Vec<_>, Vec<_>) =
-            (targets.into_iter()).partition(|target| self.cooldowns.of(&target.name(), now).is_none());
-        let mut targets = fresh.into_iter().chain(cooling.into_iter().take(1)).peekable();
+        let cooldown = |target: &Target| self.cooldowns.of(&target.name(), now).map(|c| c.until);
+        let (fresh, cooling): (Vec<_>, Vec<_>) = (targets.into_iter()).partition(|target| cooldown(target).is_none());
+        let soonest = cooling.into_iter().min_by_key(cooldown);
+        let mut targets = fresh.into_iter().chain(soonest).peekable();
         while let Some(next) = targets.next() {
             let target = next.name();
             self.prices.fetched().ready(&next.provider).await;
@@ -650,7 +661,10 @@ impl<E: Emulate> Generate<E> for Gateway {
             // A target past its budget, past a limit that its provider reports, or whose
             // cost a budget would count but its provider's price list does not tell, is
             // skipped.
-            let past = match self.budgets.admit(Layer::Upstream, &target, SystemTime::now()) {
+            let past = match self
+                .budgets
+                .admit([(Layer::Upstream, target.as_str())], SystemTime::now())
+            {
                 Err(exceeded) => Some(over_budget(&exceeded)),
                 Ok(()) if uncounted => {
                     let why = self.prices.fetched().missing(&provider.name);
@@ -792,6 +806,12 @@ impl Gateway {
         caller.is_some_and(|caller| self.budgets.limit(Layer::Client, &caller.name))
     }
 
+    /// Whether a budget counts what a client's requests for a model are charged: one of
+    /// the model as requested, or of the client.
+    fn charged(&self, caller: Option<&Caller>, model: &str) -> bool {
+        self.budgets.limit(Layer::Downstream, model) || self.budgeted(caller)
+    }
+
     /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
     /// budget counts a target at its price, or at the cost its provider reports; those of
     /// the model as requested and of the client count a free pick of a routing model at
@@ -799,8 +819,7 @@ impl Gateway {
     fn uncounted(&self, caller: Option<&Caller>, model: &str, target: &Target, pricing: &Pricing) -> bool {
         let costless = pricing.costless();
         let uncharged = costless && (target.routed.as_ref()).is_none_or(|routed| routed.price.is_none());
-        let charged = self.budgets.limit(Layer::Downstream, model) || self.budgeted(caller);
-        (charged && uncharged) || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
+        (self.charged(caller, model) && uncharged) || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
     }
 
     /// Lets a request go ahead if the budgets of its model and of its client have money
@@ -810,9 +829,8 @@ impl Gateway {
     /// a budget that throttles, the request waits for its turn and gets the pace to answer
     /// at.
     async fn admit(&self, caller: Option<&Caller>, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
-        let limited = self.budgets.limit(Layer::Downstream, model) || self.budgeted(caller);
         let upstream = |t: &Target| self.budgets.limit(Layer::Upstream, &t.name());
-        if !limited && !targets.iter().any(upstream) {
+        if !self.charged(caller, model) && !targets.iter().any(upstream) {
             return Ok(None);
         }
         let unknown = |t: &&Target| {
@@ -822,11 +840,9 @@ impl Gateway {
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }
-        if let Some(caller) = caller {
-            let now = SystemTime::now();
-            (self.budgets.admit(Layer::Client, &caller.name, now)).map_err(|exceeded| over_budget(&exceeded))?;
-        }
-        let Err(exceeded) = self.budgets.admit(Layer::Downstream, model, SystemTime::now()) else {
+        let names =
+            || (caller.map(|caller| (Layer::Client, &*caller.name)).into_iter()).chain([(Layer::Downstream, model)]);
+        let Err(exceeded) = self.budgets.admit(names(), SystemTime::now()) else {
             return Ok(None);
         };
         let Some(throttle) = exceeded.throttle.clone() else {
@@ -836,7 +852,7 @@ impl Gateway {
         let pace = Pace::take(throttle).await;
         // After the wait, the budget may have money again, or a budget that refuses may
         // have run out.
-        match self.budgets.admit(Layer::Downstream, model, SystemTime::now()) {
+        match self.budgets.admit(names(), SystemTime::now()) {
             Ok(()) => Ok(None),
             Err(exceeded) if exceeded.throttle.is_none() => Err(over_budget(&exceeded)),
             Err(_) => Ok(Some(pace)),

@@ -131,8 +131,11 @@ impl Spending {
 }
 
 impl Budgets {
-    /// Budgets from the configuration.
-    pub(crate) fn new(config: &config::Budgets) -> Result<Self, String> {
+    /// Budgets from the configuration, for clients with these names.
+    pub(crate) fn new<'a>(
+        config: &config::Budgets,
+        names: impl Iterator<Item = &'a str> + Clone,
+    ) -> Result<Self, String> {
         let downstream = config
             .downstream
             .iter()
@@ -142,7 +145,14 @@ impl Budgets {
             .iter()
             .map(|(pattern, limits)| Ledger::new(Layer::Upstream, pattern, limits, None));
         let clients =
-            (config.clients.iter()).map(|(pattern, limits)| Ledger::new(Layer::Client, pattern, limits, None));
+            (config.clients.iter()).map(
+                |(pattern, limits)| match names.clone().any(|name| matches(pattern, name)) {
+                    true => Ledger::new(Layer::Client, pattern, limits, None),
+                    false => Err(format!(
+                        "budget {pattern}: no client under [clients] has a name that it matches"
+                    )),
+                },
+            );
         Ok(Self {
             ledgers: downstream.chain(upstream).chain(clients).collect::<Result<_, _>>()?,
         })
@@ -213,19 +223,20 @@ impl Budgets {
         self.ledgers.iter().map(Ledger::horizon).max().unwrap_or_default()
     }
 
-    /// Whether a request may go ahead now: whether every budget of the layer that limits
-    /// the name has money left in every window. A budget that refuses requests counts
-    /// before one that throttles them.
-    pub(crate) fn admit(&self, layer: Layer, name: &str, now: SystemTime) -> Result<(), Exceeded> {
-        let mut throttled = None;
-        for ledger in self.of(layer, name) {
-            match ledger.exceeded(now) {
-                Some(exceeded) if exceeded.throttle.is_none() => return Err(exceeded),
-                Some(exceeded) => throttled = throttled.or(Some(exceeded)),
-                None => {}
-            }
-        }
-        throttled.map_or(Ok(()), Err)
+    /// Whether a request may go ahead now: whether every budget that limits one of its
+    /// names, each of a layer, has money left in every window. Else the used-up budget
+    /// that counts: one that refuses requests before one that throttles them, and of those
+    /// the one that has money again last.
+    pub(crate) fn admit<'a>(
+        &self,
+        names: impl IntoIterator<Item = (Layer, &'a str)>,
+        now: SystemTime,
+    ) -> Result<(), Exceeded> {
+        let exceeded =
+            (names.into_iter()).flat_map(|(layer, name)| self.of(layer, name).filter_map(|l| l.exceeded(now)));
+        exceeded
+            .max_by_key(|e| (e.throttle.is_none(), e.retry))
+            .map_or(Ok(()), Err)
     }
 
     /// Notes spending when its request finished: what it was charged for the model as the
@@ -250,6 +261,9 @@ impl Ledger {
         limits: &BTreeMap<String, f64>,
         chars_per_second: Option<f64>,
     ) -> Result<Self, String> {
+        if limits.is_empty() {
+            return Err(format!("budget {pattern}: it has no window such as 1h"));
+        }
         let mut limits = limits
             .iter()
             .map(|(text, &usd)| match window(text) {
@@ -282,36 +296,37 @@ impl Ledger {
         self.limits.last().map(|(_, window, _)| *window).unwrap_or_default()
     }
 
-    /// The first window without money left.
+    /// Of the windows without money left, the one that has money again last.
     fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
         let mut spent = lock(&self.spent);
         let horizon = self.horizon();
         while spent.front().is_some_and(|(at, _)| *at + horizon <= now) {
             spent.pop_front();
         }
-        for (text, window, limit) in &self.limits {
-            let recent = || spent.iter().filter(|(at, _)| *at + *window > now);
-            let total: f64 = recent().map(|(_, cost)| cost).sum();
-            if total < *limit {
-                continue;
-            }
-            // The window has money again once enough of its oldest costs age out.
-            let mut remaining = total;
-            let retry = recent()
-                .find_map(|(at, cost)| {
-                    remaining -= cost;
-                    (remaining < *limit).then(|| (*at + *window).duration_since(now).unwrap_or_default())
+        (self.limits.iter())
+            .filter_map(|(text, window, limit)| {
+                let recent = || spent.iter().filter(|(at, _)| *at + *window > now);
+                let total: f64 = recent().map(|(_, cost)| cost).sum();
+                if total < *limit {
+                    return None;
+                }
+                // The window has money again once enough of its oldest costs age out.
+                let mut remaining = total;
+                let retry = recent()
+                    .find_map(|(at, cost)| {
+                        remaining -= cost;
+                        (remaining < *limit).then(|| (*at + *window).duration_since(now).unwrap_or_default())
+                    })
+                    .unwrap_or(*window);
+                Some(Exceeded {
+                    pattern: self.pattern.clone(),
+                    window: text.clone(),
+                    limit: *limit,
+                    retry,
+                    throttle: self.throttle.clone(),
                 })
-                .unwrap_or(*window);
-            return Some(Exceeded {
-                pattern: self.pattern.clone(),
-                window: text.clone(),
-                limit: *limit,
-                retry,
-                throttle: self.throttle.clone(),
-            });
-        }
-        None
+            })
+            .max_by_key(|exceeded| exceeded.retry)
     }
 }
 
@@ -458,10 +473,11 @@ mod tests {
     }
 
     fn downstream(budgets: impl IntoIterator<Item = (&'static str, Budget)>) -> Result<Budgets, String> {
-        Budgets::new(&config::Budgets {
+        let budgets = config::Budgets {
             downstream: budgets.into_iter().map(|(p, b)| (p.to_owned(), b)).collect(),
             ..Default::default()
-        })
+        };
+        Budgets::new(&budgets, std::iter::empty())
     }
 
     fn budgets(config: &[(&'static str, &[(&str, f64)])]) -> Budgets {
@@ -479,6 +495,13 @@ mod tests {
         let wrong = |budget| downstream([("m", budget)]).is_err();
         assert!(wrong(budget(&[("1w", 1.0)], None)));
         assert!(wrong(budget(&[("1m", 1.0)], Some(0.0))), "no pace");
+        assert!(wrong(budget(&[], Some(10.0))), "no window");
+        let clients = config::Budgets {
+            clients: BTreeMap::from([("gust".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
+            ..Default::default()
+        };
+        let error = Budgets::new(&clients, ["guest"].into_iter()).unwrap_err();
+        assert!(error.contains("no client"), "{error}");
     }
 
     #[test]
@@ -490,10 +513,10 @@ mod tests {
         .unwrap();
         let now = SystemTime::now();
         budgets.charge(Layer::Downstream, "smart", now, 1.5);
-        let exceeded = budgets.admit(Layer::Downstream, "smart", now).unwrap_err();
+        let exceeded = budgets.admit([(Layer::Downstream, "smart")], now).unwrap_err();
         assert!(exceeded.throttle.is_some(), "only the throttling budget is used up");
         budgets.charge(Layer::Downstream, "smart", now, 1.0);
-        let exceeded = budgets.admit(Layer::Downstream, "smart", now).unwrap_err();
+        let exceeded = budgets.admit([(Layer::Downstream, "smart")], now).unwrap_err();
         assert_eq!(exceeded.pattern, "*");
         assert!(exceeded.throttle.is_none(), "a refusing budget wins");
     }
@@ -541,7 +564,7 @@ mod tests {
         let budgets = budgets(&[("smart", &[("1m", 1.0), ("10m", 5.0)])]);
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let at = |seconds: u64| t0 + Duration::from_secs(seconds);
-        let admit = |model, now| budgets.admit(Layer::Downstream, model, now);
+        let admit = |model, now| budgets.admit([(Layer::Downstream, model)], now);
         assert!(admit("smart", t0).is_ok());
         budgets.charge(Layer::Downstream, "smart", at(0), 0.6);
         budgets.charge(Layer::Downstream, "smart", at(10), 0.5);
@@ -566,6 +589,13 @@ mod tests {
             Duration::from_secs(300),
             "once the first cost is older than ten minutes"
         );
+        // Past both windows, a request waits for the one that has money again last.
+        budgets.charge(Layer::Downstream, "smart", at(5 * 60), 0.5);
+        let exceeded = admit("smart", at(5 * 60)).unwrap_err();
+        assert_eq!(
+            (exceeded.window.as_str(), exceeded.retry),
+            ("10m", Duration::from_secs(300))
+        );
     }
 
     #[test]
@@ -574,32 +604,35 @@ mod tests {
         let now = SystemTime::now();
         budgets.charge(Layer::Downstream, "openrouter/a", now, 0.7);
         budgets.charge(Layer::Downstream, "openrouter/b", now, 0.4);
-        assert!(budgets.admit(Layer::Downstream, "openrouter/c", now).is_err());
+        assert!(budgets.admit([(Layer::Downstream, "openrouter/c")], now).is_err());
         assert!(budgets.limit(Layer::Downstream, "openrouter/c") && !budgets.limit(Layer::Downstream, "ollama/c"));
     }
 
     #[test]
     fn requests_count_for_the_model_requested_the_target_that_answered_and_the_client() {
-        let budgets = Budgets::new(&config::Budgets {
+        let config = config::Budgets {
             upstream: BTreeMap::from([("go/*".to_owned(), BTreeMap::from([("5h".to_owned(), 2.0)]))]),
             downstream: BTreeMap::from([("coder|smart".to_owned(), budget(&[("1h", 1.5)], Some(10.0)))]),
             clients: BTreeMap::from([("guest".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
-        })
-        .unwrap();
+        };
+        let budgets = Budgets::new(&config, ["guest", "me"].into_iter()).unwrap();
         let now = SystemTime::now();
         budgets.charge(Layer::Downstream, "coder", now, 1.0);
         budgets.charge(Layer::Upstream, "go/kimi-k3", now, 1.0);
         budgets.charge(Layer::Downstream, "other", now, 1.0);
         budgets.charge(Layer::Upstream, "go/glm-5.3", now, 1.0);
-        assert!(budgets.admit(Layer::Downstream, "smart", now).is_ok(), "1 of 1.5 USD");
-        let exceeded = budgets.admit(Layer::Upstream, "go/minimax-m4", now).unwrap_err();
+        assert!(
+            budgets.admit([(Layer::Downstream, "smart")], now).is_ok(),
+            "1 of 1.5 USD"
+        );
+        let exceeded = budgets.admit([(Layer::Upstream, "go/minimax-m4")], now).unwrap_err();
         assert_eq!(exceeded.pattern, "go/*");
         assert!(exceeded.throttle.is_none(), "a target's budget only refuses");
         assert!(
-            budgets.admit(Layer::Downstream, "go/minimax-m4", now).is_ok(),
+            budgets.admit([(Layer::Downstream, "go/minimax-m4")], now).is_ok(),
             "the layers do not mix"
         );
-        assert!(budgets.admit(Layer::Upstream, "openrouter/x", now).is_ok());
+        assert!(budgets.admit([(Layer::Upstream, "openrouter/x")], now).is_ok());
         let layers: Vec<_> = (budgets.status(now).into_iter())
             .map(|b| (b.pattern, b.layer))
             .collect();
@@ -619,11 +652,11 @@ mod tests {
         budgets.charge(Layer::Upstream, "go/free", now, 0.0);
         let spent: Vec<_> = budgets.status(now).iter().map(|b| b.windows[0].1).collect();
         assert_eq!(spent, [1.5, 2.0, 0.5]);
-        assert!(budgets.admit(Layer::Downstream, "coder", now).is_err());
+        assert!(budgets.admit([(Layer::Downstream, "coder")], now).is_err());
         budgets.charge(Layer::Client, "guest", now, 0.5);
-        assert!(budgets.admit(Layer::Client, "guest", now).is_err());
+        assert!(budgets.admit([(Layer::Client, "guest")], now).is_err());
         assert!(
-            budgets.admit(Layer::Client, "me", now).is_ok(),
+            budgets.admit([(Layer::Client, "me")], now).is_ok(),
             "other clients have no budget"
         );
     }

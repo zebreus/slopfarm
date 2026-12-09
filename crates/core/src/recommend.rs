@@ -833,7 +833,7 @@ impl Recommender {
                 reason: format!("limit used up: {}", window.name),
             };
         }
-        if let Err(exceeded) = self.0.shared.budgets.admit(Layer::Upstream, &target, now) {
+        if let Err(exceeded) = self.0.shared.budgets.admit([(Layer::Upstream, target.as_str())], now) {
             return Usability::Unusable {
                 until: Some(now + exceeded.retry),
                 reason: format!("budget used up: {}", exceeded.pattern),

@@ -6,15 +6,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
-use slopfarm_types::{Model, Usage};
-use slopfarm_upstream::{Dialect, Price, Window};
+use slopfarm_types::Usage;
+use slopfarm_upstream::{Dialect, Price};
 
 use crate::cache::Latest;
 use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
-use crate::quota::ModelLeft;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
@@ -27,39 +26,6 @@ pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
     let shares = provider.dialect.plan_shares();
     let share = shares.iter().find(|(name, _)| *name == model);
     share.map(|(_, share)| *share).filter(|_| provider.plan)
-}
-
-/// What a provider's windows leave of each model whose share of the plan the model list
-/// states or the dialect knows, at its API price: of the windows that limit the model and
-/// say what they hold, the one that leaves the least.
-pub(crate) fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
-    let listed = models.iter().filter_map(|model| {
-        let offer = provider.dialect.offer(model);
-        Some((offer.model, offer.plan_share?))
-    });
-    let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
-    let mut left: Vec<_> = (listed.chain(known))
-        .filter_map(|(model, share)| {
-            let (usd, window) = (windows.iter())
-                .filter(|window| window.limits(&model))
-                .filter_map(|window| {
-                    let unused = if window.exhausted {
-                        0.0
-                    } else {
-                        (1.0 - window.used).max(0.0)
-                    };
-                    Some((unused * window.holds? / share, &window.name))
-                })
-                .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
-            Some(ModelLeft {
-                model,
-                usd,
-                window: window.clone(),
-            })
-        })
-        .collect();
-    left.sort_by(|a, b| a.model.cmp(&b.model));
-    left
 }
 
 /// The price of `name` among prices by patterns of names: its own, else that of the

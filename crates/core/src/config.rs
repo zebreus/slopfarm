@@ -141,9 +141,9 @@ pub struct Budgets {
     /// `<provider>/<model>`.
     #[serde(default)]
     pub downstream: BTreeMap<String, Budget>,
-    /// For the clients, by name, such as for a key given to someone else: the most their
-    /// requests may count in USD within windows such as `1h`, as downstream budgets count
-    /// them. Past a limit, their requests get 429.
+    /// For clients, by patterns of their names, such as for a key given to someone else:
+    /// the most their requests may count in USD within windows such as `1h`, as downstream
+    /// budgets count them. Past a limit, their requests get 429.
     #[serde(default)]
     pub clients: BTreeMap<String, BTreeMap<String, f64>>,
 }

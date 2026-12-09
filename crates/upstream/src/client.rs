@@ -224,13 +224,14 @@ impl Client {
         timed(LOOKUP, async { parse(&self.get(&self.url("/models")).await?) }).await
     }
 
-    /// The usage limits of the key, if the provider reports them.
-    pub async fn quota(&self) -> Result<Option<Vec<Window>>, Error> {
+    /// The usage limits of the key, if the provider reports them, on a plan that costs
+    /// `plan_price` a month in USD.
+    pub async fn quota(&self, plan_price: Option<f64>) -> Result<Option<Vec<Window>>, Error> {
         let Some((api, url)) = Api::of(self.dialect, &self.base) else {
             return Ok(None);
         };
         timed(LOOKUP, async {
-            Ok(Some(api.read(&self.get(&url).await?, SystemTime::now())?))
+            Ok(Some(api.read(&self.get(&url).await?, SystemTime::now(), plan_price)?))
         })
         .await
     }

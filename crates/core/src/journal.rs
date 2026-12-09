@@ -90,8 +90,8 @@ pub struct Record {
     /// What the request cost in USD: the sum of its attempts' costs, each as the provider
     /// reported it or by its price, times the provider's cost multiplier.
     pub cost: Option<f64>,
-    /// What it counts against the budgets of the model as requested: its cost, or for a
-    /// free model that the routing model picked, its list price.
+    /// What it counts against the budgets of the model as requested and of the client:
+    /// its cost, or for a free model that the routing model picked, its list price.
     pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,

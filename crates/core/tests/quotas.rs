@@ -222,11 +222,16 @@ async fn a_failed_fetch_keeps_the_limits() {
         setup.complete("router/x", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    let mut limits = setup.limits.status().await;
-    while limits[0].error.is_none() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        limits = setup.limits.status().await;
-    }
+    let failed = async {
+        loop {
+            let limits = setup.limits.status().await;
+            if limits[0].error.is_some() {
+                return limits;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let limits = tokio::time::timeout(Duration::from_secs(5), failed).await.unwrap();
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     assert!(limits[0].windows.as_ref().unwrap().1[0].exhausted);
     let refused = setup.complete("router/x:free", false).await;
@@ -260,6 +265,24 @@ async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
     assert_eq!(again.status(), StatusCode::NOT_FOUND, "the gone model is tried again");
     let attempts: Vec<_> = setup.records().await.iter().map(|r| r.attempts).collect();
     assert_eq!(attempts, [1, 1]);
+}
+
+/// Of targets that all cool down, the one that cools down soonest is tried.
+#[tokio::test]
+async fn the_target_that_cools_down_soonest_is_tried() {
+    let base = serve(flaky()).await;
+    let config =
+        format!("[providers.mock]\nbase_url = \"{base}\"\n[aliases]\nboth = [\"mock/gone\", \"mock/dead:free\"]");
+    let setup = Setup::new((), temp_dir(), &config).await;
+    // The gone model cools down for 10 minutes, the free one for 2, as its Retry-After says.
+    for _ in 0..2 {
+        assert_eq!(
+            setup.complete("both", false).await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    let attempts: Vec<_> = setup.records().await.iter().map(|r| r.attempts).collect();
+    assert_eq!(attempts, [2, 1]);
 }
 
 /// An OpenCode Go account with 40% of its 5 hours used and its week used up if `spent`,
@@ -406,18 +429,7 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
             StatusCode::OK
         );
         let wanted = vec![("week".to_owned(), "MiniMax-M4".to_owned(), seen, expected)];
-        let mut points = Vec::new();
-        for _ in 0..200 {
-            let limits = setup.limits.status().await;
-            points = (limits.into_iter().flat_map(|p| p.points))
-                .map(|p| (p.window, p.model, p.seen, (p.expected * 1000.0).round() / 1000.0))
-                .collect();
-            if points == wanted {
-                break;
-            }
-            wait().await;
-        }
-        assert_eq!(points, wanted);
+        assert_eq!(points(&setup, &wanted).await, wanted);
         // Requests elsewhere, between slopfarm's.
         used.lock().unwrap().1 += 3;
     }
@@ -445,4 +457,44 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
         .map(|r| (r.cost.unwrap() * 10_000.0).round() / 10_000.0)
         .collect();
     assert_eq!(costs, [0.4995, 0.4995]);
+}
+
+/// A request that begins while the points of the one before are being booked counts with
+/// it, so that the points of both count. A window counts only for the models it limits:
+/// MiniMax-M4 counts toward its week alone.
+#[tokio::test]
+async fn a_minimax_plan_counts_requests_back_to_back() {
+    let used = Arc::new(Mutex::new((0, 0)));
+    let base = serve(minimax(used.clone())).await;
+    let config = format!("[providers.minimax]\nbase_url = \"{base}\"\ndialect = \"minimax\"\nplan_price = 55");
+    let setup = Setup::new((), temp_dir(), &config).await;
+    let m4 = || setup.complete("minimax/MiniMax-M4", false);
+    // Requests elsewhere use the 5 hours while the first runs.
+    let elsewhere = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        used.lock().unwrap().0 += 5;
+    };
+    let (first, ()) = tokio::join!(m4(), elsewhere);
+    assert_eq!(first.status(), StatusCode::OK);
+    // The second ends before the points of the first are booked.
+    assert_eq!(m4().await.status(), StatusCode::OK);
+    let wanted = vec![("week".to_owned(), "MiniMax-M4".to_owned(), 12.0, 7.897)];
+    assert_eq!(points(&setup, &wanted).await, wanted);
+}
+
+/// The points of the plans' windows, by window and model, seen and expected: once they are
+/// `wanted`, or as they are after 4 s.
+async fn points(setup: &Setup<()>, wanted: &[(String, String, f64, f64)]) -> Vec<(String, String, f64, f64)> {
+    let mut points = Vec::new();
+    for _ in 0..200 {
+        let limits = setup.limits.status().await;
+        points = (limits.into_iter().flat_map(|p| p.points))
+            .map(|p| (p.window, p.model, p.seen, (p.expected * 1000.0).round() / 1000.0))
+            .collect();
+        if points == wanted {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    points
 }

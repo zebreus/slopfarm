@@ -112,10 +112,11 @@ pub fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, price: (f
         "pricing": {"price_1m_input_tokens": price.0, "price_1m_output_tokens": price.1}})
 }
 
-/// A MiniMax plan a day into its week, with 20% of its 5 hours used, that answers after
-/// 200 ms with a million tokens in and 100,000 out, each answer of MiniMax-M4 taking 6
-/// points of the week, half again what its share of the plan expects, and that limits
-/// MiniMax-M3.1-Flash. The 5 hours and the week used, in points, are in `used`.
+/// A MiniMax plan a day into its week that answers after 300 ms with a million tokens in
+/// and 100,000 out, each answer of MiniMax-M4 taking 6 points of the week, half again what
+/// its share of the plan expects, and that limits MiniMax-M3.1-Flash. Like MiniMax, it
+/// books an answer's points after it answered: 400 ms after. The 5 hours and the week used,
+/// in points, are in `used`.
 pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
     let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
         .unwrap()
@@ -139,8 +140,11 @@ pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
             if body["model"] == "MiniMax-M3.1-Flash" {
                 return (StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            used.lock().unwrap().1 += 6;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                used.lock().unwrap().1 += 6;
+            });
             let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000});
             completion(&body["model"], "ok", usage)
         }

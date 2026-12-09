@@ -18,7 +18,7 @@ use crate::cooldown::{Cooldown, Cooldowns};
 use crate::gateway::Provider;
 use crate::lists::Lists;
 use crate::lock;
-use crate::pricing::{left, plan_share};
+use crate::pricing::plan_share;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
@@ -64,8 +64,10 @@ pub struct PlanPoints {
     pub window: String,
     pub model: String,
     /// The points that the window went down by while the requests ran, shared among the
-    /// models of requests that ran at once by what each was expected to use.
+    /// models that it limits of requests that ran at once, by what each was expected to use.
     pub seen: f64,
+    /// What the requests cost at the model's share of the plan, as budgets count it, in
+    /// points of the window.
     pub expected: f64,
 }
 
@@ -84,7 +86,7 @@ impl Quotas {
         let (mut limits, mut watched) = (HashMap::new(), HashMap::new());
         for provider in providers {
             limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
-            if provider.plan_price.is_some() && !provider.dialect.plan_windows().is_empty() {
+            if provider.plan_price.is_some() && !provider.dialect.plan_shares().is_empty() {
                 let watch = Mutex::default();
                 watched.insert(
                     provider.name.clone(),
@@ -192,21 +194,48 @@ async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
     }
 }
 
-/// The provider's limits, each window with what it holds in USD of the plan where
-/// slopfarm sizes it: the share of a month that its dialect knows, times the plan's price.
+/// The provider's limits, with what each window holds of the plan's price.
 async fn read(provider: &Provider) -> Result<Windows, slopfarm_upstream::Error> {
-    let mut windows = provider.client.get().quota().await?;
-    for window in windows.iter_mut().flatten() {
-        let sized = (provider.dialect.plan_windows().iter()).find(|(name, _)| *name == window.name);
-        window.holds = window.holds.or_else(|| Some(sized?.1 * provider.plan_price?));
-    }
-    Ok(windows)
+    provider.client.get().quota(provider.plan_price).await
+}
+
+/// What a provider's windows leave of each model whose share of the plan the model list
+/// states or the dialect knows, at its API price: of the windows that limit the model and
+/// say what they hold, the one that leaves the least.
+fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
+    let listed = models.iter().filter_map(|model| {
+        let offer = provider.dialect.offer(model);
+        Some((offer.model, offer.plan_share?))
+    });
+    let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
+    let mut left: Vec<_> = (listed.chain(known))
+        .filter_map(|(model, share)| {
+            let (usd, window) = (windows.iter())
+                .filter(|window| window.limits(&model))
+                .filter_map(|window| {
+                    let unused = if window.exhausted {
+                        0.0
+                    } else {
+                        (1.0 - window.used).max(0.0)
+                    };
+                    Some((unused * window.holds? / share, &window.name))
+                })
+                .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+            Some(ModelLeft {
+                model,
+                usd,
+                window: window.clone(),
+            })
+        })
+        .collect();
+    left.sort_by(|a, b| a.model.cmp(&b.model));
+    left
 }
 
 /// A plan whose windows slopfarm sizes, watched around slopfarm's own requests: a period
 /// in which requests run begins with a read of the windows and ends with another, and
 /// their difference is compared with what the requests were expected to use. Requests
-/// elsewhere with the same key count only while slopfarm's run.
+/// elsewhere with the same key count only while slopfarm's requests run.
 #[derive(Debug)]
 struct Watched {
     provider: Arc<Provider>,
@@ -217,15 +246,15 @@ struct Watched {
 struct Watch {
     /// The requests under way.
     busy: usize,
-    /// The periods, counted, and whether the latest is open: it closes [`BOOKED`] after its
-    /// last request ended, unless another began.
-    period: u64,
+    /// Goes up when a request ends, and when one begins while none runs, so that a read
+    /// or a close that was due before no longer counts.
+    version: u64,
+    /// Whether a period is open: it closes [`BOOKED`] after its last request ended, unless
+    /// another began.
     open: bool,
     /// The windows when the period began; `None` while unread, if the read failed, and if it
     /// came after a request had ended.
     before: Option<Vec<Window>>,
-    /// Whether a request of the period ended.
-    ended: bool,
     /// What the period's requests cost at API prices, by model.
     spent: BTreeMap<String, f64>,
     /// The points seen and expected since slopfarm started, by window and model.
@@ -251,19 +280,21 @@ impl Watched {
     fn begin(self: &Arc<Self>) {
         let mut watch = lock(&self.watch);
         watch.busy += 1;
+        if watch.busy > 1 {
+            return;
+        }
+        watch.version += 1;
         if watch.open {
             return;
         }
-        watch.period += 1;
         watch.open = true;
-        (watch.before, watch.ended) = (None, false);
+        watch.before = None;
         watch.spent.clear();
-        let period = watch.period;
-        let watched = self.clone();
+        let (version, watched) = (watch.version, self.clone());
         spawn(async move {
             let before = read(&watched.provider).await.ok().flatten();
             let mut watch = lock(&watched.watch);
-            if watch.period == period && !watch.ended {
+            if watch.version == version {
                 watch.before = before;
             }
         });
@@ -272,24 +303,24 @@ impl Watched {
     fn end(self: &Arc<Self>, model: &str, usd: f64) {
         let mut watch = lock(&self.watch);
         *watch.spent.entry(model.to_owned()).or_default() += usd;
-        watch.ended = true;
         watch.busy -= 1;
+        watch.version += 1;
         if watch.busy > 0 {
             return;
         }
-        let period = watch.period;
-        let watched = self.clone();
+        let (version, watched) = (watch.version, self.clone());
         spawn(async move {
             tokio::time::sleep(BOOKED).await;
             let (before, spent) = {
                 let mut watch = lock(&watched.watch);
-                if watch.period != period || watch.busy > 0 {
+                if watch.version != version {
                     return;
                 }
                 watch.open = false;
                 (watch.before.take(), std::mem::take(&mut watch.spent))
             };
-            let (Some(before), Ok(Some(after))) = (before, read(&watched.provider).await) else {
+            let Some(before) = before else { return };
+            let Ok(Some(after)) = read(&watched.provider).await else {
                 return;
             };
             let points = compare(&watched.provider, &before, &after, &spent);
@@ -315,10 +346,11 @@ impl Watched {
     }
 }
 
-/// The points that each window went down by between two reads, shared among the models
-/// whose requests ran in between by what each was expected to use, and the points that
-/// the models' shares of the plan expect of what they cost at API prices, by window and
-/// model. A window that began anew in between counts nothing.
+/// The points that each window went down by between two reads, and those that the
+/// requests that ran in between were expected to use: what they cost at API prices, at
+/// their models' shares of the plan as budgets count them, by window and model. A window's
+/// points go to the models that it limits, by what each was expected to use. A window that
+/// began anew in between, or that none of them was expected to use, counts nothing.
 fn compare(
     provider: &Provider,
     before: &[Window],
@@ -335,18 +367,18 @@ fn compare(
         };
         let seen = ((window.used - earlier.used) * 100.0).round().max(0.0);
         let expected: Vec<_> = (spent.iter())
-            .map(|(model, usd)| {
-                let share = plan_share(provider, model).filter(|_| window.limits(model));
-                (model, usd * share.unwrap_or(0.0) / holds * 100.0)
-            })
+            .filter(|(model, _)| window.limits(model))
+            .map(|(model, usd)| (model, usd * plan_share(provider, model).unwrap_or(1.0) / holds * 100.0))
             .collect();
         let total: f64 = expected.iter().map(|(_, points)| points).sum();
-        for (model, points_expected) in expected {
-            let part = match total > 0.0 {
-                true => points_expected / total,
-                false => 1.0 / spent.len() as f64,
-            };
-            points.push(((window.name.clone(), model.clone()), (seen * part, points_expected)));
+        if total == 0.0 {
+            continue;
+        }
+        for (model, expected) in expected {
+            points.push((
+                (window.name.clone(), model.clone()),
+                (seen * (expected / total), expected),
+            ));
         }
     }
     points

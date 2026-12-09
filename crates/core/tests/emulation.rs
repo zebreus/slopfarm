@@ -213,6 +213,11 @@ async fn several_choices_from_a_provider_with_one() {
     assert_eq!(usage.len(), 1, "one usage chunk at the end");
     assert_eq!(usage[0]["usage"]["completion_tokens"], 21);
     assert_eq!(events.last().unwrap()["choices"], json!([]));
+
+    // The copies go out at once, so a request may ask for no more than 128.
+    let refused = setup.post(None, &request("say", json!({"n": 129}))).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(refused).await["error"]["param"], "n");
 }
 
 #[tokio::test]

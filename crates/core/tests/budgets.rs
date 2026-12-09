@@ -319,6 +319,36 @@ async fn a_client_budget_counts_its_requests() {
     assert_eq!(ask(&setup, "me", "mock/free").await.0, StatusCode::OK);
 }
 
+/// A request that waited for its turn past a budget that throttles counts against its
+/// client's budget again: the request before it may have used that up.
+#[tokio::test]
+async fn a_client_budget_counts_again_after_a_throttled_wait() {
+    let base = serve(provider(false)).await;
+    let config = format!(
+        r#"
+        [providers.mock]
+        base_url = "{base}"
+        [prices]
+        "mock/*" = {{ input = 100, output = 400 }}
+        [clients.guest]
+        key_file = "$DIR/guest"
+        models = ["*"]
+        [budgets.downstream]
+        "mock/slow" = {{ "1m" = 0.5, chars_per_second = 100 }}
+        [budgets.clients]
+        guest = {{ "1m" = 1 }}
+        "#
+    );
+    let setup = Setup::new((), temp_dir(), &config).await;
+    // 0.50 USD a request: the first uses up the model's budget, so that the next two take
+    // turns, and the one that answers uses up the client's.
+    assert_eq!(ask(&setup, "guest", "mock/slow").await.0, StatusCode::OK);
+    let (first, second) = tokio::join!(ask(&setup, "guest", "mock/slow"), ask(&setup, "guest", "mock/slow"));
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]);
+}
+
 #[tokio::test]
 async fn copies_that_answered_count_for_their_target_when_another_fails() {
     // A provider that lacks several choices answers the first request, for 0.50 USD,
