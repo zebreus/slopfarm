@@ -18,11 +18,10 @@
 //! A conversation keeps its model while the provider's prompt cache lasts; after that it
 //! gets a new pick.
 //! Requests take at most 350,000 tokens of input. Answers name the model the same
-//! whichever provider answers, and count against the routing model's budgets what they
-//! cost; a free model's at its list price. Each routing model has its own catalog and
-//! pins.
+//! whichever provider answers, and count against the budgets of the routing model and of
+//! the client what they cost; a free model's at its list price. Each routing model has its
+//! own catalog and pins.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
@@ -35,7 +34,7 @@ use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort, Value};
 use slopfarm_upstream::{Feature, Offer, Price, Wire};
 
-use crate::benchmarks::{Benchmark, Benchmarks};
+use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
@@ -147,8 +146,8 @@ pub struct Candidate {
     /// as `kimi-k3-1-pro`.
     pub name: String,
     /// For a free model, the list price that its answers count at against the budgets of
-    /// the routing model: Artificial Analysis's. Other models count what their answers
-    /// cost.
+    /// the routing model and of the client: Artificial Analysis's. Other models count what
+    /// their answers cost.
     pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
@@ -429,18 +428,18 @@ pub enum Usability {
 /// those on a plan, then those paid by use, each the cheapest first for a request with
 /// `tokens` of input; then the others, so that the last is the one that can answer again
 /// soonest. One that does not say when counts as the latest.
-fn order(
-    candidates: &[Candidate],
+fn order<'a>(
+    candidates: impl IntoIterator<Item = &'a Candidate>,
     usability: impl Fn(&Candidate) -> Usability,
     tokens: u64,
-) -> Vec<(&Candidate, Usability)> {
+) -> Vec<(&'a Candidate, Usability)> {
     let better = |a: &Candidate, b: &Candidate| {
         (a.tier.cmp(&b.tier))
             .then(by_cost(expected(a, tokens), expected(b, tokens)))
             .then(b.intelligence.total_cmp(&a.intelligence))
             .then_with(|| a.target().cmp(&b.target()))
     };
-    let mut ordered: Vec<_> = candidates.iter().map(|c| (c, usability(c))).collect();
+    let mut ordered: Vec<_> = candidates.into_iter().map(|c| (c, usability(c))).collect();
     ordered.sort_by(|(a, x), (b, y)| match (x, y) {
         (Usability::Usable, Usability::Usable) => better(a, b),
         (Usability::Usable, _) => Ordering::Less,
@@ -541,7 +540,7 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<
 /// while a new conversation may get it, else one picked at random by [`chances`]; then
 /// the others as [`order`] has them.
 fn rank<'a>(
-    candidates: &'a [Candidate],
+    candidates: impl IntoIterator<Item = &'a Candidate>,
     usability: impl Fn(&Candidate) -> Usability,
     tokens: u64,
     preference: Option<f64>,
@@ -636,7 +635,7 @@ pub(crate) struct Shared {
     pub(crate) models: Arc<Lists<Vec<Model>>>,
     pub(crate) budgets: Arc<Budgets>,
     pub(crate) cooldowns: Arc<Cooldowns>,
-    /// Where the budgets' spending from before the start is, and how long answers are.
+    /// Where how long answers are is.
     pub(crate) store: Store,
 }
 
@@ -665,7 +664,8 @@ struct Catalog {
 pub struct RecommendedStatus {
     /// When the candidates were worked out.
     pub built: Option<SystemTime>,
-    /// Why providers' lists or the benchmarks could not be read.
+    /// Why the benchmarks, how long answers are or providers' lists could not be read,
+    /// and the ratings that name no benchmark.
     pub errors: Vec<String>,
     /// The input tokens of the latest request, which the order is for.
     pub tokens: u64,
@@ -743,22 +743,12 @@ impl Recommender {
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog().await;
-        let provider = |name: &str| self.0.providers.iter().find(|p| &*p.name == name).cloned();
-        // A budget of the client counts what one of the routing model counts, so what the
-        // catalog leaves out for one of the routing model is no candidate for the client.
-        let countable = |c: &&Candidate| match c.tier {
-            Tier::Free => c.price.is_some(),
-            _ => provider(&c.provider).is_some_and(|p| !self.0.shared.prices.pricing(&p, &c.model).costless()),
-        };
-        let candidates = match budgeted {
-            true => Cow::Owned(catalog.candidates.iter().filter(countable).cloned().collect()),
-            false => Cow::Borrowed(&catalog.candidates[..]),
-        };
+        let candidates = (catalog.candidates.iter()).filter(|c| !budgeted || self.countable(c));
         let now = SystemTime::now();
         let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
         let ranked = rank(
-            &candidates,
+            candidates,
             |c| self.usability(c, now),
             tokens,
             self.preference(),
@@ -770,8 +760,13 @@ impl Recommender {
             let over = self
                 .floor()
                 .map_or(String::new(), |floor| format!(" of at least {floor}"));
-            let message =
-                format!("no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens. {errors}");
+            let left_out = match budgeted {
+                true => " Models whose cost the client's budget cannot count are left out.",
+                false => "",
+            };
+            let message = format!(
+                "no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens.{left_out} {errors}"
+            );
             return Err(
                 Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
             );
@@ -783,7 +778,7 @@ impl Recommender {
             .into_iter()
             .filter_map(|c| {
                 Some(Target {
-                    provider: provider(&c.provider)?,
+                    provider: self.provider(&c.provider)?.clone(),
                     model: c.model.clone(),
                     lacks: c.lacks.clone(),
                     routed: Some(Routed {
@@ -822,11 +817,26 @@ impl Recommender {
         }
     }
 
+    /// The provider of that name that names the routing model.
+    fn provider(&self, name: &str) -> Option<&Arc<Provider>> {
+        self.0.providers.iter().find(|p| &*p.name == name)
+    }
+
+    /// Whether a budget that counts what the routing model's answers are charged can count
+    /// a candidate's: a free one's at its list price, another's at what it costs.
+    fn countable(&self, candidate: &Candidate) -> bool {
+        match candidate.tier {
+            Tier::Free => candidate.price.is_some(),
+            _ => (self.provider(&candidate.provider))
+                .is_some_and(|p| !self.0.shared.prices.pricing(p, &candidate.model).costless()),
+        }
+    }
+
     /// Whether a candidate can answer now: not past a limit its provider reports, nor
     /// past an upstream budget, nor cooling down.
     fn usability(&self, candidate: &Candidate, now: SystemTime) -> Usability {
         let target = candidate.target();
-        let provider = self.0.providers.iter().find(|p| p.name == candidate.provider);
+        let provider = self.provider(&candidate.provider);
         if let Some(window) = provider.and_then(|p| self.0.shared.quotas.used_up(p, &candidate.model)) {
             return Usability::Unusable {
                 until: window.resets_at,
@@ -849,8 +859,8 @@ impl Recommender {
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
-    /// old, or a minute while a provider's model list is missing. The first one is waited
-    /// for.
+    /// old, or a minute while a provider's model list or the benchmarks are missing. The
+    /// first one is waited for.
     async fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
         let build = |_| {
             let this = self.clone();
@@ -871,36 +881,39 @@ impl Recommender {
 
     /// Works out the candidates from each provider's model list and prices.
     async fn build(&self) -> Fetch<Arc<Catalog>> {
-        let Shared { prices, models, .. } = &self.0.shared;
+        let Shared {
+            prices,
+            models,
+            benchmarks,
+            ..
+        } = &self.0.shared;
         let lists = join_all(self.0.providers.iter().map(|p| async move {
             prices.fetched().ready(p).await;
             models.get(p).await.value.map(|(_, list)| list)
         }))
         .await;
-        let next = if lists.iter().all(Option::is_some) {
-            CURRENT
-        } else {
-            RETRY
+        let benchmarks = benchmarks.status().await;
+        let next = match lists.iter().all(Option::is_some) && benchmarks.fetched.is_some() {
+            true => CURRENT,
+            false => RETRY,
         };
         let lists = lists.into_iter().map(Option::unwrap_or_default).collect();
         Fetch {
-            value: Ok(Arc::new(self.assemble(lists).await)),
+            value: Ok(Arc::new(self.assemble(lists, benchmarks).await)),
             next,
         }
     }
 
     /// Works out the candidates from the benchmarks and each provider's model list, in the
     /// order of the providers.
-    async fn assemble(&self, models: Vec<Arc<Vec<Model>>>) -> Catalog {
+    async fn assemble(&self, models: Vec<Arc<Vec<Model>>>, benchmarks: BenchmarkStatus) -> Catalog {
         let Shared {
             prices,
-            benchmarks,
             ratings,
             budgets,
             store,
             ..
         } = &self.0.shared;
-        let benchmarks = benchmarks.status().await;
         let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
         let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
             .map(|(provider, models)| {
@@ -914,13 +927,10 @@ impl Recommender {
                     let pricing = prices.pricing(provider, &offer.model);
                     offer.price = pricing.price.or(offer.price);
                     offer.plan_share = offer.plan_share.or_else(|| plan_share(provider, &offer.model));
-                    // The gateway refuses a request when a budget counts a target whose
-                    // cost it cannot tell, so such a model is no candidate. A budget of the
-                    // routing model counts a free one at its list price instead.
-                    let free = offer.price.is_some_and(|p| p.input == 0.0 && p.output == 0.0);
+                    // The gateway refuses a request when an upstream budget counts a target
+                    // whose cost it cannot tell, so such a model is no candidate.
                     let target = format!("{}/{}", provider.name, offer.model);
-                    let counted = budgets.limit(Layer::Upstream, &target) || (budgeted && !free);
-                    (!counted || !pricing.costless()).then_some(offer)
+                    (!budgets.limit(Layer::Upstream, &target) || !pricing.costless()).then_some(offer)
                 });
                 Seller {
                     provider: provider.name.clone(),
@@ -934,9 +944,9 @@ impl Recommender {
             })
             .collect();
         let mut candidates = catalog(&benchmarks.models, ratings, self.floor(), &sellers);
-        // A budget of the routing model counts a free model at its list price; one without
-        // is no candidate.
-        candidates.retain(|c| c.tier != Tier::Free || c.price.is_some() || !budgeted);
+        // Nor is one whose cost the routing model's budget cannot count; a client's budget
+        // counts the same, so routing leaves those out for a client with one.
+        candidates.retain(|c| !budgeted || self.countable(c));
         let mut errors = Vec::new();
         let answers = (store.answers(SystemTime::now() - ANSWERS).await)
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
@@ -1155,8 +1165,8 @@ mod tests {
             })
             .collect();
         use ReasoningEffort::{High, Low};
-        // What a million output tokens count: on Go its share of the plan, on MiniMax's
-        // plan its cost multiplier.
+        // What a million output tokens count: on Go its share of the plan, on the plan of
+        // the seller named minimax its cost multiplier.
         assert_eq!(
             seen,
             [

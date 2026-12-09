@@ -419,14 +419,22 @@ async fn a_client_budget_counts_free_models_at_their_list_price() {
     assert_eq!(json(refused).await["error"]["code"], "budget_exceeded");
     let mine = setup.post(Some(&setup.key("me")), &ask("four", None)).await;
     assert_eq!(mine.status(), StatusCode::OK);
-    let picked: Vec<_> = (setup.router(RECOMMENDED).status().await.candidates.iter())
-        .filter(|c| &*c.candidate.provider == "plain")
-        .map(|c| c.candidate.model.clone())
-        .collect();
-    assert!(
-        !picked.is_empty(),
-        "without a budget, the plain provider's models are candidates"
-    );
+}
+
+/// Routing leaves out the models whose cost a client's budget cannot count, for that
+/// client alone: here the plain provider's, which neither lists prices nor reports costs.
+#[tokio::test]
+async fn a_client_budget_leaves_out_what_it_cannot_count() {
+    let clients = "[clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
+                   [budgets.clients]\nguest = { \"1d\" = 1 }";
+    // Go's accounts are used up, and OpenRouter's paid model is past its budget.
+    let setup = setup(benchmarks(), &["go-1", "go-2"], false, clients).await;
+    let refused = setup.post(Some(&setup.key("guest")), &ask("one", None)).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let mine = setup.post(Some(&setup.key("me")), &ask("two", None)).await;
+    assert_eq!(mine.status(), StatusCode::OK);
+    let reached: Vec<_> = got(&setup.mock).into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(reached, ["go-1"], "the plain provider, at Go's mock");
 }
 
 /// A gateway with one provider on a plan, at Go's mock, that neither lists prices nor is
