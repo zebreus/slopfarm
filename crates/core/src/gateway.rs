@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window, Wire};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -623,11 +623,21 @@ fn unsupported(model: &str, feature: Feature) -> Error {
 
 /// What a message may carry besides text, as model lists name it. slopfarm cannot emulate
 /// any of them for a model that lacks it.
-pub(crate) const MEDIA: [(Feature, &str); 3] = [
+const MEDIA: [(Feature, &str); 3] = [
     (Feature::Images, "image"),
     (Feature::AudioInput, "audio"),
     (Feature::Files, "file"),
 ];
+
+/// The media that a request carries.
+pub(crate) fn media(request: &impl Wire) -> Vec<Feature> {
+    let used = request.features();
+    MEDIA
+        .iter()
+        .map(|(feature, _)| *feature)
+        .filter(|feature| used.contains(feature))
+        .collect()
+}
 
 /// The input that some of `targets` take, as model lists name it: text and media.
 pub(crate) fn input(targets: &[Capabilities]) -> Vec<&'static str> {
@@ -736,6 +746,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let (fresh, cooling): (Vec<_>, Vec<_>) = (targets.into_iter()).partition(|target| cooldown(target).is_none());
         let soonest = cooling.into_iter().min_by_key(cooldown);
         let mut targets = fresh.into_iter().chain(soonest).peekable();
+        let media = media(&request);
         while let Some(next) = targets.next() {
             let target = next.name();
             self.prices.fetched().ready(&next.provider).await;
@@ -748,22 +759,23 @@ impl<E: Emulate> Generate<E> for Gateway {
                 routed,
             } = next;
             let provider = &provider;
-            // A target past its budget, past a limit that its provider reports, or whose
-            // cost a budget would count but its provider's price list does not tell, is
-            // skipped.
-            let past = match self
-                .budgets
-                .admit([(Layer::Upstream, target.as_str())], SystemTime::now())
-            {
-                Err(exceeded) => Some(over_budget(&exceeded)),
-                Ok(()) if uncounted => {
-                    let why = self.prices.fetched().missing(&provider.name);
-                    Some(unpriced(&model, &target, &why))
+            let capabilities = provider.capabilities(&lacks);
+            // A target whose model cannot take the request's media is skipped, as is one past
+            // its budget, past a limit that its provider reports, or whose cost a budget would
+            // count but its provider's price list does not tell.
+            let lacked = capabilities.first_missing(media.iter().copied());
+            let past = (lacked.map(|feature| unsupported(&format!("the model {target}"), feature))).or_else(|| {
+                match (self.budgets).admit([(Layer::Upstream, target.as_str())], SystemTime::now()) {
+                    Err(exceeded) => Some(over_budget(&exceeded)),
+                    Ok(()) if uncounted => {
+                        let why = self.prices.fetched().missing(&provider.name);
+                        Some(unpriced(&model, &target, &why))
+                    }
+                    Ok(()) => (self.quotas)
+                        .used_up(provider, &upstream_model)
+                        .map(|window| quota_used_up(&provider.name, &window)),
                 }
-                Ok(()) => (self.quotas)
-                    .used_up(provider, &upstream_model)
-                    .map(|window| quota_used_up(&provider.name, &window)),
-            };
+            });
             if let Some(error) = past {
                 if targets.peek().is_none() {
                     ticket.finish(Err(&error));
@@ -772,7 +784,6 @@ impl<E: Emulate> Generate<E> for Gateway {
                 tracing::info!(target, reason = error.body.message, "skipping a target");
                 continue;
             }
-            let capabilities = provider.capabilities(&lacks);
             // The routing model's effort reaches the provider if the endpoint and the
             // provider take one.
             let effort = routed.as_ref().map(|routed| routed.effort.clone());

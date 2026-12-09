@@ -78,9 +78,9 @@ configuration:
 lacks = ["images"]
 ```
 
-A request with images, audio or files then goes only to the models that take them. A
-model that lacks one gets the `unsupported_feature` refusal of the gateway, and an alias
-tries its next target.
+A request with images, audio or files then goes only to the models that take them. An
+alias skips the others without an attempt; without a model left, or for a model named
+directly, the answer is `400` with `code: "unsupported_feature"`.
 
 ## Features
 

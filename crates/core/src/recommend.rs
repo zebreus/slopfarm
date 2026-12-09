@@ -40,7 +40,7 @@ use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{MEDIA, Provider, Routed, Target, advertise, input};
+use crate::gateway::{Provider, Routed, Target, advertise, input, media};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
@@ -761,10 +761,9 @@ impl Recommender {
             .filter(|c| !budgeted || self.countable(c))
             .collect();
         // A request with images, audio or files goes only to the models that take them.
-        let used = request.features();
-        for (feature, _) in MEDIA.iter().filter(|(feature, _)| used.contains(feature)) {
+        for feature in media(request) {
             let some = !candidates.is_empty();
-            candidates.retain(|c| self.capabilities(c).is_some_and(|c| c.supports(*feature)));
+            candidates.retain(|c| self.capabilities(c).is_some_and(|c| c.supports(feature)));
             if some && candidates.is_empty() {
                 let mut error =
                     Error::bad_request(format!("no model for {name} takes {feature}")).with_code("unsupported_feature");

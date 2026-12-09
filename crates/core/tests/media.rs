@@ -99,6 +99,11 @@ fn answered(setup: &Setup<Seen>) -> Vec<String> {
     setup.mock.lock().unwrap().clone()
 }
 
+/// The status and the attempts of each request, oldest first.
+async fn journaled(setup: Setup<Seen>) -> Vec<(u16, u32)> {
+    (setup.records().await.iter()).map(|r| (r.status, r.attempts)).collect()
+}
+
 #[tokio::test]
 async fn images_go_only_to_models_that_take_them() {
     let setup = setup().await;
@@ -124,6 +129,9 @@ async fn images_go_only_to_models_that_take_them() {
         assert!(error["message"].as_str().unwrap().contains(last), "{error}");
     }
     assert_eq!(answered(&setup).len(), 3, "nothing more reached a provider");
+    // Without an attempt at a model that takes none.
+    let journaled = journaled(setup).await;
+    assert_eq!(journaled, [(200, 1), (200, 1), (200, 1), (400, 0), (400, 0), (400, 0)]);
 }
 
 #[tokio::test]
@@ -142,6 +150,7 @@ async fn a_model_that_turns_images_away_is_skipped_without_a_cooldown() {
         (error["code"].as_str(), error["param"].as_str()),
         (Some("unsupported_feature"), Some("images"))
     );
+    assert_eq!(journaled(setup).await, [(200, 2), (200, 1), (400, 1)]);
 }
 
 #[tokio::test]
