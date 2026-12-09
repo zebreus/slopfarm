@@ -5,7 +5,7 @@
 //! from 1,024 tokens on. A start counts as cached at that target for 5 minutes after the
 //! last prompt that had it; other accounts of its provider share the cache only for some
 //! models. The routing models send a request where the longest start of it is cached, so
-//! a conversation keeps its model, and requests that start the same share the cache.
+//! that requests that start the same, such as the turns of a conversation, share the cache.
 //! slopfarm keeps this in memory, as routing must not wait for the journal, and reads it
 //! back from the journal at start.
 
@@ -153,9 +153,8 @@ impl Prefixes {
             .map_or(0, |start| start.tokens)
     }
 
-    /// How many conversations each target likely has cached: prompts that no later one
-    /// went on from.
-    pub(crate) fn conversations(&self, now: SystemTime) -> HashMap<String, usize> {
+    /// How many prompts each target likely has cached that no later one went on from.
+    pub(crate) fn prompts(&self, now: SystemTime) -> HashMap<String, usize> {
         let targets = lock(&self.0);
         (targets.iter())
             .map(|(target, cached)| {
@@ -216,10 +215,10 @@ mod tests {
         // A later prompt goes on from it and keeps it, and another starts the same.
         prefixes.note("go/kimi", &[short, system, question], t0 + LIFE / 2);
         assert_eq!(prefixes.cached("go/kimi", &[short, system], t0 + LIFE), 1_500);
-        assert_eq!(prefixes.conversations(t0 + LIFE)["go/kimi"], 1);
+        assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 1);
         prefixes.note("go/kimi", &[short, system, start(4, 1_800)], t0 + LIFE / 2);
-        assert_eq!(prefixes.conversations(t0 + LIFE)["go/kimi"], 2);
+        assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 2);
         prefixes.note("go/glm", &[short, system], t0 + 2 * LIFE);
-        assert_eq!(prefixes.conversations(t0 + 2 * LIFE).get("go/kimi"), None, "dropped");
+        assert_eq!(prefixes.prompts(t0 + 2 * LIFE).get("go/kimi"), None, "dropped");
     }
 }

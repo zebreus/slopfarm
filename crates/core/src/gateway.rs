@@ -1058,8 +1058,8 @@ impl Gateway {
         Ok(())
     }
 
-    /// Serves a request with one provider, emulating what it lacks of what the target
-    /// supports. Returns the answer and the hints that were left out.
+    /// Serves a request with one target, emulating what the target lacks. Returns the
+    /// answer and the hints that were left out.
     async fn attempt<E: Emulate>(
         &self,
         provider: &Provider,

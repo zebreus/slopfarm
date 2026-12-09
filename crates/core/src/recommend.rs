@@ -3,10 +3,10 @@
 //! that name it, of those that Artificial Analysis scores at their best setting: at least a
 //! floor, 29 by default, for the recommended option, whatever the score for the other. A
 //! model that Artificial Analysis does not list counts if it is rated like one it lists.
-//! A request goes to the model whose provider has the longest start of it cached, which
-//! keeps a conversation on its model. Without one, it gets one at random of the free models
-//! and those on a plan, or of the free models and those paid by use while none on a plan
-//! can answer. A model's chance falls with how far it is from the best value: what a
+//! A request goes to the model whose provider has the longest start of it cached. Where
+//! several have it, or none has any, it gets a pick: one at random of the free models and
+//! those on a plan, or of the free models and those paid by use while none on a plan can
+//! answer. A model's chance falls with how far it is from the best value: what a
 //! request is expected to cost on it, with 5 points of score worth twice the cost. A
 //! request costs its input at the provider's price for cached input, and an answer as long
 //! as the model's answers of the last 7 days on average, at its price for output. The
@@ -77,7 +77,8 @@ const NEAR: f64 = 5.0;
 const POINTS: f64 = 5.0;
 /// How old the catalog may get before it is built again.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
-/// How soon the catalog is built again while a provider's model list is missing.
+/// How soon the catalog is built again while a provider's model list or the benchmarks
+/// are missing.
 const RETRY: Duration = Duration::from_secs(60);
 /// How long the start waits for the first catalog.
 const BUILD: Duration = Duration::from_secs(60);
@@ -387,8 +388,8 @@ fn by_cost(a: Option<f64>, b: Option<f64>) -> Ordering {
 }
 
 /// What a request with `tokens` of input is expected to count against budgets on a
-/// candidate, in USD: the input as read from the provider's cache, as it is for the rest
-/// of a conversation, which keeps its model; and an answer of the model's average length.
+/// candidate, in USD: the input as read from the provider's cache, as requests go where
+/// their start is cached; and an answer of the model's average length.
 fn expected(candidate: &Candidate, tokens: u64) -> Option<f64> {
     let rates = candidate.rates?;
     let cached = rates.cached_input.unwrap_or(rates.input);
@@ -461,8 +462,8 @@ fn preferred(score: f64, preference: Option<f64>) -> f64 {
     })
 }
 
-/// Which ordered candidates a new conversation may get: of those that can answer, the
-/// free ones and those of the first tier that is not free.
+/// Which ordered candidates a pick may give: of those that can answer, the free ones and
+/// those of the first tier that is not free.
 fn pickable(ordered: &[(&Candidate, Usability)]) -> impl Fn(&Candidate, &Usability) -> bool {
     let paid = (ordered.iter())
         .filter(|(c, u)| *u == Usability::Usable && c.tier != Tier::Free)
@@ -471,8 +472,8 @@ fn pickable(ordered: &[(&Candidate, Usability)]) -> impl Fn(&Candidate, &Usabili
     move |c, u| *u == Usability::Usable && (c.tier == Tier::Free || Some(c.tier) == paid)
 }
 
-/// The chance of each ordered candidate that a new conversation with `tokens` of input
-/// gets it, of those it may get. A model's chance falls with how far it is from the best
+/// The chance of each ordered candidate that a pick for a request with `tokens` of input
+/// gives it. A model's chance falls with how far it is from the best
 /// value, in doublings of cost, where 5 points of score count as twice the cost; and again
 /// with how far it is from its provider's frontier of score and cost, since models off it
 /// waste the provider's limits: with how many doublings it costs more than the cheapest
@@ -531,10 +532,9 @@ fn chances(ordered: &[(&Candidate, Usability)], tokens: u64, preference: Option<
     weights.into_iter().map(|w| w / total).collect()
 }
 
-/// The candidates to try in order for a request with `tokens` of input: of those a new
-/// conversation may get, one picked at random by [`chances`] of those whose provider has
-/// the most of it cached, or of all if none has any of it; then the others as [`order`]
-/// has them.
+/// The candidates to try in order for a request with `tokens` of input: of those a pick
+/// may give, one at random by [`chances`] of those that have the most of it cached, or of
+/// all if none has any of it; then the others as [`order`] has them.
 fn rank<'a>(
     candidates: impl IntoIterator<Item = &'a Candidate>,
     usability: impl Fn(&Candidate) -> Usability,
@@ -594,7 +594,7 @@ pub(crate) struct Shared {
     pub(crate) cooldowns: Arc<Cooldowns>,
     /// What the providers likely have in their prompt caches.
     pub(crate) prefixes: Arc<Prefixes>,
-    /// Where how long answers are is.
+    /// The journal, for how long answers are.
     pub(crate) store: Store,
 }
 
@@ -627,8 +627,8 @@ pub struct RecommendedStatus {
     pub errors: Vec<String>,
     /// The input tokens of the latest request, which the order is for.
     pub tokens: u64,
-    /// Every candidate in the order that a conversation tries them after its pick, for a
-    /// request with that input.
+    /// Every candidate in the order that a request with that input tries them after the
+    /// pick.
     pub candidates: Vec<CandidateStatus>,
 }
 
@@ -640,10 +640,10 @@ pub struct CandidateStatus {
     pub usability: Usability,
     /// What a request with that input is expected to count against budgets, in USD.
     pub expected: Option<f64>,
-    /// The chance that a new conversation gets it.
+    /// The chance that a pick gets it.
     pub chance: f64,
-    /// How many conversations its provider likely has cached now.
-    pub conversations: usize,
+    /// How many prompts it likely has cached now that no later one went on from.
+    pub prompts: usize,
 }
 
 impl Recommender {
@@ -778,7 +778,7 @@ impl Recommender {
         let tokens = self.0.tokens.load(Atomic::Relaxed);
         let ordered = order(&catalog.candidates, |c| self.usability(c, now), tokens);
         let chances = chances(&ordered, tokens, self.preference());
-        let conversations = self.0.shared.prefixes.conversations(now);
+        let prompts = self.0.shared.prefixes.prompts(now);
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
@@ -789,7 +789,7 @@ impl Recommender {
                     usability,
                     expected: expected(c, tokens),
                     chance: chances[at],
-                    conversations: conversations.get(&c.target()).copied().unwrap_or_default(),
+                    prompts: prompts.get(&c.target()).copied().unwrap_or_default(),
                     candidate: c.clone(),
                 })
                 .collect(),

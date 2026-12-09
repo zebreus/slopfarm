@@ -80,7 +80,6 @@ async fn keys_see_their_limits_and_those_of_their_models() {
         "#
     );
     let setup = Setup::new((), temp_dir(), &config).await;
-    setup.limits.status().await;
     let (guest, me) = (setup.key("guest"), setup.key("me"));
     assert_eq!(quotas(&setup, None).await.status(), StatusCode::UNAUTHORIZED);
 
@@ -330,7 +329,6 @@ async fn a_failed_fetch_keeps_the_limits() {
     let base = serve(mock).await;
     let config = format!("[providers.router]\nbase_url = \"{base}\"\ndialect = \"openrouter\"");
     let setup = Setup::new((), temp_dir(), &config).await;
-    setup.limits.status().await;
     // The refusal reads the limits again, which fails.
     assert_eq!(
         setup.complete("router/x", false).await.status(),
@@ -373,7 +371,6 @@ async fn a_cooling_target_is_tried_when_the_others_are_skipped() {
     );
     let setup = Setup::new((), temp_dir(), &config).await;
     // The free models are used up, and the gone model cools down after the first request.
-    setup.limits.status().await;
     setup.complete("old", false).await;
     let again = setup.complete("old", false).await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND, "the gone model is tried again");

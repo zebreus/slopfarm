@@ -97,7 +97,7 @@ tr.detail > td { white-space: normal; padding: 4px 8px 16px 24px; }
 table.trail td:last-child .chip:first-child { margin-left: 0; }
 pre.body { margin-top: 10px; max-height: 520px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.window { display: grid; grid-template-columns: 2.6em minmax(120px, 1fr) auto; gap: 10px; align-items: center; padding: 2px 0; }
+.window { display: grid; grid-template-columns: 2.6em minmax(120px, 1fr) auto auto; gap: 10px; align-items: center; padding: 2px 0; }
 .limits .window { grid-template-columns: 10em minmax(120px, 1fr) auto 7em; }
 .meter { height: 7px; border-radius: 999px; background: #0a0c0a; border: 1px solid var(--line); overflow: hidden; }
 .meter > div { height: 100%; background: var(--accent); transition: width 0.6s ease; }

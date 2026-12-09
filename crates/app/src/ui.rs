@@ -15,8 +15,6 @@ const REFRESH: Duration = Duration::from_secs(3);
 #[component]
 pub fn App() -> Element {
     rsx! {
-        document::Title { "slopfarm" }
-        document::Meta { name: "viewport", content: "width=device-width, initial-scale=1" }
         document::Link { rel: "icon", href: asset!("/assets/favicon.svg") }
         document::Stylesheet { href: asset!("/assets/main.css") }
         SuspenseBoundary {
@@ -231,7 +229,7 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Budgets" }
-            p { class: "muted", "Budgets limit the models as consumers request them; upstream ones the provider's model that answers, which aliases skip once it is used up; client ones what a client's requests count, as for the models they request." }
+            p { class: "muted", "Budgets limit the models as consumers request them; upstream ones the provider's model that answers, which aliases and the routing models skip once it is used up; client ones what a client's requests count, as for the models they request." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Limits" } th { "Windows" } th { "State" } } }
@@ -261,7 +259,7 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                     match (b.exceeded, b.chars_per_second) {
                                         (false, _) => rsx! { span { class: "status ok", "within" } },
                                         (true, None) if b.layer == "upstream" => rsx! {
-                                            span { class: "status bad", title: "aliases try their next target; else requests get 429", "skipped" }
+                                            span { class: "status bad", title: "aliases and the routing models try their next target; else requests get 429", "skipped" }
                                         },
                                         (true, None) => rsx! { span { class: "status bad", title: "requests get 429", "refusing" } },
                                         (true, Some(pace)) => rsx! {
@@ -396,12 +394,12 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A routing model. It routes to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores{over} and that take 350,000 tokens of input, listed in the order they are tried after the pick. "
-                "A request is expected to cost its input at the price of cached input, since a conversation keeps its model, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
-                "A new conversation gets one at random of the free models and those on a plan that can answer, or of the free models and those paid by use while none on a plan can. "
+                "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
+                "A request that no model has a start of cached gets a pick: one at random of the free models and those on a plan that can answer, or of the free models and those paid by use while none on a plan can. "
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
-                "A conversation keeps its model while the prompt cache lasts, 5 minutes after its last request, unless the model cannot answer, or is paid by use while one on a plan can answer again. "
-                "A request with images, audio or files goes only to the models whose input names them; a conversation whose model takes none of them moves to one that does. "
+                "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,024 tokens on, for 5 minutes after the last prompt that had it; unless the model cannot answer, or is paid by use while one on a plan can answer again. Where several have that start, the pick is among them. "
+                "A request with images, audio or files goes only to the models whose input names them, even where another has its start cached. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
@@ -416,7 +414,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", title: "that its provider likely has cached", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -441,7 +439,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                         },
                                     }
                                 }
-                                td { class: "num", "{c.conversations}" }
+                                td { class: "num", "{c.prompts}" }
                             }
                         }
                     }
@@ -495,13 +493,13 @@ fn Benchmarks(view: BenchmarksView) -> Element {
     }
 }
 
-/// The targets that failed recently, which aliases skip for a while.
+/// The targets that failed recently, which cool down for a while.
 #[component]
 fn Cooling(cooling: Vec<CoolingRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Cooling down" }
-            p { class: "muted", "Targets that failed recently. Aliases skip them until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it." }
+            p { class: "muted", "Targets that failed recently. They cool down until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it. Aliases and the routing models skip them meanwhile, except the one of their targets that cools down soonest, which they try last." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Target" } th { "Last answer" } th { class: "num", "Failures" } th { class: "num", "Tried again in" } } }

@@ -216,10 +216,7 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
         {more}
         "#
     );
-    let setup = Setup::new(seen, dir, &config).await;
-    // What the providers report about their limits, as a running gateway would know it.
-    setup.limits.status().await;
-    setup
+    Setup::new(seen, dir, &config).await
 }
 
 /// A request of a conversation, whose system prompt of 1,200 tokens a provider can cache.
@@ -360,7 +357,8 @@ async fn a_used_up_account_leaves_the_other() {
         states,
         [
             // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.68 doublings,
-            // for 0.69 of 0.69.
+            // which leave 0.69 for its value and 0.69 for its provider's frontier, so 0.47
+            // to Kimi's 1.
             ("go-2/kimi-k3.1-pro".into(), true, 68.0),
             ("go-2/minimax-m4".into(), true, 32.0),
             // Until the end of 2098, then until the budget's day is over.
@@ -914,15 +912,15 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         ]
     );
 
-    // Each keeps the conversation's pick for itself.
+    // Each lists the prompts that its own candidates likely have cached.
     for (name, target) in [
         (RECOMMENDED, "go-1/kimi-k3.1-pro"),
         (SKIP_REFUSALS, "ablitron/ablitron-pro"),
     ] {
         let status = setup.router(name).status();
         let kept: Vec<_> = (status.candidates.iter())
-            .filter(|c| c.conversations > 0)
-            .map(|c| (c.candidate.target(), c.conversations))
+            .filter(|c| c.prompts > 0)
+            .map(|c| (c.candidate.target(), c.prompts))
             .collect();
         assert_eq!(kept, [(target.to_owned(), 1)], "{name}");
     }

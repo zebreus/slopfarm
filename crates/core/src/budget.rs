@@ -141,7 +141,8 @@ impl BudgetWindow {
         self.spent >= self.limit
     }
 
-    /// The window as consumers see it, of a budget that answers at a pace past its limit.
+    /// The window as consumers see it, with the pace past its limit if the budget
+    /// throttles.
     fn limit(&self, chars_per_second: Option<f64>) -> Limit {
         Limit {
             window: self.window.clone(),

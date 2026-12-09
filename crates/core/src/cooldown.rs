@@ -1,9 +1,10 @@
 //! Targets that failed recently. A provider's model that failed in a way the next
 //! request would likely repeat, such as a rate limit, a model that is gone or an
-//! outage, cools down: aliases and the routing models skip it until the provider's
-//! `Retry-After`, else for 10 minutes, twice as long with each failure in a row.
-//! Nothing counts for longer than 3 hours, since things change upstream, and an answer
-//! ends the cooldown. A stream counts when it ends, so one that fails midway cools its
+//! outage, cools down until the provider's `Retry-After`, else for 10 minutes, twice as
+//! long with each failure in a row. Aliases and the routing models skip it meanwhile,
+//! except the one of their targets that cools down soonest, which they try last. Nothing
+//! counts for longer than 3 hours, since things change upstream, and an answer ends the
+//! cooldown. A stream counts when it ends, so one that fails midway cools its
 //! target down too.
 
 use std::collections::HashMap;
@@ -29,7 +30,7 @@ pub(crate) struct Cooldowns(Mutex<HashMap<String, Cooldown>>);
 pub struct Cooldown {
     /// The `<provider>/<model>`.
     pub target: String,
-    /// Until when aliases skip it.
+    /// Until when it cools down.
     pub until: SystemTime,
     /// How often it failed in a row.
     pub failures: u32,

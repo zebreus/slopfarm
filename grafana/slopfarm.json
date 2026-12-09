@@ -344,7 +344,7 @@
         "w": 4,
         "h": 4
       },
-      "description": "Of streams, from the start of the attempt that answered.",
+      "description": "Of streams, to the first chunk, fallbacks and waiting for a turn included.",
       "id": 6
     },
     {
@@ -537,7 +537,7 @@
         "w": 12,
         "h": 8
       },
-      "description": "Of streams, from the start of the attempt that answered.",
+      "description": "Of streams, to the first chunk, fallbacks and waiting for a turn included.",
       "id": 9
     },
     {
@@ -1061,7 +1061,7 @@
         "w": 8,
         "h": 8
       },
-      "description": "How long a target that failed is still skipped.",
+      "description": "How long a target that failed still cools down.",
       "id": 19
     },
     {

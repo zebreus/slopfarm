@@ -35,9 +35,9 @@ in
       description = ''
         The configuration file; see `slopfarm --help`. It is checked while the system
         is built, without the files it names. Files default to the state
-        directory /var/lib/slopfarm: the database, and the keys that slopfarm creates
-        for clients without `key_file`. Name secrets by path, for example a file from
-        {option}`services.slopfarm.credentials` as
+        directory /var/lib/slopfarm: the database, the dashboard's `password`, and the
+        keys that slopfarm creates for clients without `key_file`. Name secrets by path,
+        for example a file from {option}`services.slopfarm.credentials` as
         `/run/credentials/slopfarm.service/<name>`.
       '';
       example = lib.literalExpression ''

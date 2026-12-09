@@ -146,13 +146,14 @@ pub struct RecommendedView {
     pub preference: Option<f64>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
-    /// Why providers' model lists or the benchmarks could not be read.
+    /// Why the benchmarks, how long answers are or providers' lists could not be read,
+    /// and the ratings that name no benchmark.
     pub errors: Vec<String>,
     /// Its requests of the last 24 hours, by the `<provider>/<model>` that answered.
     pub usage: Vec<ModelRow>,
     /// The input tokens of its latest request, which the order of the candidates is for.
     pub tokens: u64,
-    /// In the order a new conversation with that input tries them.
+    /// In the order that a request with that input tries them after the pick.
     pub candidates: Vec<CandidateRow>,
 }
 
@@ -178,10 +179,10 @@ pub struct CandidateRow {
     pub expected: Option<f64>,
     /// Why it cannot answer now, and for how many seconds if known; `None` if it can.
     pub unusable: Option<(String, Option<u64>)>,
-    /// The chance that a new conversation gets it.
+    /// The chance that a pick gets it.
     pub chance: f64,
-    /// How many conversations its provider likely has cached now.
-    pub conversations: usize,
+    /// How many prompts it likely has cached now that no later one went on from.
+    pub prompts: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -192,7 +193,7 @@ pub struct CoolingRow {
     pub failures: u32,
     /// What the provider answered last.
     pub reason: String,
-    /// Seconds until aliases try it again.
+    /// Seconds until its cooldown ends.
     pub seconds: u64,
 }
 

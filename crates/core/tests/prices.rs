@@ -98,8 +98,8 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     );
     let setup = Setup::new((), temp_dir(), &config).await;
 
-    // The first request waits for the price list; a suffix that sets OpenLux's
-    // priority costs as much, at the dearest group of the key.
+    // slopfarm fetched the price list at start; a suffix that sets OpenLux's priority
+    // costs as much, at the dearest group of the key.
     for (model, stream) in [
         ("lux/gpt-6.1-terra", false),
         ("lux/gpt-6.1-terra", true),

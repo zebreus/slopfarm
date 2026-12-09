@@ -359,13 +359,14 @@ the square root of the points expected. Grafana shows their ratio. Requests with
 same key outside slopfarm count too, but only while slopfarm's requests run.
 
 A target that fails in a way the next request would likely repeat, such as a free model
-whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
-provider's `Retry-After`, else for 10 minutes, twice as long with each failure in a row,
-and never longer than 3 hours, since things change upstream. An answer ends the cooldown;
-a stream counts when it ends, so one that fails midway cools its target down too. A
-request for the target alone is still tried. This covers what providers do not report,
-and overrides what they report for that target alone while it lasts. The dashboard lists
-the targets that cool down.
+whose pool is rate-limited or a model that is gone, cools down until the provider's
+`Retry-After`, else for 10 minutes, twice as long with each failure in a row, and never
+longer than 3 hours, since things change upstream. Aliases and the routing models skip
+it meanwhile, except the one of their targets that cools down soonest, which they try
+last. An answer ends the cooldown; a stream counts when it ends, so one that fails
+midway cools its target down too. A request for the target alone is still tried. This
+covers what providers do not report, and overrides what they report for that target
+alone while it lasts. The dashboard lists the targets that cool down.
 
 With an API key of [Artificial Analysis](https://artificialanalysis.ai/) under
 `[artificial_analysis]`, the dashboard shows its benchmarks: each model's Intelligence
@@ -426,31 +427,31 @@ the configuration replaces slopfarm's, such as one that counts its own score:
 ```
 
 A request is expected to cost on each target its input at the price of cached input,
-since a conversation keeps its model and its later requests read the input from the
-provider's cache, and an answer as long as the model's answers of the last 7 days in the
-journal on average, at any provider, at the price of output. A model without answers
-counts at every model's average, and while the journal has none, the input alone counts.
-The prices are the target's: the configured or published price, else the one in the
-provider's model list (OpenRouter's and OpenCode's, with cached input), else Artificial
-Analysis's; times the provider's `cost_multiplier`, for a MiniMax plan times the model's
-share of it, and for OpenCode Go times how much of the plan the model's API price uses
-(10 USD over the model's monthly limit at API prices). A model is free when its price is
-0, and on a plan when its provider has `plan = true` or a `plan_price`, or is OpenCode Go.
+since requests go where their start is cached and read it from the provider's cache, and
+an answer as long as the model's answers of the last 7 days in the journal on average,
+at any provider, at the price of output. A model without answers counts at every model's
+average, and while the journal has none, the input alone counts. The prices are the
+target's: the configured or published price, else the one in the provider's model list
+(OpenRouter's and OpenCode's, with cached input), else Artificial Analysis's; times the
+provider's `cost_multiplier`, for a MiniMax plan times the model's share of it, and for
+OpenCode Go times how much of the plan the model's API price uses (10 USD over the
+model's monthly limit at API prices). A model is free when its price is 0, and on a plan
+when its provider has `plan = true` or a `plan_price`, or is OpenCode Go.
 
-A new conversation gets one at random of the free models and those on a plan that can
-answer, or of the free models and those paid by use while none on a plan can. A model's
-chance falls with how far it is from the best value, counted in doublings of the cost,
-where 5 points of score count as one: hardly for a little, to half for one doubling, to
-a fifth for two, a tenth for three. So a model that costs 4 times as much as another and
-scores 5 points more is one doubling from it. A free model counts at half the cheapest
-that costs something. The chance falls again with how far the model is from its
-provider's frontier of score and cost, since models off it waste the provider's limits:
-with how many doublings it costs more than the cheapest model of its provider that
-scores as high, and with how many points it scores less than the best model of its
-provider that costs no more. So models of about the same value share the picks, and one
-that its provider has better for less gets few. With `score_preference`, a model's
-chance grows from 5 points below that score to 4 times at it and above, a little more
-near it.
+A request that no model has a start of cached gets a pick: one at random of the free
+models and those on a plan that can answer, or of the free models and those paid by use
+while none on a plan can. A model's chance falls with how far it is from the best value,
+counted in doublings of the cost, where 5 points of score count as one: hardly for a
+little, to half for one doubling, to a fifth for two, a tenth for three. So a model that
+costs 4 times as much as another and scores 5 points more is one doubling from it. A
+free model counts at half the cheapest that costs something. The chance falls again with
+how far the model is from its provider's frontier of score and cost, since models off it
+waste the provider's limits: with how many doublings it costs more than the cheapest
+model of its provider that scores as high, and with how many points it scores less than
+the best model of its provider that costs no more. So models of about the same value
+share the picks, and one that its provider has better for less gets few. With
+`score_preference`, a model's chance grows from 5 points below that score to 4 times at
+it and above, a little more near it.
 
 ```toml
 [artificial_analysis]
@@ -472,19 +473,18 @@ first from the user. slopfarm keeps the starts in memory, and at start reads the
 from the requests answered in the last 5 minutes, if it keeps their bodies
 (`keep_days_body`). A request goes to the model whose provider has the longest start of
 it cached, unless the model cannot answer, or is paid by use while one on a plan can
-answer again. Where several have that start, and where none has any of it, the request
-gets a pick. So a conversation keeps its model while its start is cached, and requests
-from any client that start the same, such as the conversations of an agent with one
-system prompt and set of tools, go to the same model and read that start from the cache.
-The load moves between models and accounts at a pick, and the cost decides only there.
-An agent's compaction that rewrites a conversation, as opencode's and Pi's do, keeps the
-model while its system prompt is cached; opencode's summary request repeats the
-conversation, and Hermes keeps its first exchange. Models past a limit their provider
-reports, past an upstream budget or cooling down come last, and are skipped like the
-targets of an alias. A request with images, audio or files goes only to the models that
-take them, so a conversation whose model takes none moves to one that does. Without one,
-the request gets `400` with `code: "unsupported_feature"` and the medium in `param`,
-such as `images`.
+answer again. Where several have that start, the pick is among them. So a conversation
+keeps its model while its start is cached, and requests from any client that start the
+same, such as the conversations of an agent with one system prompt and set of tools, go
+to the same model and read that start from the cache. The load moves between models and
+accounts at a pick, and the cost decides only there. An agent's compaction that rewrites
+a conversation, as opencode's and Pi's do, keeps the model while its system prompt is
+cached; opencode's summary request repeats the conversation, and Hermes keeps its first
+exchange. Models past a limit their provider reports, past an upstream budget or cooling
+down come last, and are skipped like the targets of an alias. A request with images,
+audio or files goes only to the models that take them, even where another has its start
+cached. Without one, the request gets `400` with `code: "unsupported_feature"` and the
+medium in `param`, such as `images`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -527,10 +527,10 @@ model: how much it is used, by the targets that answered, with their token share
 speed, what the requests cost and what they counted against its budgets, and every
 candidate in the order for a request with the input of the latest: the effort and
 benchmark of its best setting, its prices of cached input and output, how long its
-answers are, what the request is expected to cost, the chance that a new conversation
-gets it, whether it can answer now, and how many conversations its provider likely has
-cached. The Providers card shows the routing models of each provider and marks those
-with `plan = true` or a `plan_price`; OpenCode Go's candidates count as on a plan
+answers are, what the request is expected to cost, the chance that a pick gets it,
+whether it can answer now, and how many prompts it likely has cached that no later one
+went on from. The Providers card shows the routing models of each provider and marks
+those with `plan = true` or a `plan_price`; OpenCode Go's candidates count as on a plan
 without the mark.
 
 ```toml
@@ -586,9 +586,9 @@ the requests, those that failed, the shares of new input, cache reads, cache wri
 output in the tokens, and the cost. A consumer that went away does not count as a
 failure. The medians of the time to the first token and of the output tokens per second
 after it count streams that succeeded and were not throttled, from the start of the
-attempt that answered. So neither a wait for a turn, for a price list or for a provider
-that failed counts. With `keep_days`, slopfarm deletes older records with their attempts
-at start and every hour.
+attempt that answered. So neither a wait for a turn nor a provider that failed counts.
+With `keep_days`, slopfarm deletes older records with their attempts at start and every
+hour.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
 set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are
@@ -721,7 +721,7 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
 | `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `slopfarm_provider`, `slopfarm_window` and `gen_ai_request_model`, where slopfarm sizes the windows, such as MiniMax's. |
-| `slopfarm_cooldown_seconds` | gauge | How long a `slopfarm_target` that failed is still skipped. |
+| `slopfarm_cooldown_seconds` | gauge | How long a `slopfarm_target` that failed still cools down. |
 
 The measurements of requests carry `gen_ai.operation.name`, `gen_ai.provider.name`
 `slopfarm`, the model as requested as `gen_ai.request.model` and

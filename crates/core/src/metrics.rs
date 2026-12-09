@@ -130,7 +130,7 @@ impl Metrics {
         })
         .build();
         (meter.f64_observable_gauge("slopfarm.cooldown").with_unit("s"))
-            .with_description("How long a target that failed is still skipped.")
+            .with_description("How long a target that failed still cools down.")
             .with_callback(move |gauge| {
                 let now = SystemTime::now();
                 for cooldown in cooldowns.current(now) {

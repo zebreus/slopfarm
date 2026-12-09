@@ -513,7 +513,7 @@ impl State {
                         Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),
                     },
                     chance: c.chance,
-                    conversations: c.conversations,
+                    prompts: c.prompts,
                 })
                 .collect(),
         })

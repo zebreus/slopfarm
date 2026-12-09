@@ -23,7 +23,7 @@ use crate::pricing::plan_share;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
-/// How long the dashboard waits for the first limits of a provider.
+/// How long the start and the dashboard wait for the first limits of a provider.
 const WAIT: Duration = Duration::from_secs(10);
 /// How long after a request its provider's windows show it: MiniMax took 0.2 s (seen
 /// live on 2026-12-09).

@@ -176,7 +176,6 @@ pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
         .route("/v1/chat/completions", post(answer))
 }
 
-/// A new, empty directory.
 /// Makes the model lists that the database in `dir` keeps an hour old, so that they are
 /// due to be fetched again.
 pub async fn age_model_lists(dir: &Path) {
@@ -192,6 +191,7 @@ pub async fn age_model_lists(dir: &Path) {
         .unwrap();
 }
 
+/// A new, empty directory.
 pub fn temp_dir() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
