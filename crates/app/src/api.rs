@@ -73,8 +73,8 @@ pub struct FetchedRow {
     pub age: Option<u64>,
     /// Why the latest fetch failed.
     pub error: Option<String>,
-    /// By model: input, cached input and output, in USD per million tokens.
-    pub prices: Vec<(String, f64, Option<f64>, f64)>,
+    /// By model.
+    pub prices: Vec<PriceRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,6 +237,8 @@ pub struct ProviderRow {
     pub cost_multiplier: (f64, f64),
     /// Whether it is configured as paid by a subscription.
     pub plan: bool,
+    /// Whether its answers report what they cost.
+    pub reports_costs: bool,
     /// The routing models that may pick its models, of those that exist.
     pub routing_models: Vec<String>,
 }
@@ -310,6 +312,8 @@ pub struct RequestRow {
     pub attempts: u32,
     /// In USD, if known.
     pub cost: Option<f64>,
+    /// What it counts against the budgets of the model requested and of the client.
+    pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,
 }
@@ -332,6 +336,8 @@ pub struct AttemptRow {
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,
+    /// What they count against the budgets of the model requested and of the client.
+    pub charged: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

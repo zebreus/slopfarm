@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{Path, Request};
 use axum::http::{StatusCode, header};
@@ -16,8 +16,8 @@ use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Password, Place,
-    Recommender, Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Password,
+    Place, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
@@ -205,6 +205,9 @@ pub struct State {
     benchmarks: Option<Benchmarks>,
     routers: Vec<Recommender>,
     setup: Setup,
+    /// The room the kept bodies take, as counted last: the count reads every row of
+    /// them, so it is kept for a minute.
+    bodies: tokio::sync::Mutex<Option<(Instant, BodyUsage)>>,
 }
 
 impl State {
@@ -248,6 +251,7 @@ impl State {
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.on_plan(),
+                    reports_costs: p.dialect().reports_costs(),
                     routing_models: (p.routing_models.iter())
                         .filter(|m| routers.iter().any(|router| router.model() == **m))
                         .map(|m| m.name().into())
@@ -271,13 +275,13 @@ impl State {
             benchmarks: gateway.benchmarks(),
             routers,
             setup,
+            bodies: tokio::sync::Mutex::default(),
         }
     }
 
     pub async fn dashboard(&self) -> Result<Dashboard, DatabaseError> {
         let now = SystemTime::now();
         let day = now - Duration::from_secs(24 * 60 * 60);
-        let ms = |d: Duration| d.as_millis() as u64;
         let totals = self.store.totals(day).await?;
         Ok(Dashboard {
             setup: self.setup.clone(),
@@ -313,6 +317,7 @@ impl State {
                     duration_ms: ms(r.duration),
                     attempts: r.attempts,
                     cost: r.cost,
+                    charged: r.charged,
                     throttled: r.throttled,
                 })
                 .collect(),
@@ -358,7 +363,13 @@ impl State {
                 .map(|p| FetchedRow {
                     age: p.prices.as_ref().map(|(at, _)| secs(*at, now)),
                     prices: (p.prices.iter().flat_map(|(_, prices)| prices.iter()))
-                        .map(|(model, price)| (model.clone(), price.input, price.cached_input, price.output))
+                        .map(|(model, price)| PriceRow {
+                            pattern: model.clone(),
+                            input: price.input,
+                            output: price.output,
+                            cached_input: price.cached_input,
+                            published: true,
+                        })
                         .collect(),
                     error: p.error,
                     provider: p.provider,
@@ -388,7 +399,7 @@ impl State {
             },
             hidden: self.store.hidden_secrets().await?,
             bodies: {
-                let usage = self.store.body_usage().await?;
+                let usage = self.body_usage().await?;
                 BodiesView {
                     requests: usage.requests,
                     size: usage.size,
@@ -411,8 +422,9 @@ impl State {
                     effort: a.effort,
                     status: a.status,
                     error: a.error,
-                    duration_ms: a.duration.as_millis() as u64,
+                    duration_ms: ms(a.duration),
                     cost: a.cost,
+                    charged: a.charged,
                 })
                 .collect(),
             bodies: bodies
@@ -424,6 +436,19 @@ impl State {
                 })
                 .collect(),
         })
+    }
+
+    /// The room the kept bodies take, counted at most once a minute.
+    async fn body_usage(&self) -> Result<BodyUsage, DatabaseError> {
+        let mut kept = self.bodies.lock().await;
+        if let Some((at, usage)) = *kept
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return Ok(usage);
+        }
+        let usage = self.store.body_usage().await?;
+        *kept = Some((Instant::now(), usage));
+        Ok(usage)
     }
 
     /// A body as text; a JSON body pretty-printed.
@@ -495,11 +520,16 @@ fn model_row(m: ModelTotals) -> ModelRow {
         cached_tokens: m.cached_tokens,
         cache_write_tokens: m.cache_write_tokens,
         completion_tokens: m.completion_tokens,
-        median_ttft_ms: m.median_ttft.map(|d| d.as_millis() as u64),
+        median_ttft_ms: m.median_ttft.map(ms),
         output_per_second: m.output_per_second,
         cost: m.cost,
         charged: m.charged,
     }
+}
+
+/// A duration in whole milliseconds.
+fn ms(duration: Duration) -> u64 {
+    duration.as_millis() as u64
 }
 
 /// The whole seconds from one time to a later one; 0 if it is not later.

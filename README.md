@@ -304,19 +304,19 @@ of the plan's price, a week's share of a month, and the 5 hours a tenth of that.
 these sizes, the dashboard shows what the windows leave of each model, as for OpenCode
 Go.
 
-The shares were seen on Explore, for 55 USD a month. Per USD, Go gives a sixth less
-use, and Build and Scale about 5% more; and MiniMax can change them. So slopfarm checks
-the shares against its own requests. It reads the windows when a request to the plan
-begins, and again 0.5 s after the last request that ran with it ended. The points that
-each window went down by in between are the points seen; the points expected are what
-the requests cost at API prices, times the shares, over what the window holds. A
-window's points seen go to the models it limits, by what each was expected to use. The windows
+The shares were seen on Explore, for 55 USD a month. Per USD, Go gives a sixth less use,
+and Build and Scale about 5% more; and MiniMax can change them. So slopfarm checks the
+shares against its own requests. It reads the windows when a request to the plan begins,
+and again 0.5 s after the last request that ran with it ended. The points that each
+window went down by in between are the points seen; the points expected are what the
+requests cost at API prices, times the shares, over what the window holds. A window's
+points seen go to the models it limits, by what each was expected to use. The windows
 report whole percents, so one request seldom moves a point, but over many requests the
 points seen add up to those expected while the shares hold. The dashboard shows both
 since slopfarm started, and marks a model whose points seen differ from those expected
-by more than a quarter, and by more than chance explains: twice the square root of the
-points expected. Grafana shows their ratio. Requests with the same key outside slopfarm
-count too, but only while slopfarm's requests run.
+by more than a point, by more than a quarter, and by more than chance explains: twice
+the square root of the points expected. Grafana shows their ratio. Requests with the
+same key outside slopfarm count too, but only while slopfarm's requests run.
 
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
@@ -529,32 +529,32 @@ counts against budgets, multiplier included, and whether the answer was throttle
 Requests refused before they reach a provider are recorded too, without a provider: an
 unknown or forbidden model, a used-up budget. Each provider that a request went to
 leaves an attempt: the target, the effort that the routing model sent, if any, the
-status, the error, the duration and the cost, which counts against the target's budgets.
-The dashboard reads this database. For each model as
-requested,
-it totals the last 24 hours: the requests, those that failed, the shares of new input,
-cache reads, cache writes and output in the tokens, and the cost. A consumer that went
-away does not count as a failure. The medians of the time to the first token and of the
-output tokens per second after it count streams that succeeded and were not throttled,
-from the start of the attempt that answered. So neither a wait for a turn, for a price
-list or for a provider that failed counts.
-With `keep_days`, slopfarm deletes older records with their attempts at start and every
-hour.
+status, the error, the duration, the cost, which counts against the target's budgets,
+and what it counts against the budgets of the model requested and of the client. The
+dashboard reads this database. For each model as requested, it totals the last 24 hours:
+the requests, those that failed, the shares of new input, cache reads, cache writes and
+output in the tokens, and the cost. A consumer that went away does not count as a
+failure. The medians of the time to the first token and of the output tokens per second
+after it count streams that succeeded and were not throttled, from the start of the
+attempt that answered. So neither a wait for a turn, for a price list or for a provider
+that failed counts. With `keep_days`, slopfarm deletes older records with their attempts
+at start and every hour.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
-set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are the request as slopfarm read it and
-the answer as it went back, a stream one chunk per line. For each attempt, they are each
-request as slopfarm spelled it for the provider, with secrets hidden, and the bytes that
-came back: error bodies and server-sent events as they were. A retry with a new key, or
-each copy of a request for `n`, is one more such exchange. Bodies are cut where their
-content says ([FastCDC](https://crates.io/crates/fastcdc)),
-so that what they share, such as the conversation that an agent sends again with each
-turn and the copies on both sides, is stored once; each chunk is compressed with zstd.
-Past `body_limit_mb` of chunks, 2000 if not set, slopfarm deletes the bodies of the
-oldest tenth of the requests until the rest fits, and then the chunks that no body needs
-any more, at start and every hour. The dashboard shows how much room the bodies take;
-a click on a request shows its attempts and bodies. The bodies on the consumer's side
-hold the secrets that slopfarm hides from providers.
+set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are
+the request as slopfarm read it and the answer as it went back, a stream one chunk per
+line. For each attempt, they are each request as slopfarm spelled it for the provider,
+with secrets hidden, and the bytes that came back: error bodies and server-sent events
+as they were. A retry with a new key, or each copy of a request for `n`, is one more
+such exchange. Bodies are cut where their content says
+([FastCDC](https://crates.io/crates/fastcdc)), so that what they share, such as the
+conversation that an agent sends again with each turn and the copies on both sides, is
+stored once; each chunk is compressed with zstd. Past `body_limit_mb` of chunks, 2000 if
+not set, slopfarm deletes the bodies of the oldest tenth of the requests until the rest
+fits, and then the chunks that no body needs any more, at start and every hour. The
+dashboard shows how much room the bodies take, counted at most once a minute; a click on
+a request shows its attempts and bodies. The bodies on the consumer's side hold the
+secrets that slopfarm hides from providers.
 
 The database's schema grows by migrations, SQL files in
 [`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.

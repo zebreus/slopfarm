@@ -248,10 +248,11 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                 }
                                 td {
                                     for (window, spent, limit) in b.windows {
-                                        div { key: "{window}", class: "window",
-                                            span { class: "muted", "{window}" }
-                                            Meter { part: if limit > 0.0 { spent / limit } else { 1.0 } }
-                                            span { class: "num", "{usd(spent)} / {usd(limit)}" }
+                                        WindowLine {
+                                            key: "{window}",
+                                            name: window,
+                                            part: if limit > 0.0 { spent / limit } else { 1.0 },
+                                            amount: format!("{} / {}", usd(spent), usd(limit)),
                                         }
                                     }
                                 }
@@ -278,13 +279,28 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
     }
 }
 
+/// A window of a budget or a limit: how much of it is used, and when it resets.
+#[component]
+fn WindowLine(name: String, part: f64, amount: String, resets_in: Option<u64>) -> Element {
+    rsx! {
+        div { class: "window",
+            span { class: "muted", "{name}" }
+            Meter { part }
+            span { class: "num", "{amount}" }
+            if let Some(seconds) = resets_in {
+                span { class: "muted", "resets in {age(seconds)}" }
+            }
+        }
+    }
+}
+
 /// What the providers report about the usage limits of their keys.
 #[component]
 fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model is used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a quarter, and by more than chance explains." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model is used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -302,21 +318,12 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                         span { class: "status bad", "{error}" }
                                     }
                                     for w in l.windows {
-                                        div { key: "{w.name}", class: "window",
-                                            span { class: "muted", "{w.name}" }
-                                            Meter { part: if w.exhausted { 1.0 } else { w.used } }
-                                            span { class: "num",
-                                                match w.detail {
-                                                    Some(detail) => detail,
-                                                    None => format!("{:.0}%", w.used * 100.0),
-                                                }
-                                            }
-                                            span { class: "muted",
-                                                match w.resets_in {
-                                                    Some(seconds) => format!("resets in {}", age(seconds)),
-                                                    None => String::new(),
-                                                }
-                                            }
+                                        WindowLine {
+                                            key: "{w.name}",
+                                            name: w.name,
+                                            part: if w.exhausted { 1.0 } else { w.used },
+                                            amount: w.detail.unwrap_or_else(|| format!("{:.0}%", w.used * 100.0)),
+                                            resets_in: w.resets_in,
                                         }
                                     }
                                     if !l.models.is_empty() {
@@ -401,13 +408,13 @@ fn RoutingModel(view: RecommendedView) -> Element {
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} in the last 24 hours, {failed} failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for a request of {count(view.tokens)} input tokens, as the latest." }
+            p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for a request of {count(view.tokens)} input tokens, as the latest." }
             if !view.usage.is_empty() {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
+                    thead { tr { th { "Candidate" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a new conversation gets it", "Chance" } th { "Now" } th { class: "num", "Conversations" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -416,7 +423,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
                                 td { "{c.tier}" }
-                                td { class: "num", {c.rates.map_or("–".into(), |(cached, output)| format!("{} / {}", usd(cached), usd(output)))} }
+                                td { class: "num", {c.rates.map_or("–".into(), |(cached, output)| format!("{} / {}", price(cached), price(output)))} }
                                 td { class: "num", {count(c.answer.round() as u64)} }
                                 td { class: "num", {c.expected.map_or("–".into(), usd)} }
                                 td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }
@@ -526,6 +533,10 @@ fn Meter(part: f64) -> Element {
 /// providers whose costs count more or less.
 #[component]
 fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<ProviderRow>) -> Element {
+    let reporting: Vec<_> = (providers.iter())
+        .filter(|p| p.reports_costs)
+        .map(|p| p.name.clone())
+        .collect();
     let multiplied: Vec<_> = providers
         .into_iter()
         .filter(|p| p.cost_multiplier != (1.0, 1.0))
@@ -537,24 +548,7 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
     rsx! {
         section { class: "card",
             h2 { "Prices · USD per million tokens" }
-            div { class: "scroll",
-                table {
-                    thead { tr { th { "Models" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
-                    tbody {
-                        for p in prices {
-                            tr { key: "{p.pattern}",
-                                td {
-                                    code { "{p.pattern}" }
-                                    if p.published { span { class: "chip", title: "as the provider publishes it", "published" } }
-                                }
-                                td { class: "num", "{p.input}" }
-                                td { class: "num", {p.cached_input.map_or("–".into(), |c| c.to_string())} }
-                                td { class: "num", "{p.output}" }
-                            }
-                        }
-                    }
-                }
-            }
+            PriceTable { rows: prices, chips: true }
             for f in fetched {
                 details { key: "{f.provider}",
                     summary {
@@ -570,24 +564,15 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
                             span { class: "status bad", title: "{error}", "fetch failed" }
                         }
                     }
-                    div { class: "scroll",
-                        table {
-                            thead { tr { th { "Model" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
-                            tbody {
-                                for (model, input, cached, output) in f.prices {
-                                    tr { key: "{model}",
-                                        td { code { "{model}" } }
-                                        td { class: "num", "{input:.4}" }
-                                        td { class: "num", {cached.map_or("–".into(), |c| format!("{c:.4}"))} }
-                                        td { class: "num", "{output:.4}" }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    PriceTable { rows: f.prices, chips: false }
                 }
             }
-            p { class: "muted", "OpenRouter, Requesty and OpenCode report what requests cost; that counts first, else the price. A price that a provider publishes for its key counts at the dearest of the key's groups." }
+            p { class: "muted",
+                if !reporting.is_empty() {
+                    "{reporting.join(\", \")} report what requests cost; that counts first, else the price. "
+                }
+                "A price that a provider publishes for its key counts at the dearest of the key's groups."
+            }
             for (name, (estimated, reported)) in multiplied {
                 p { key: "{name}", class: "muted",
                     code { "{name}" }
@@ -892,7 +877,7 @@ fn Trail(r: RequestRow) -> Element {
         |attempt: u32| -> Vec<BodyRow> { detail.bodies.iter().filter(|b| b.attempt == attempt).copied().collect() };
     rsx! {
         table { class: "trail",
-            thead { tr { th { "" } th { "Model" } th { "Effort" } th { "Status" } th { class: "num", "Duration" } th { class: "num", "Cost" } th { "Bodies" } } }
+            thead { tr { th { "" } th { "Model" } th { "Effort" } th { "Status" } th { class: "num", "Duration" } th { class: "num", "Cost" } th { class: "num", title: "against the budgets of the model requested and of the client", "Counted" } th { "Bodies" } } }
             tbody {
                 tr {
                     td { class: "muted", "consumer" }
@@ -901,6 +886,7 @@ fn Trail(r: RequestRow) -> Element {
                     td { Status { status: r.status, error: r.error.clone() } }
                     td { class: "num", "{millis(r.duration_ms)}" }
                     td { class: "num", {r.cost.map_or("–".into(), usd)} }
+                    td { class: "num", {r.charged.map_or("–".into(), usd)} }
                     td { Bodies { bodies: of(0), chosen } }
                 }
                 for (n, a) in (1..).zip(detail.attempts) {
@@ -911,6 +897,7 @@ fn Trail(r: RequestRow) -> Element {
                         td { Status { status: a.status, error: a.error } }
                         td { class: "num", "{millis(a.duration_ms)}" }
                         td { class: "num", {a.cost.map_or("–".into(), usd)} }
+                        td { class: "num", {a.charged.map_or("–".into(), usd)} }
                         td { Bodies { bodies: of(n), chosen } }
                     }
                 }
@@ -999,19 +986,55 @@ fn usd(amount: f64) -> String {
     }
 }
 
-/// How far the points of a window that requests used are from those expected. Off by more
-/// than a quarter, and by more than chance explains, twice the square root of the points
-/// expected, the model's share of the plan is wrong.
+/// How far the points of a window that requests used are from those expected.
 fn off_by(seen: f64, expected: f64) -> Element {
     let text = match expected > 0.0 {
         true => format!("{:+.0}%", (seen / expected - 1.0) * 100.0),
         false => "unexpected".into(),
     };
-    let off = (seen - expected).abs();
-    match off > expected / 4.0 && off > 2.0 * expected.sqrt() {
+    match wrong(seen, expected) {
         true => rsx! { span { class: "status bad", title: "the model's share of the plan is wrong", "{text}" } },
         false => rsx! { span { class: "muted", "{text}" } },
     }
+}
+
+/// Prices in USD per million tokens, each with a chip if it is published.
+#[component]
+fn PriceTable(rows: Vec<PriceRow>, chips: bool) -> Element {
+    rsx! {
+        div { class: "scroll",
+            table {
+                thead { tr { th { "Models" } th { class: "num", "Input" } th { class: "num", "Cached" } th { class: "num", "Output" } } }
+                tbody {
+                    for p in rows {
+                        tr { key: "{p.pattern}",
+                            td {
+                                code { "{p.pattern}" }
+                                if chips && p.published { span { class: "chip", title: "as the provider publishes it", "published" } }
+                            }
+                            td { class: "num", {price(p.input)} }
+                            td { class: "num", {p.cached_input.map_or("–".into(), price)} }
+                            td { class: "num", {price(p.output)} }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether the points seen show a model's share of the plan wrong: off by more than a
+/// point, since windows report whole percents, by more than a quarter, and by more than
+/// chance explains, twice the square root of the points expected.
+fn wrong(seen: f64, expected: f64) -> bool {
+    let off = (seen - expected).abs();
+    off > 1.0 && off > expected / 4.0 && off > 2.0 * expected.sqrt()
+}
+
+/// A price in USD per million tokens, to four decimals without trailing zeros.
+fn price(usd: f64) -> String {
+    let text = format!("{usd:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// A number of bytes, such as "840 B" or "12.5 kB".
@@ -1043,7 +1066,7 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{share, usd};
+    use super::{price, share, usd, wrong};
 
     #[test]
     fn shares_are_whole_percents() {
@@ -1075,6 +1098,28 @@ mod tests {
         ];
         for (amount, text) in cases {
             assert_eq!(usd(amount), text, "{amount}");
+        }
+    }
+
+    #[test]
+    fn prices_drop_trailing_zeros() {
+        for (amount, text) in [(0.075, "0.075"), (2.0, "2"), (0.18000000000000002, "0.18"), (0.0, "0")] {
+            assert_eq!(price(amount), text, "{amount}");
+        }
+    }
+
+    #[test]
+    fn a_share_is_wrong_past_a_point_a_quarter_and_chance() {
+        let cases = [
+            (1.0, 0.1, false),
+            (3.0, 0.1, true),
+            (0.0, 1.5, false),
+            (118.0, 100.0, false),
+            (130.0, 100.0, true),
+            (70.0, 100.0, true),
+        ];
+        for (seen, expected, is_wrong) in cases {
+            assert_eq!(wrong(seen, expected), is_wrong, "{seen} against {expected}");
         }
     }
 }
