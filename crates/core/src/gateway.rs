@@ -728,6 +728,10 @@ impl<E: Emulate> Generate<E> for Gateway {
             },
             sent,
         );
+        // A routing model keeps a conversation on its model; the conversation is told
+        // apart by the request as it came, before slopfarm changes it.
+        let router = self.router(&model);
+        let conversation = router.and_then(|_| request.conversation());
         let prepared = async {
             permit(caller.as_ref(), &model)?;
             if request.choices() > MAX_CHOICES {
@@ -737,11 +741,14 @@ impl<E: Emulate> Generate<E> for Gateway {
             }
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
-            let (targets, asked) = match self.router(&model) {
+            let (targets, asked) = match router {
                 Some(router) => {
                     let asked = request.take_reasoning();
                     let budgeted = self.budgeted(caller.as_deref());
-                    (router.route(&request, asked.clone().flatten(), budgeted)?, asked)
+                    (
+                        router.route(&request, conversation, asked.clone().flatten(), budgeted)?,
+                        asked,
+                    )
                 }
                 None => (self.targets(&model)?, None),
             };
@@ -828,6 +835,9 @@ impl<E: Emulate> Generate<E> for Gateway {
                 .await
             {
                 Ok((produced, mut ignored)) => {
+                    if let (Some(router), Some(conversation)) = (router, conversation) {
+                        router.keep(conversation, &target);
+                    }
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another, or the provider left it out.
                     if let Some(picked) = &effort {
@@ -1202,7 +1212,8 @@ impl Service for Gateway {
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
         aliases.iter_mut().for_each(|alias| self.describe(alias));
-        let routers = self.routers.iter().map(Recommender::listed);
+        let budgeted = self.budgeted(caller.as_deref());
+        let routers = self.routers.iter().map(|router| router.listed(budgeted));
         let aliases = aliases.into_iter().chain(routers);
         // Internal clients also see each provider's models under `internal/`.
         let internal = caller.as_ref().is_some_and(|c| c.internal);
@@ -1245,7 +1256,7 @@ impl Service for Gateway {
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
         permit(caller.as_ref(), &id)?;
         if let Some(router) = self.router(&id) {
-            return Ok(router.listed());
+            return Ok(router.listed(self.budgeted(caller.as_deref())));
         }
         let mut model = match self.aliases.contains_key(&id) {
             true => Model::new(id, "slopfarm"),

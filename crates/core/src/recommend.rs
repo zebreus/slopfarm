@@ -15,8 +15,8 @@
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
-//! A conversation keeps its model while the provider's prompt cache lasts; after that it
-//! gets a new pick.
+//! A conversation keeps the model that answered it while the provider's prompt cache
+//! lasts; after that it gets a new pick.
 //! Requests take at most 350,000 tokens of input, and go only to models that take their
 //! images, audio and files. Answers name the model the same
 //! whichever provider answers, and count against the budgets of the routing model and of
@@ -72,7 +72,7 @@ impl RoutingModel {
 
 /// The most tokens of input a request may take; models must take at least as many.
 const MAX_INPUT_TOKENS: u64 = 350_000;
-/// How long a conversation keeps its model after its last request: the shortest common
+/// How long a conversation keeps its model after its last answer: the shortest common
 /// life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
 const PINNED: Duration = Duration::from_secs(5 * 60);
 /// How many points below the preferred score a model's chance starts to grow.
@@ -722,21 +722,30 @@ impl Recommender {
         self.0.shared.preference
     }
 
-    /// Its entry in the model list, with the input it takes: the tokens, and the media that
-    /// some of its candidates take.
-    pub(crate) fn listed(&self) -> Model {
+    /// Its entry in the model list of a client with a budget or without, with the input it
+    /// takes: the tokens, and the media that some of the client's candidates take.
+    pub(crate) fn listed(&self, budgeted: bool) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
         let (_, catalog) = self.catalog();
-        let candidates: Vec<_> = catalog.candidates.iter().filter_map(|c| self.capabilities(c)).collect();
+        let candidates: Vec<_> = (self.candidates(&catalog, budgeted))
+            .filter_map(|c| self.capabilities(c))
+            .collect();
         advertise(&mut model, &candidates);
         model
     }
 
-    /// The targets to try for a request that asks for an effort, or for none, in order.
+    /// The candidates of a client: with a budget, those whose cost the budget can count.
+    fn candidates<'a>(&self, catalog: &'a Catalog, budgeted: bool) -> impl Iterator<Item = &'a Candidate> {
+        (catalog.candidates.iter()).filter(move |c| !budgeted || self.countable(c))
+    }
+
+    /// The targets to try for a request of a conversation that asks for an effort, or for
+    /// none, in order.
     pub(crate) fn route(
         &self,
         request: &impl Wire,
+        conversation: Option<u64>,
         asked: Option<ReasoningEffort>,
         budgeted: bool,
     ) -> Result<Vec<Target>, Error> {
@@ -752,9 +761,7 @@ impl Recommender {
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog();
-        let mut candidates: Vec<_> = (catalog.candidates.iter())
-            .filter(|c| !budgeted || self.countable(c))
-            .collect();
+        let mut candidates: Vec<_> = self.candidates(&catalog, budgeted).collect();
         // A request with images, audio or files goes only to the models that take them.
         for feature in media(request) {
             let some = !candidates.is_empty();
@@ -767,7 +774,6 @@ impl Recommender {
             }
         }
         let now = SystemTime::now();
-        let conversation = request.conversation();
         let pinned = conversation.and_then(|c| self.0.pins.get(c, now));
         let ranked = rank(
             candidates,
@@ -777,7 +783,7 @@ impl Recommender {
             pinned.as_deref(),
             getrandom::u64().unwrap_or_default(),
         );
-        let Some(first) = ranked.first() else {
+        if ranked.is_empty() {
             let errors = self.errors(&catalog).join("; ");
             let over = self
                 .floor()
@@ -792,9 +798,6 @@ impl Recommender {
             return Err(
                 Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
             );
-        };
-        if let Some(conversation) = conversation {
-            self.0.pins.set(conversation, first.target(), now);
         }
         Ok(ranked
             .into_iter()
@@ -813,6 +816,11 @@ impl Recommender {
                 })
             })
             .collect())
+    }
+
+    /// Keeps a conversation on the target that answered it, whose prompt cache holds it.
+    pub(crate) fn keep(&self, conversation: u64, target: &str) {
+        self.0.pins.set(conversation, target.to_owned(), SystemTime::now());
     }
 
     /// The routing model as it stands, for the dashboard.

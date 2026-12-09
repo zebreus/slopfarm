@@ -39,9 +39,11 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   last. Requests never wait for a list: they go by the one that came last. Each entry
   names the input that slopfarm passes on to the model as OpenRouter's list does, in
   `architecture.input_modalities`: `text`, and `image`, `audio` and `file` where the
-  model takes them. An alias or a routing model takes what some of its models take. A
-  provider's model keeps what the provider lists, with `context_length` where the list
-  states the context in another way, such as OpenCode Go's.
+  model takes them. An alias or a routing model takes what some of its models take; a
+  routing model, for a client with a budget, what some of those take whose cost the
+  budget can count. A provider's model keeps what the provider lists, with
+  `context_length` where the list states the context in another way, such as OpenCode
+  Go's.
 - `GET /v1/quotas`: what the client's key may still use: the key's name and expiry, and
   each limit of the key and of every model it may use that has one. A limit tells its
   window, how much of it is used, whether it is used up and in how many seconds more of
@@ -457,20 +459,20 @@ score_floor = 30
 score_preference = 45
 ```
 
-A conversation keeps its model for 5 minutes after its last request, unless the model
-cannot answer, or is paid by use while one on a plan can answer again; after that it
-gets a new pick, so the load moves between models and accounts. Since a conversation
-keeps its model, the cost decides only at a pick. 5 minutes is the shortest common life
-of a prompt cache; MiniMax keeps its cache longer. slopfarm tells conversations apart by
-`prompt_cache_key`, else by the messages up to the first from the user. So an agent's
-compaction that rewrites these messages, as opencode's and Pi's do, gets a new pick;
-opencode's summary request repeats the conversation and keeps the model, and Hermes
-keeps its first exchange and so its model. Models past a limit their provider reports,
-past an upstream budget or cooling down come last, and are skipped like the targets of
-an alias. A request with images, audio or files goes only to the models that take them,
-so a conversation whose model takes none moves to one that does. Without one, the
-request gets `400` with `code: "unsupported_feature"` and the medium in `param`, such as
-`images`.
+A conversation keeps the model that answered it, for 5 minutes after its last answer,
+unless the model cannot answer, or is paid by use while one on a plan can answer again;
+after that it gets a new pick, so the load moves between models and accounts. Since a
+conversation keeps its model, the cost decides only at a pick. 5 minutes is the shortest
+common life of a prompt cache; MiniMax keeps its cache longer. slopfarm tells
+conversations apart by `prompt_cache_key`, else by the messages up to the first from the
+user. So an agent's compaction that rewrites these messages, as opencode's and Pi's do,
+gets a new pick; opencode's summary request repeats the conversation and keeps the
+model, and Hermes keeps its first exchange and so its model. Models past a limit their
+provider reports, past an upstream budget or cooling down come last, and are skipped
+like the targets of an alias. A request with images, audio or files goes only to the
+models that take them, so a conversation whose model takes none moves to one that does.
+Without one, the request gets `400` with `code: "unsupported_feature"` and the medium in
+`param`, such as `images`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings

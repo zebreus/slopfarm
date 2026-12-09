@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, StatusCode};
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
@@ -441,6 +441,34 @@ async fn a_client_budget_leaves_out_what_it_cannot_count() {
     assert_eq!(reached, ["go-1"], "the plain provider, at Go's mock");
 }
 
+/// The model list names the input of the models a client's requests may go to: for a
+/// client with a budget, not that of a provider without prices.
+#[tokio::test]
+async fn a_client_budget_lists_the_input_of_what_it_can_count() {
+    let vision = serve(plain_provider(
+        "vision",
+        &["kimi-k3.1-pro"],
+        Seen::default(),
+        Arc::default(),
+    ))
+    .await;
+    let more = format!(
+        "[providers.vision]\nbase_url = \"{vision}\"\nplan = true\n\
+         [clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
+         [budgets.clients]\nguest = {{ \"1d\" = 1 }}"
+    );
+    let (setup, _) = routing_models(&more).await;
+    let input = async |client: &str| {
+        let key = setup.key(client);
+        let list = json(setup.call(Method::GET, "/v1/models", Some(&key), Body::empty()).await).await;
+        let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
+        listed.unwrap()["architecture"]["input_modalities"].clone()
+    };
+    // Go's Kimi takes text only; the list of the provider without prices names no input.
+    assert_eq!(input("me").await, json!(["text", "image", "audio", "file"]));
+    assert_eq!(input("guest").await, json!(["text"]));
+}
+
 /// A gateway with one provider on a plan, at Go's mock, that neither lists prices nor is
 /// known to report costs, with more settings of it in `settings`. Of its models,
 /// Artificial Analysis benchmarks MiniMax-M4 at its default and Kimi at max.
@@ -507,19 +535,19 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
 }
 
 #[tokio::test]
-async fn the_next_target_runs_at_its_own_best_setting() {
+async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation() {
     // On a plan, at Artificial Analysis's prices: MiniMax-M4 at its default, Kimi at max.
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
     let mock = seen.clone();
-    // The first model tried fails.
+    // The first model tried fails, and may be tried again at once.
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         let mut seen = mock.lock().unwrap();
         seen.push(("plain", body.clone()));
         match seen.len() {
-            1 => StatusCode::BAD_GATEWAY.into_response(),
+            1 => (StatusCode::BAD_GATEWAY, [(header::RETRY_AFTER, "0")]).into_response(),
             _ => answer(&body, json!({})),
         }
     };
@@ -536,10 +564,14 @@ async fn the_next_target_runs_at_its_own_best_setting() {
         serve(provider).await,
     );
     let setup = Setup::new(seen, dir, &config).await;
-    let response = setup.post(None, &ask("one", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    for _ in 0..2 {
+        assert_eq!(setup.post(None, &ask("one", None)).await.status(), StatusCode::OK);
+    }
     let mut got = got(&setup.mock);
     let journaled = journaled(setup).await;
+    // The conversation keeps the model that answered it, whose cache holds it.
+    let kept = got.pop();
+    assert_eq!(kept.as_ref(), got.last());
     // Whichever comes first.
     if got[0].1 == "kimi-k3.1-pro" {
         got.reverse();
@@ -551,7 +583,8 @@ async fn the_next_target_runs_at_its_own_best_setting() {
             ("plain", "kimi-k3.1-pro".into(), json!("max"))
         ]
     );
-    assert!(journaled == [[None, Some("max".into())]] || journaled == [[Some("max".into()), None]]);
+    let max = || Some("max".to_owned());
+    assert!(journaled == [vec![None, max()], vec![max()]] || journaled == [vec![max(), None], vec![None]]);
 }
 
 #[tokio::test]
