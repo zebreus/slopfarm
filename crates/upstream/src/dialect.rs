@@ -412,6 +412,23 @@ impl Dialect {
         Capabilities::without(lacks.iter().chain(platform).copied())
     }
 
+    /// The feature that an error says the model lacks, where only the message says it.
+    /// Seen live on 2026-12-09: OpenRouter answers an image or audio part for a model
+    /// that takes none with 404 `No endpoints found that support image input`, or `input
+    /// audio`.
+    pub(crate) fn lacking(self, status: http::StatusCode, message: &str) -> Option<Feature> {
+        const OPENROUTER: [(&str, Feature); 2] = [
+            ("support image input", Feature::Images),
+            ("support input audio", Feature::AudioInput),
+        ];
+        match self {
+            Self::OpenRouter if status == http::StatusCode::NOT_FOUND => OPENROUTER
+                .into_iter()
+                .find_map(|(says, feature)| message.contains(says).then_some(feature)),
+            _ => None,
+        }
+    }
+
     /// Whether answers report what they cost, as `usage.cost`.
     pub fn reports_costs(self) -> bool {
         matches!(self, Self::OpenRouter | Self::Requesty | Self::OpenCode)
@@ -871,6 +888,18 @@ mod tests {
             Dialect::Mistral.capabilities().supports(Feature::MultipleChoices),
             "Mistral documents n"
         );
+    }
+
+    #[test]
+    fn openrouter_says_in_its_message_what_a_model_lacks() {
+        let lacking = |dialect: Dialect, message: &str| dialect.lacking(http::StatusCode::NOT_FOUND, message);
+        let image = "No endpoints found that support image input";
+        assert_eq!(lacking(Dialect::OpenRouter, image), Some(Feature::Images));
+        let audio = "No endpoints found that support input audio";
+        assert_eq!(lacking(Dialect::OpenRouter, audio), Some(Feature::AudioInput));
+        assert_eq!(lacking(Dialect::OpenRouter, "No endpoints found for x/y."), None);
+        assert_eq!(lacking(Dialect::Requesty, image), None);
+        assert_eq!(Dialect::OpenRouter.lacking(http::StatusCode::BAD_REQUEST, image), None);
     }
 
     #[test]

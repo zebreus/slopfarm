@@ -36,7 +36,8 @@ pub enum Error {
     /// The endpoint ended a stream before its first chunk.
     #[error("the upstream stream ended without an answer")]
     Empty,
-    /// The request uses a feature that the endpoint lacks; nothing was sent.
+    /// The request uses a feature that the endpoint lacks: nothing was sent, or the
+    /// endpoint refused it for that.
     #[error("the upstream endpoint does not support {0}")]
     Unsupported(crate::Feature),
 }

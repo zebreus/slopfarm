@@ -96,7 +96,39 @@ impl Dialect {
             }
             _ => {}
         }
+        // Lists that name the input a model takes, or flag it: OpenRouter's
+        // `architecture.input_modalities`, the `modalities.input` of OpenCode and Vercel,
+        // which name media types such as `image/png` and PDFs as `pdf`, Requesty's
+        // `supports_vision` and `supports_vision_url`, and Mistral's `capabilities`.
+        let modalities = (extra.get("architecture").and_then(|a| a["input_modalities"].as_array()))
+            .or_else(|| extra.get("modalities").and_then(|m| m["input"].as_array()));
+        let takes =
+            |name: &str| modalities.map(|list| (list.iter().filter_map(Value::as_str)).any(|m| kind(m) == name));
+        let flag = |name: &str| extra.get(name).and_then(Value::as_bool);
+        let capability = |name: &str| extra.get("capabilities").and_then(|c| c[name].as_bool());
+        for (feature, takes) in [
+            (
+                Feature::Images,
+                takes("image").or(flag("supports_vision")).or(capability("vision")),
+            ),
+            (Feature::AudioInput, takes("audio").or(capability("audio"))),
+            (Feature::Files, takes("file")),
+            (Feature::RemoteImages, flag("supports_vision_url")),
+        ] {
+            if takes == Some(false) {
+                offer.lacks.push(feature);
+            }
+        }
         offer
+    }
+}
+
+/// The kind of input a model list names: a media type such as `image/png` counts as its
+/// kind, and a PDF as a file.
+fn kind(modality: &str) -> &str {
+    match modality {
+        "pdf" | "application/pdf" => "file",
+        other => other.split_once('/').map_or(other, |(kind, _)| kind),
     }
 }
 
@@ -186,9 +218,41 @@ mod tests {
     }
 
     #[test]
+    fn lists_name_the_input_a_model_takes() {
+        let lacks = |dialect: Dialect, entry: Value| dialect.offer(&model(entry)).lacks;
+        // Trimmed from the lists as seen live on 2026-12-09.
+        let text = json!({"id": "nvidia/nemotron-3.5-lightning:free",
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]}});
+        let media = [Feature::Images, Feature::AudioInput, Feature::Files];
+        assert_eq!(lacks(Dialect::OpenRouter, text), media);
+        let vision = json!({"id": "google/gemma-4-31b-it:free", "architecture": {"input_modalities": ["image", "text", "video"]}});
+        assert_eq!(
+            lacks(Dialect::OpenRouter, vision),
+            [Feature::AudioInput, Feature::Files]
+        );
+        let pro = json!({"id": "deepseek-v4-pro", "modalities": {"input": ["text"], "output": ["text"]}});
+        assert_eq!(lacks(Dialect::OpenCode, pro), media);
+        let flash = json!({"id": "deepseek-v4.1-flash", "modalities": {"input": ["text", "image/jpeg", "image/png"]}});
+        assert_eq!(lacks(Dialect::OpenCode, flash), [Feature::AudioInput, Feature::Files]);
+        let muse = json!({"id": "muse-spark-1.3-contributor",
+            "modalities": {"input": ["text", "image/png", "video/mp4", "application/pdf", "audio/mpeg"]}});
+        assert!(lacks(Dialect::OpenCode, muse).is_empty());
+        let qwen = json!({"id": "alibaba/qwen3.5-flash", "type": "language", "modalities": {"input": ["text", "image", "pdf"]}});
+        assert_eq!(lacks(Dialect::Vercel, qwen), [Feature::AudioInput]);
+        let ergo = json!({"id": "doubleword/ergo-1.0", "supports_vision": false, "supports_vision_url": false});
+        assert_eq!(lacks(Dialect::Requesty, ergo), [Feature::Images, Feature::RemoteImages]);
+        let glm = json!({"id": "bedrock/glm-5.4@us-west-2", "supports_vision": true, "supports_vision_url": false});
+        assert_eq!(lacks(Dialect::Requesty, glm), [Feature::RemoteImages]);
+        // As Mistral's API reference describes its model cards.
+        let mistral = json!({"id": "codestral-latest", "capabilities": {"completion_chat": true, "vision": false, "audio": false}});
+        assert_eq!(lacks(Dialect::Mistral, mistral), [Feature::Images, Feature::AudioInput]);
+    }
+
+    #[test]
     fn other_providers_list_names_only() {
         let offer = Dialect::MiniMax.offer(&model(json!({"id": "MiniMax-M4"})));
         assert_eq!(offer.model, "MiniMax-M4");
         assert_eq!((offer.context, offer.price, offer.plan_share), (None, None, None));
+        assert!(offer.lacks.is_empty());
     }
 }
