@@ -449,15 +449,15 @@ async fn opencode_go_shows_what_each_model_has_left() {
     assert!(limits[2].windows.is_some() && left[2].is_empty());
 }
 
-/// An Ablitron plan with a share of its 5 hours used, which resets in an hour, and answers
-/// of a million tokens in, 40% of them cached, and 100,000 out.
-fn ablitron(used: f64) -> Router {
-    let resets = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+/// An Ablitron plan with shares of its 5 hours and its week used, which reset in an hour
+/// and in two days, and answers of a million tokens in, 40% of them cached, and 100,000
+/// out.
+fn ablitron(used: f64, week: f64) -> Router {
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
         .unwrap()
-        .as_secs()
-        + 3600;
-    let window = |used: f64| json!({"used": used, "resets_at": resets});
-    let windows = json!({"window": window(used), "week": window(0.1), "month": window(0.03)});
+        .as_secs();
+    let window = |used: f64, hours: u64| json!({"used": used, "resets_at": now + hours * 3600});
+    let windows = json!({"window": window(used, 1), "week": window(week, 48), "month": window(0.03, 480)});
     let usage = json!({"plan": {"name": "Starter", "windows": windows, "exhausted": null},
         "credit": {"available": true, "left": 0.99}});
     let answer = |axum::Json(body): axum::Json<Value>| async move {
@@ -472,7 +472,8 @@ fn ablitron(used: f64) -> Router {
 
 #[tokio::test]
 async fn ablitron_plans_are_skipped_at_a_used_up_window() {
-    let (full, room) = (serve(ablitron(1.0)).await, serve(ablitron(0.3)).await);
+    let (full, room) = (serve(ablitron(1.0, 0.1)).await, serve(ablitron(0.3, 0.1)).await);
+    let spent = serve(ablitron(1.0, 1.0)).await;
     let config = format!(
         r#"
         [providers.full]
@@ -482,8 +483,12 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
         base_url = "{room}"
         dialect = "ablitron"
         cost_multiplier = {{ estimated = 0.87 }}
+        [providers.spent]
+        base_url = "{spent}"
+        dialect = "ablitron"
         [aliases]
         uncensored = ["full/ablitron-pro", "abl/ablitron-pro"]
+        tired = ["full/ablitron-pro", "spent/ablitron-pro"]
         "#
     );
     let setup = Setup::new((), temp_dir(), &config).await;
@@ -500,18 +505,26 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
         [
             ("abl", vec![("5 hours", false), ("week", false), ("month", false)]),
             ("full", vec![("5 hours", true), ("week", false), ("month", false)]),
+            ("spent", vec![("5 hours", true), ("week", true), ("month", false)]),
         ]
     );
-
     assert_eq!(setup.complete("uncensored", false).await.status(), StatusCode::OK);
-    let refused = setup.complete("full/ablitron-pro", false).await;
-    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry: u64 = refused.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((3500..=3600).contains(&retry), "until the 5 hours reset: {retry}");
+    // A model answers again once its every used-up window resets, and an alias once one of
+    // its targets does.
+    let retry = |response: Response| -> u64 {
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        response.headers()[header::RETRY_AFTER]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let wait = retry(setup.complete("full/ablitron-pro", false).await);
+    assert!((3500..=3600).contains(&wait), "until the 5 hours reset: {wait}");
+    let wait = retry(setup.complete("spent/ablitron-pro", false).await);
+    assert!((47 * 3600..=48 * 3600).contains(&wait), "until the week resets: {wait}");
+    let wait = retry(setup.complete("tired", false).await);
+    assert!((3500..=3600).contains(&wait), "until the 5 hours of full reset: {wait}");
 
     let records = setup.records().await;
     assert_eq!(records[0].provider.as_ref(), "abl", "the used-up plan is skipped");

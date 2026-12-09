@@ -123,11 +123,12 @@ impl Quotas {
             .collect()
     }
 
-    /// The provider's limit for the model that is used up, as last known.
+    /// The provider's limit for the model that is used up, as last known: of several, the
+    /// one that resets last, when the model answers again.
     pub(crate) fn used_up(&self, provider: &Arc<Provider>, model: &str) -> Option<Window> {
-        self.windows(provider, model)
-            .into_iter()
-            .find(|window| window.exhausted)
+        (self.windows(provider, model).into_iter())
+            .filter(|window| window.exhausted)
+            .max_by_key(|window| (window.resets_at.is_none(), window.resets_at))
     }
 
     /// The provider's limits for the model, as consumers of the model see them.

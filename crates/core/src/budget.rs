@@ -132,7 +132,7 @@ pub struct BudgetWindow {
     /// The most they may cost in it, in USD.
     pub limit: f64,
     /// How long until more of the limit is free: until enough of the oldest spending is
-    /// older than the window. Once the window is used up, until it has money again.
+    /// older than the window. Once the window is used up, until a tenth of it is free.
     pub frees: Duration,
 }
 
@@ -246,7 +246,7 @@ impl Budgets {
     /// Whether a request may go ahead now: whether every budget that limits one of its
     /// names, each of a layer, has money left in every window. Else the used-up budget
     /// that counts: one that refuses requests before one that throttles them, and of those
-    /// the one that has money again last.
+    /// the one that is free again last.
     pub(crate) fn admit<'a>(
         &self,
         names: impl IntoIterator<Item = (Layer, &'a str)>,
@@ -334,12 +334,14 @@ impl Ledger {
                 // From +0.0: a sum of no floats is -0.0, which consumers would see.
                 let total = recent().fold(0.0, |total, (_, cost)| total + cost);
                 // More is free once enough of the oldest costs age out: any cost while money
-                // is left, else enough to get below the limit.
+                // is left, else enough to free a tenth of the limit, so that a consumer who
+                // waits gets more than one request through.
+                let free = if total < *limit { total } else { 0.9 * limit };
                 let mut remaining = total;
                 let frees = recent()
                     .find_map(|(at, cost)| {
                         remaining -= cost;
-                        (remaining < limit.min(total)).then(|| (*at + *window).duration_since(now).unwrap_or_default())
+                        (remaining < free).then(|| (*at + *window).duration_since(now).unwrap_or_default())
                     })
                     .unwrap_or(*window);
                 BudgetWindow {
@@ -367,7 +369,7 @@ impl Ledger {
         }
     }
 
-    /// Of the windows without money left, the one that has money again last.
+    /// Of the windows without money left, the one that is free again last.
     fn exceeded(&self, now: SystemTime) -> Option<Exceeded> {
         (self.windows(now).into_iter())
             .filter(BudgetWindow::used_up)
@@ -650,12 +652,13 @@ mod tests {
             Duration::from_secs(300),
             "once the first cost is older than ten minutes"
         );
-        // Past both windows, a request waits for the one that has money again last.
+        // Past both windows, a request waits for the one that is free again last, until a
+        // tenth of it is: without the first two costs, 4.46 USD of 5.
         budgets.charge(Layer::Downstream, "smart", at(5 * 60), 0.5);
         let exceeded = admit("smart", at(5 * 60)).unwrap_err();
         assert_eq!(
             (exceeded.window.as_str(), exceeded.retry),
-            ("10m", Duration::from_secs(300))
+            ("10m", Duration::from_secs(310))
         );
     }
 

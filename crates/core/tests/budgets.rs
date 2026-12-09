@@ -126,7 +126,7 @@ async fn budgets_refuse_requests_once_used_up() {
     let blocked = json(setup.complete("mock/blocked", false).await).await;
     assert_eq!(
         blocked["error"]["message"],
-        "the budget of mock/blocked, 0 USD per 1m, is used up; it has money again in 60 s"
+        "the budget of mock/blocked, 0 USD per 1m, is used up; a tenth of it is free again in 60 s"
     );
     assert_eq!(
         setup.complete("mock/other", false).await.status(),

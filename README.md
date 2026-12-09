@@ -302,17 +302,19 @@ provider, and give it an upstream budget and, in its own console, a daily limit 
 key.
 
 Past a limit, requests get `429` with `code: "budget_exceeded"` and a `Retry-After` for
-when enough spending is older than the window. The message names the budget as one of
-the key or of the model requested, never by its pattern. A downstream budget with
-`chars_per_second` throttles instead: requests wait in line and are answered one at a time, their text (content,
-reasoning and tool call arguments) no faster than that pace, streamed or whole, until
-the windows have money again. slopfarm still reads the provider's answer at full speed,
-so the provider never waits. A token is about four characters of English.
+when a tenth of the window is free again, as its oldest spending ages out, so that a
+consumer who waits gets more than one request through. The message names the budget as
+one of the key or of the model requested, never by its pattern. A downstream budget with
+`chars_per_second` throttles instead: requests wait in line and are answered one at a
+time, their text (content, reasoning and tool call arguments) no faster than that pace,
+streamed or whole, until the windows have money again. slopfarm still reads the
+provider's answer at full speed, so the provider never waits. A token is about four
+characters of English.
 
 Requests under way when a budget runs out still finish, so a budget can be exceeded by
 what they cost. Costs are kept in the journal, so budgets survive restarts. The
-dashboard shows the budgets, when a used-up window has money again, the prices that
-apply and the multipliers.
+dashboard shows the budgets, when a tenth of a used-up window is free again, the prices
+that apply and the multipliers.
 
 Clients see what is left of their limits at `/v1/quotas`, and each answer tells what is
 left of those that its request counts against in the `RateLimit-Policy` and `RateLimit`
@@ -567,7 +569,7 @@ without a restart; other changes need one.
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
-| A provider reports a limit used up | An alias skips it; a request for its model alone gets 429 until the limit resets. |
+| A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |
 | A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |

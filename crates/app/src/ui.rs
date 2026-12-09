@@ -245,13 +245,13 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
                                     }
                                 }
                                 td {
-                                    for (window, spent, limit, resets_in) in b.windows {
+                                    for (window, spent, limit, free_in) in b.windows {
                                         WindowLine {
                                             key: "{window}",
                                             name: window,
                                             part: if limit > 0.0 { spent / limit } else { 1.0 },
                                             amount: format!("{} / {}", usd(spent), usd(limit)),
-                                            resets_in,
+                                            when: free_in.map(|seconds| format!("10% free in {}", age(seconds))),
                                         }
                                     }
                                 }
@@ -280,14 +280,14 @@ fn Budgets(budgets: Vec<BudgetRow>) -> Element {
 
 /// A window of a budget or a limit: how much of it is used, and when it resets.
 #[component]
-fn WindowLine(name: String, part: f64, amount: String, resets_in: Option<u64>) -> Element {
+fn WindowLine(name: String, part: f64, amount: String, when: Option<String>) -> Element {
     rsx! {
         div { class: "window",
             span { class: "muted", "{name}" }
             Meter { part }
             span { class: "num", "{amount}" }
-            if let Some(seconds) = resets_in {
-                span { class: "muted", "resets in {age(seconds)}" }
+            if let Some(when) = when {
+                span { class: "muted", "{when}" }
             }
         }
     }
@@ -322,7 +322,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                             name: w.name,
                                             part: w.used,
                                             amount: w.detail.unwrap_or_else(|| format!("{:.0}%", w.used * 100.0)),
-                                            resets_in: w.resets_in,
+                                            when: w.resets_in.map(|seconds| format!("resets in {}", age(seconds))),
                                         }
                                     }
                                     if !l.models.is_empty() {

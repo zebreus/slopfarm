@@ -600,7 +600,7 @@ fn over_budget(model: &str, exceeded: &Exceeded) -> Error {
         Layer::Downstream | Layer::Upstream => model,
     };
     let message = format!(
-        "the budget of {whose}, {} USD per {}, is used up; it has money again in {} s",
+        "the budget of {whose}, {} USD per {}, is used up; a tenth of it is free again in {} s",
         exceeded.limit,
         exceeded.window,
         exceeded.retry.as_secs_f64().ceil()
@@ -772,6 +772,8 @@ impl<E: Emulate> Generate<E> for Gateway {
         let (fresh, cooling): (Vec<_>, Vec<_>) = (targets.into_iter()).partition(|target| cooldown(target).is_none());
         let soonest = cooling.into_iter().min_by_key(cooldown);
         let mut targets = fresh.into_iter().chain(soonest).peekable();
+        // Of the targets past a limit, the refusal of the one that is free again first.
+        let mut first_free: Option<Error> = None;
         while let Some(next) = targets.next() {
             let target = next.name();
             let pricing = self.prices.pricing(&next.provider, &next.model);
@@ -798,11 +800,18 @@ impl<E: Emulate> Generate<E> for Gateway {
                     .map(|window| quota_used_up(&model, &window)),
             };
             if let Some(error) = past {
+                tracing::info!(target, reason = error.body.message, "a target is past a limit");
+                // Past every target's limit, the consumer may try again once one is free.
+                let later = |error: &Error| (error.retry_after.is_none(), error.retry_after);
+                let error = match first_free.take() {
+                    Some(earlier) if later(&earlier) < later(&error) => earlier,
+                    _ => error,
+                };
                 if targets.peek().is_none() {
                     ticket.finish(Err(&error));
                     return Err(error);
                 }
-                tracing::info!(target, reason = error.body.message, "skipping a target");
+                first_free = Some(error);
                 continue;
             }
             // The routing model's effort reaches the provider if the endpoint and the
