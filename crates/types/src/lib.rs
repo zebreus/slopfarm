@@ -83,6 +83,22 @@ pub use usage::*;
 /// Fields of an object that this crate does not model.
 pub type Extra = Map<String, Value>;
 
+/// The fields that carry the text of an answer, which streams send in pieces: content,
+/// refusals, reasoning as `reasoning` and as `reasoning_content`, the arguments and input
+/// of tool calls, the text of legacy completions, summaries of reasoning and transcripts
+/// of audio.
+pub const TEXT_FIELDS: &[&str] = &[
+    "content",
+    "refusal",
+    "reasoning",
+    "reasoning_content",
+    "arguments",
+    "input",
+    "text",
+    "summary",
+    "transcript",
+];
+
 /// Merges fields that this crate does not model from a later chunk: later values
 /// replace earlier ones, as for fields that providers repeat in every chunk.
 pub(crate) fn merge_extra(into: &mut Extra, from: Extra) {

@@ -19,6 +19,7 @@ use ring::hmac;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use slopfarm_types::TEXT_FIELDS;
 
 use crate::emulate::Upstream;
 use crate::journal::{Store, count, first, millis};
@@ -90,19 +91,6 @@ struct KindSpec {
 /// The least length of a secret, in bytes. Shorter ones, and their placeholders, are in
 /// ordinary words.
 const LEAST: usize = 8;
-
-/// Fields whose text is streamed in pieces, which may split a placeholder.
-const STREAMED: &[&str] = &[
-    "content",
-    "refusal",
-    "reasoning",
-    "reasoning_content",
-    "arguments",
-    "input",
-    "text",
-    "summary",
-    "transcript",
-];
 
 /// A secret in a text: where it is, the kind that found it, and its pieces in it
 /// unescaped. The text between the pieces, such as the marker of OpenAI keys, stays.
@@ -851,7 +839,8 @@ impl<T> Revealed<T> {
     fn reveal(&mut self, value: &mut Value) {
         let (hidden, held) = (&self.hidden, &mut self.held);
         walk(value, &mut Vec::new(), &mut |path, text| {
-            let streamed = matches!(path.last(), Some(Step::Key(key)) if STREAMED.contains(&key.as_str()));
+            // Text streamed in pieces may split a placeholder.
+            let streamed = matches!(path.last(), Some(Step::Key(key)) if TEXT_FIELDS.contains(&key.as_str()));
             if !streamed {
                 if let Some(revealed) = hidden.reveal_text(text) {
                     *text = revealed;

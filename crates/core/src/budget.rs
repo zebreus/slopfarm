@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use serde::Serialize;
-use slopfarm_types::Value;
+use slopfarm_types::{TEXT_FIELDS, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
@@ -330,18 +330,17 @@ impl Ledger {
     }
 }
 
-/// Fields with text: content, reasoning, refusals, tool call arguments, and the text of
-/// legacy completions. Reasoning is also mirrored to `reasoning_content`; it counts once.
-const TEXT: &[&str] = &["content", "refusal", "reasoning", "arguments", "text"];
-
-/// The characters of text in an answer or a chunk.
+/// The characters of text in an answer or a chunk. Reasoning is mirrored to
+/// `reasoning_content`; it counts once.
 fn text(answer: &impl Serialize) -> usize {
     fn chars(value: &Value) -> usize {
         match value {
             Value::Object(fields) => fields
                 .iter()
                 .map(|(key, item)| match item {
-                    Value::String(text) if TEXT.contains(&key.as_str()) => text.chars().count(),
+                    Value::String(text) if key != "reasoning_content" && TEXT_FIELDS.contains(&key.as_str()) => {
+                        text.chars().count()
+                    }
                     item => chars(item),
                 })
                 .sum(),
@@ -482,6 +481,15 @@ mod tests {
 
     fn budgets(config: &[(&'static str, &[(&str, f64)])]) -> Budgets {
         downstream(config.iter().map(|(pattern, limits)| (*pattern, budget(limits, None)))).unwrap()
+    }
+
+    #[test]
+    fn paced_text_is_every_text_that_an_answer_streams_once() {
+        let piece = serde_json::json!({"choices": [{"index": 0, "delta": {
+            "content": "ab", "reasoning": "cd", "reasoning_content": "cd",
+            "tool_calls": [{"index": 0, "type": "custom", "custom": {"name": "shell", "input": "ef"}}],
+            "audio": {"data": "AAAA", "transcript": "gh"}}}]});
+        assert_eq!(text(&piece), 8);
     }
 
     #[test]
