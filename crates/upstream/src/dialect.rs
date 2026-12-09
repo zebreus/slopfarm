@@ -331,9 +331,10 @@ impl Dialect {
                 PromptCaching,
             ],
             Self::Fireworks => &[Verbosity, WebSearch, AudioOutput, AudioInput, Files],
-            // Seen live: `n` above 1 is rejected and `/completions` is not found. What
-            // else a model lacks, the model list says model by model.
-            Self::OpenCode => &[MultipleChoices, TextCompletions],
+            // Seen live: `n` above 1 is rejected, `/completions` is not found, and
+            // `web_search_options` is ignored or rejected. What else a model lacks, the
+            // model list says model by model.
+            Self::OpenCode => &[MultipleChoices, WebSearch, TextCompletions],
             // Seen live on 2026-12-06: `n` above 1, `functions`, `prompt_cache_retention`,
             // `web_search_options`, audio and file parts get 400, image URLs 502; stop
             // sequences also cut the reasoning; `seed`, `logprobs` and message names are

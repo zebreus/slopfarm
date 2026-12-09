@@ -133,7 +133,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | --- | --- | --- | --- |
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
-| `opencode` | `opencode.ai` | `multiple_choices`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
+| `opencode` | `opencode.ai` | `multiple_choices`, `web_search`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
 | `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
 | `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
@@ -358,6 +358,13 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   MiniMax plan needs `plan_price`.
 - The windows show a request at once: seen live on 2026-12-09, the week went down a point
   0.2 s after the answer to the request that used it up.
+- No web search in chat completions, seen live on 2026-12-09 with MiniMax-M4:
+  `web_search_options` is ignored, and a tool of type `web_search` gets 400 with code
+  2013. The plan has a search API of its own, `POST /v1/coding_plan/search` with the
+  query as `q` and the plan's key, which every tier includes
+  ([FAQ](https://platform.minimax.io/docs/token-plan/faq)). It answered with 8 results
+  (`title`, `link`, `snippet`, `date`) and related searches in about 2 s, and 11
+  searches moved neither window. The docs name no limit or price for it.
 - Seen live with MiniMax-M4 on 2026-12-04: `stop`, `logprobs`, `tool_choice`
   (`required` and named), `functions` and `json_schema` are ignored without an error;
   effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`
@@ -552,6 +559,17 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   sends images, audio and files only to the models that take them. Seen live on
   2026-12-09: DeepSeek V4 Pro, whose list names only text, got an image anyway and tried
   to decode its base64 by hand, for minutes.
+- No web search through the API, seen live on 2026-12-09. Models that answer chat
+  completions natively, such as DeepSeek V4.1 Flash, ignore `web_search_options`; the
+  others get 400 (`cannot be represented by openai-responses`). Hosted search tools get
+  400 in chat completions (`provider-hosted tools need a native endpoint`), and the
+  native Responses and Messages endpoints drop them, though the model list marks GPT-6
+  Luna, GPT-5.6 Luna and Claude Haiku 5.5 with `tools.search`: forced, they get 400
+  `none of this request's tools are available on OpenCode's models`. OpenCode searches
+  in its client instead, with a key of Exa, Firecrawl, Parallel, Tavily or TinyFish
+  ([web search](https://opencode.ai/docs/websearch/)), or with Console's hosted search
+  at 0.01 USD a search from the workspace's balance, not the plan
+  ([Console](https://opencode.ai/v2/docs/console/websearch/)).
 - One allowance for all models: per 5 hours 20 % of it, per week 50 %, per month all
   of it. A model's monthly limit is the API price of the usage that takes the whole
   allowance, such as 15 USD for Kimi K3 and 200 USD for GLM-5.3. Past a limit Go
@@ -689,6 +707,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   URLs; Codex groups accept the sampling parameters, whether they use them or not.
   Codex groups add a hidden prompt of about 4,000 tokens, which is cached; an answer
   that reports no cached tokens costs about 11 times as much.
+- Seen live on 2026-12-09: `web_search_options` searches on `gpt-6.1-terra`, and the
+  answer carries `url_citation` annotations. The results count as input: about 14,800
+  tokens for one search, 0.0006 USD in all.
 - Use the model names of the key's `/v1/models`. Seen live, `gpt-4.1-mini` answered
   through Azure-Gpt-1, although the price list names that group only for
   `gpt-4.1-mini-2025-04-14`; slopfarm has no price for `gpt-4.1-mini`.

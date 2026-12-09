@@ -357,9 +357,14 @@ fn openrouter(b: &Value) -> Option<&'static str> {
     )])
 }
 
-/// Seen live on 2026-12-05: `n` above 1 is rejected, on every model.
+/// Seen live on 2026-12-05: `n` above 1 is rejected, on every model. Seen live on
+/// 2026-12-09: models that answer chat completions natively ignore `web_search_options`,
+/// and the others reject it.
 fn opencode(b: &Value) -> Option<&'static str> {
-    first([(n_above_one(b), "`n` above 1 is rejected")])
+    first([
+        (n_above_one(b), "`n` above 1 is rejected"),
+        (has(b, &["web_search_options"]), "no web search"),
+    ])
 }
 
 /// [Docs](https://ablitron.com/docs), and seen live on 2026-12-06: fields it does not take
