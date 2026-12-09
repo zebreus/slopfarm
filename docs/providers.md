@@ -528,9 +528,16 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   answers chat completions, also those whose native API is Anthropic's or Google's,
   which OpenCode translates.
 - Go serves coding agents. It wants a stable `x-opencode-session` for each conversation
-  and a user agent of the client's own, and refuses requests without the session with
-  400 `MissingSessionID` (seen live). Its terms allow only your own use, not use on
-  behalf of others, and forbid several accounts to get around usage limits.
+  "so we can optimize routing and prompt caching", and a user agent of the client's own,
+  and refuses requests without the session with 400 `MissingSessionID` (seen live, again
+  on 2026-12-09). Its terms allow only your own use, not use on behalf of others, and
+  forbid several accounts to get around usage limits.
+- OpenCode's own client sends one session for the requests that should share a cache: a
+  subagent sends its parent's session, a fork the session it was forked from, and a
+  compaction keeps the session
+  ([`affinity.ts`](https://github.com/anomalyco/opencode/blob/1fc05ca5900e18a82a600dee5d2ee7f639c6f552/packages/core/src/session/affinity.ts)).
+  So one session carries several conversations, also at once. The docs say nothing about
+  subagents, compaction or forks.
 - `/v1/models` lists each model's API price, context, efforts, its monthly limit on each
   plan, and per model the tool choices, sampling, structured output and input it
   supports. Some models also list their default effort, as
@@ -599,8 +606,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - Go serves a prompt from the cache of its session only. Seen live on 2026-12-09 with
   DeepSeek V4.1 Flash: a second conversation with the same system prompt read none of
   its 2,449 tokens from the cache in another session, and 2,432 in the same one. Three
-  requests at once in one session were all answered. So slopfarm names the same session
-  for conversations that start the same.
+  requests at once in one session were all answered. So slopfarm names one session for
+  the prompts that start with the same tools and messages before the first from the
+  user: the turns of a conversation, its forks and theirs, and the other conversations
+  of an agent with that system prompt.
 
 ### OpenLux — [chat completions](https://doc.openlux.ai/en/reference/), [price list](https://api.openlux.ai/api/pricing), [terms](https://www.openlux.ai/policies/terms)
 
