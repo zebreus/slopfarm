@@ -12,12 +12,11 @@ use crate::features::forces_a_call;
 use crate::{Capabilities, Feature};
 
 /// How a provider speaks the OpenAI API.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
     /// An OpenAI-compatible API without known quirks; it is assumed to support
     /// everything but `allowed_tools`, which the gateway emulates.
-    #[default]
     Generic,
     OpenAi,
     /// Azure OpenAI; the key goes in an `api-key` header.

@@ -140,7 +140,7 @@ impl Quotas {
                 let resets = window.resets_at.and_then(|at| at.duration_since(now).ok());
                 Limit {
                     seconds: length.map(|length| length.as_secs()),
-                    used: if window.exhausted { 1.0 } else { window.used },
+                    used: window.used,
                     used_up: window.exhausted,
                     resets_in: resets.map(|wait| wait.as_secs_f64().ceil() as u64),
                     limit_usd: None,
@@ -226,10 +226,11 @@ impl Quotas {
 
 /// Fetches the provider's limits.
 async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
-    Fetch {
-        value: read(&provider).await.map_err(|e| e.to_string()),
-        next: CURRENT,
+    let value = read(&provider).await.map_err(|e| e.to_string());
+    if let Err(error) = &value {
+        tracing::warn!(%error, provider = &*provider.name, "cannot fetch the limits");
     }
+    Fetch { value, next: CURRENT }
 }
 
 /// The provider's limits, with what each window holds of the plan's price.
@@ -251,11 +252,7 @@ fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelL
             let (usd, window) = (windows.iter())
                 .filter(|window| window.limits(&model))
                 .filter_map(|window| {
-                    let unused = if window.exhausted {
-                        0.0
-                    } else {
-                        (1.0 - window.used).max(0.0)
-                    };
+                    let unused = (1.0 - window.used).max(0.0);
                     Some((unused * window.holds? / share, &window.name))
                 })
                 .min_by(|(a, _), (b, _)| a.total_cmp(b))?;

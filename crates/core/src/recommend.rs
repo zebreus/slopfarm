@@ -977,7 +977,6 @@ mod tests {
 
     fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, (input, output): (f64, f64)) -> Benchmark {
         Benchmark {
-            id: slug.into(),
             name: name.into(),
             slug: slug.into(),
             creator: "lab".into(),
@@ -1240,7 +1239,6 @@ mod tests {
             benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
             // No longer listed: the setting that is counts.
             Benchmark {
-                id: "kimi-k3-1-pro-max".into(),
                 current: false,
                 ..benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 48.0, 3.0, (2.0, 10.0))
             },

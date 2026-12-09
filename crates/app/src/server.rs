@@ -353,11 +353,7 @@ impl State {
                             name: w.name.clone(),
                             used: w.used,
                             detail: w.detail.clone(),
-                            resets_in: w
-                                .resets_at
-                                .and_then(|at| at.duration_since(now).ok())
-                                .map(|d| d.as_secs()),
-                            exhausted: w.exhausted,
+                            resets_in: w.resets_at.filter(|at| *at > now).map(|at| secs(now, at)),
                         })
                         .collect(),
                     models: (p.models.into_iter()).map(|m| (m.model, m.usd, m.window)).collect(),
@@ -541,9 +537,10 @@ fn ms(duration: Duration) -> u64 {
     duration.as_millis() as u64
 }
 
-/// The whole seconds from one time to a later one; 0 if it is not later.
+/// The seconds from one time to a later one, rounded up as waits are; 0 if it is not
+/// later.
 fn secs(from: SystemTime, to: SystemTime) -> u64 {
-    to.duration_since(from).unwrap_or_default().as_secs()
+    to.duration_since(from).unwrap_or_default().as_secs_f64().ceil() as u64
 }
 
 /// The benchmarks for the dashboard: the 25 most intelligent models.

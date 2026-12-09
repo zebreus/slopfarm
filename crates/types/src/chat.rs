@@ -340,6 +340,55 @@ impl Content {
     }
 }
 
+impl ContentPart {
+    /// Where a provider may end a prompt cache, after this part; the parts that cannot say
+    /// so have none.
+    pub fn prompt_cache_breakpoint(&self) -> Option<&PromptCacheBreakpoint> {
+        match self {
+            Self::Text {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::ImageUrl {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::InputAudio {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::File {
+                prompt_cache_breakpoint: at,
+                ..
+            } => at.as_ref(),
+            Self::Refusal { .. } | Self::Other(_) => None,
+        }
+    }
+
+    /// Takes out where a provider may end a prompt cache, after this part.
+    pub fn take_prompt_cache_breakpoint(&mut self) -> Option<PromptCacheBreakpoint> {
+        match self {
+            Self::Text {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::ImageUrl {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::InputAudio {
+                prompt_cache_breakpoint: at,
+                ..
+            }
+            | Self::File {
+                prompt_cache_breakpoint: at,
+                ..
+            } => at.take(),
+            Self::Refusal { .. } | Self::Other(_) => None,
+        }
+    }
+}
+
 impl From<String> for Content {
     fn from(text: String) -> Self {
         Self::Text(text)

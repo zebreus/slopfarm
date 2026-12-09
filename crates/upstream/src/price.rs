@@ -58,8 +58,9 @@ impl Price {
     }
 }
 
-/// USD per million tokens at a model ratio of 1: new-api's 0.002 USD per 1,000 tokens.
-const RATIO_USD: f64 = 2.0;
+/// USD per million tokens at a model ratio of 1, where new-api counts a token as one unit
+/// of spending: 0.002 USD per 1,000 tokens.
+const RATIO_USD: f64 = 1e6 / crate::quota::QUOTA_PER_USD;
 
 /// OpenLux's prices for the models of a key, from its public price list and the key's
 /// groups. A model costs its list price times the ratio of the group that serves the

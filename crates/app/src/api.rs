@@ -104,8 +104,6 @@ pub struct WindowRow {
     pub detail: Option<String>,
     /// Seconds until it is whole again.
     pub resets_in: Option<u64>,
-    /// Whether the provider refuses the models it limits until then.
-    pub exhausted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -15,7 +15,6 @@ use hyper_util::rt::TokioExecutor;
 use slopfarm_types::ModelList;
 
 use crate::error::error_body;
-use crate::quota::Api;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
@@ -277,11 +276,12 @@ impl Client {
     /// The usage limits of the key, if the provider reports them, on a plan that costs
     /// `plan_price` a month in USD.
     pub async fn quota(&self, plan_price: Option<f64>) -> Result<Option<Vec<Window>>, Error> {
-        let Some((api, url)) = Api::of(self.dialect, &self.base) else {
+        let Some(url) = self.dialect.usage_url(&self.base) else {
             return Ok(None);
         };
         timed(LOOKUP, async {
-            Ok(Some(api.read(&self.get(&url).await?, SystemTime::now(), plan_price)?))
+            let body = self.get(&url).await?;
+            Ok(Some(self.dialect.read_usage(&body, SystemTime::now(), plan_price)?))
         })
         .await
     }
@@ -331,7 +331,7 @@ impl Client {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
         let url = self.url(E::PATH);
-        let session = self.dialect.session_header().and_then(|_| request.session());
+        let session = self.dialect.session_header().zip(request.session());
         let response = (self.execute(Method::POST, &url, Full::new(body), session, &track)).await?;
         Ok((response, track))
     }
@@ -346,7 +346,7 @@ impl Client {
         method: Method,
         url: &str,
         body: Full<Bytes>,
-        session: Option<u64>,
+        session: Option<(HeaderName, u64)>,
         track: &Track,
     ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
@@ -365,7 +365,7 @@ impl Client {
             }
             headers.insert(name, value);
         }
-        if let (Some(name), Some(session)) = (self.dialect.session_header(), session) {
+        if let Some((name, session)) = session {
             headers.insert(name, HeaderValue::from(session));
         }
 

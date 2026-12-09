@@ -21,14 +21,15 @@ const GO_WINDOWS: [(&str, f64); 3] = [("5 hours", 0.2), ("week", 0.5), ("month",
 const MINIMAX_WINDOWS: [f64; 2] = [0.023, 0.23];
 
 /// new-api's units of spending per USD, as OpenLux counts them.
-const QUOTA_PER_USD: f64 = 500_000.0;
+pub(crate) const QUOTA_PER_USD: f64 = 500_000.0;
 
 /// One usage limit of a key.
 #[derive(Debug, Clone)]
 pub struct Window {
     /// What it limits, such as `5 hours`, `week` or `free models per day`.
     pub name: String,
-    /// How much of it is used, from 0 to 1.
+    /// How much of it is used, from 0 to 1; 1 once the provider refuses the models it
+    /// limits.
     pub used: f64,
     /// What is used of what, where the provider counts more than a share, such as
     /// `12 of 50 requests`.
@@ -55,42 +56,37 @@ impl Window {
     }
 }
 
-/// The APIs that report the usage limits of a key.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Api {
-    /// OpenCode Go's usage meters; Zen, paid as you go, has none.
-    OpenCodeGo,
-    /// The windows of a MiniMax plan.
-    MiniMaxPlan,
-    /// OpenRouter's key: its budget and its free-model requests.
-    OpenRouterKey,
-    /// The windows of an Ablitron plan.
-    AblitronPlan,
-    /// What an OpenLux key spent, of its limit if it has one.
-    OpenLuxToken,
-}
-
-impl Api {
-    /// The API of a provider at `base`, and its URL.
-    pub(crate) fn of(dialect: Dialect, base: &str) -> Option<(Self, String)> {
-        match dialect {
-            Dialect::OpenCode => {
+impl Dialect {
+    /// The URL of the API that reports the usage limits of a key at `base`, if the
+    /// provider has one.
+    pub(crate) fn usage_url(self, base: &str) -> Option<String> {
+        match self {
+            // OpenCode Go's usage meters; Zen, paid as you go, has none.
+            Self::OpenCode => {
                 let go = base.find("/inference/go/")? + "/inference/go".len();
-                Some((Self::OpenCodeGo, format!("{}/v1/usage", &base[..go])))
+                Some(format!("{}/v1/usage", &base[..go]))
             }
-            Dialect::MiniMax => Some((Self::MiniMaxPlan, format!("{base}/token_plan/remains"))),
-            Dialect::OpenRouter => Some((Self::OpenRouterKey, format!("{base}/key"))),
-            Dialect::Ablitron => Some((Self::AblitronPlan, format!("{base}/usage"))),
-            Dialect::OpenLux => Some((Self::OpenLuxToken, format!("{}/api/usage/token/", origin(base)))),
+            Self::MiniMax => Some(format!("{base}/token_plan/remains")),
+            // The key's budget and its free-model requests.
+            Self::OpenRouter => Some(format!("{base}/key")),
+            Self::Ablitron => Some(format!("{base}/usage")),
+            // What the key spent, of its limit if it has one.
+            Self::OpenLux => Some(format!("{}/api/usage/token/", origin(base))),
             _ => None,
         }
     }
 
-    /// The limits in the API's answer, for a plan that costs `plan_price` a month in USD
-    /// where the provider publishes no allowance.
-    pub(crate) fn read(self, body: &[u8], now: SystemTime, plan_price: Option<f64>) -> Result<Vec<Window>, Error> {
-        let windows = match self {
-            Self::OpenCodeGo => {
+    /// The limits in the answer of its usage API, for a plan that costs `plan_price` a
+    /// month in USD where the provider publishes no allowance. A window that the
+    /// provider refuses requests for counts as used up whole.
+    pub(crate) fn read_usage(
+        self,
+        body: &[u8],
+        now: SystemTime,
+        plan_price: Option<f64>,
+    ) -> Result<Vec<Window>, Error> {
+        let mut windows = match self {
+            Self::OpenCode => {
                 let GoUsage { usage } = parse(body)?;
                 let meters = [usage.rolling, usage.weekly, usage.monthly];
                 (GO_WINDOWS.iter().zip(meters))
@@ -106,7 +102,7 @@ impl Api {
                     })
                     .collect()
             }
-            Self::MiniMaxPlan => {
+            Self::MiniMax => {
                 let remains: Remains = parse(body)?;
                 if remains.base_resp.status_code != 0 {
                     let message = remains.base_resp.status_msg;
@@ -116,7 +112,7 @@ impl Api {
                     .flat_map(|group| group.windows(plan_price))
                     .collect()
             }
-            Self::OpenRouterKey => {
+            Self::OpenRouter => {
                 let Key { data } = parse(body)?;
                 let budget = data.effective_budget.map(|budget| Window {
                     name: match budget.reset_interval.as_deref() {
@@ -145,12 +141,12 @@ impl Api {
                 });
                 budget.into_iter().chain(free).collect()
             }
-            Self::AblitronPlan => {
+            Self::Ablitron => {
                 let AblitronUsage { plan } = parse(body)?;
                 plan.map(AblitronPlan::windows).unwrap_or_default()
             }
             // A key without a limit is never used up; its window shows what it spent.
-            Self::OpenLuxToken => {
+            Self::OpenLux => {
                 let Token { data } = parse(body)?;
                 let usd = |quota: f64| quota / QUOTA_PER_USD;
                 let (name, used, detail) = match data.unlimited_quota {
@@ -172,7 +168,11 @@ impl Api {
                     limits: |_| true,
                 }]
             }
+            _ => Vec::new(),
         };
+        for window in windows.iter_mut().filter(|window| window.exhausted) {
+            window.used = 1.0;
+        }
         Ok(windows)
     }
 }
@@ -387,14 +387,16 @@ fn next_utc_midnight(now: SystemTime) -> Option<SystemTime> {
 mod tests {
     use super::*;
 
-    fn read(api: Api, body: serde_json::Value) -> Vec<Window> {
+    fn read(dialect: Dialect, body: serde_json::Value) -> Vec<Window> {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
-        api.read(body.to_string().as_bytes(), now, Some(55.0)).unwrap()
+        dialect
+            .read_usage(body.to_string().as_bytes(), now, Some(55.0))
+            .unwrap()
     }
 
     #[test]
     fn each_provider_has_its_url() {
-        let url = |dialect, base| Api::of(dialect, base).map(|(_, url)| url);
+        let url = |dialect: Dialect, base| dialect.usage_url(base);
         assert_eq!(
             url(Dialect::OpenCode, "https://opencode.ai/inference/go/openai/v1").as_deref(),
             Some("https://opencode.ai/inference/go/v1/usage")
@@ -429,14 +431,15 @@ mod tests {
     fn opencode_go_reports_three_meters() {
         let meter = |status, percent, at| serde_json::json!({"status": status, "percent": percent, "resetsAt": at});
         let windows = read(
-            Api::OpenCodeGo,
+            Dialect::OpenCode,
             serde_json::json!({"usage": {
-                "rolling": meter("rate-limited", 100, "2026-12-05T17:42:33.000Z"),
+                "rolling": meter("rate-limited", 97, "2026-12-05T17:42:33.000Z"),
                 "weekly": meter("ok", 40, "2026-12-07T00:00:00.000Z"),
                 "monthly": meter("ok", 20, "2027-01-05T12:10:16.000Z"),
             }}),
         );
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.used, w.exhausted)).collect();
+        // A meter that is rate-limited is used up, whatever its percent.
         assert_eq!(
             seen,
             [("5 hours", 1.0, true), ("week", 0.4, false), ("month", 0.2, false)]
@@ -451,7 +454,7 @@ mod tests {
     #[test]
     fn minimax_reports_a_used_up_week() {
         let windows = read(
-            Api::MiniMaxPlan,
+            Dialect::MiniMax,
             serde_json::json!({"model_remains": [{
                 "model_name": "general", "start_time": 1_796_491_315_429_u64, "end_time": 1_796_509_315_429_u64,
                 "current_interval_total_count": 0, "current_interval_usage_count": 0,
@@ -479,7 +482,7 @@ mod tests {
             )
         );
 
-        let refused = Api::MiniMaxPlan.read(
+        let refused = Dialect::MiniMax.read_usage(
             br#"{"base_resp": {"status_code": 1004, "status_msg": "login fail"}}"#,
             SystemTime::now(),
             None,
@@ -498,7 +501,7 @@ mod tests {
             }, "exhausted": exhausted}, "credit": {"available": true, "left": 0.9937561},
             "upgrade_url": "https://ablitron.com/app/settings/billing?upgrade=1"})
         };
-        let windows = read(Api::AblitronPlan, usage(serde_json::Value::Null));
+        let windows = read(Dialect::Ablitron, usage(serde_json::Value::Null));
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
         assert_eq!(seen, [("5 hours", false), ("week", false), ("month", false)]);
         assert!((windows[0].used - 0.33183969).abs() < 1e-9);
@@ -509,21 +512,21 @@ mod tests {
         assert!(windows[2].limits("ablitron-core"));
 
         let week = read(
-            Api::AblitronPlan,
+            Dialect::Ablitron,
             usage(serde_json::json!({"kind": "week", "resets": 1_797_177_867})),
         );
         let used_up: Vec<_> = week.iter().map(|w| w.exhausted).collect();
         assert_eq!(used_up, [false, true, false], "the window it names");
-        let other = read(Api::AblitronPlan, usage(serde_json::json!("soon")));
+        let other = read(Dialect::Ablitron, usage(serde_json::json!("soon")));
         assert!(other.iter().all(|w| !w.exhausted), "a shape not known is no error");
 
         let full = read(
-            Api::AblitronPlan,
+            Dialect::Ablitron,
             serde_json::json!({"plan": {"windows": {"window": {"used": 1.0000003, "resets_at": 1_796_591_067}}}}),
         );
         assert_eq!((full.len(), full[0].used, full[0].exhausted), (1, 1.0, true));
         let none = read(
-            Api::AblitronPlan,
+            Dialect::Ablitron,
             serde_json::json!({"plan": null, "credit": {"left": 5}}),
         );
         assert!(none.is_empty(), "credit alone is no plan");
@@ -532,7 +535,7 @@ mod tests {
     #[test]
     fn openrouter_reports_its_budget_and_free_requests() {
         let windows = read(
-            Api::OpenRouterKey,
+            Dialect::OpenRouter,
             serde_json::json!({"data": {
                 "limit": 0, "limit_remaining": 0, "usage": 0,
                 "effective_budget": {"scope": "key_limit", "limit_usd": 0, "spend_usd": 0, "remaining_usd": 0,
@@ -564,7 +567,7 @@ mod tests {
                 "total_granted": granted, "total_used": used, "unlimited_quota": unlimited},
                 "message": "", "success": true})
         };
-        let windows = read(Api::OpenLuxToken, token(true, 0, 649, -649));
+        let windows = read(Dialect::OpenLux, token(true, 0, 649, -649));
         let spent = &windows[0];
         assert_eq!(
             (
@@ -578,7 +581,7 @@ mod tests {
         );
         assert!(spent.limits("gpt-6.1-terra"));
 
-        let windows = read(Api::OpenLuxToken, token(false, 500_000, 125_000, 375_000));
+        let windows = read(Dialect::OpenLux, token(false, 500_000, 125_000, 375_000));
         let limit = &windows[0];
         assert_eq!(
             (
@@ -589,7 +592,7 @@ mod tests {
             ),
             ("key limit", 0.25, Some("0.2500 of 1.0000 USD"), false)
         );
-        let windows = read(Api::OpenLuxToken, token(false, 500_000, 500_000, 0));
+        let windows = read(Dialect::OpenLux, token(false, 500_000, 500_000, 0));
         assert!(windows[0].exhausted && windows[0].used == 1.0);
     }
 }

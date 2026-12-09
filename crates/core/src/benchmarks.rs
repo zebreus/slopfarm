@@ -48,8 +48,6 @@ const CACHED_PRICE: &str = "cached_input_price";
 /// latest list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Benchmark {
-    /// Artificial Analysis's ID, which stays the same while names and slugs may change.
-    pub id: String,
     pub name: String,
     pub slug: String,
     pub creator: String,
@@ -527,7 +525,6 @@ fn benchmarks(history: &History, prices: &HashMap<(String, String), f64>) -> Vec
         .models
         .iter()
         .map(|m| Benchmark {
-            id: m.id.clone(),
             name: m.name.clone(),
             slug: m.slug.clone(),
             creator: m.creator.clone(),
@@ -655,7 +652,7 @@ mod tests {
         near("mid", 10.0 * 3.0);
 
         let list = benchmarks(&history, &latest(&history.values));
-        let order: Vec<_> = list.iter().map(|b| (b.id.as_str(), b.current)).collect();
+        let order: Vec<_> = list.iter().map(|b| (b.name.as_str(), b.current)).collect();
         assert_eq!(
             order,
             [
@@ -786,7 +783,7 @@ mod tests {
         restarted.0.list.settled().await;
         let status = restarted.status().await;
         let values: Vec<_> = (status.models.iter())
-            .map(|b| (b.id.as_str(), b.current, b.intelligence, b.cost_per_task))
+            .map(|b| (b.slug.as_str(), b.current, b.intelligence, b.cost_per_task))
             .collect();
         assert_eq!(
             values,

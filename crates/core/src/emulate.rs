@@ -373,25 +373,7 @@ fn without_prompt_caching(request: &mut ChatRequest) {
     for message in &mut request.messages {
         if let Some(Content::Parts(parts)) = &mut message.content {
             for part in parts {
-                if let slopfarm_types::ContentPart::Text {
-                    prompt_cache_breakpoint,
-                    ..
-                }
-                | slopfarm_types::ContentPart::ImageUrl {
-                    prompt_cache_breakpoint,
-                    ..
-                }
-                | slopfarm_types::ContentPart::InputAudio {
-                    prompt_cache_breakpoint,
-                    ..
-                }
-                | slopfarm_types::ContentPart::File {
-                    prompt_cache_breakpoint,
-                    ..
-                } = part
-                {
-                    *prompt_cache_breakpoint = None;
-                }
+                part.take_prompt_cache_breakpoint();
             }
         }
     }

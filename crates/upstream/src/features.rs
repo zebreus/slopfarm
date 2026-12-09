@@ -218,7 +218,7 @@ impl Wire for ChatRequest {
         let breakpoints = self
             .messages
             .iter()
-            .any(|m| parts(m.content.as_ref()).any(has_breakpoint));
+            .any(|m| parts(m.content.as_ref()).any(|part| part.prompt_cache_breakpoint().is_some()));
         uses(
             PromptCaching,
             self.prompt_cache_key.is_some()
@@ -310,28 +310,6 @@ fn parts(content: Option<&Content>) -> impl Iterator<Item = &ContentPart> {
     match content {
         Some(Content::Parts(parts)) => parts.iter(),
         _ => [].iter(),
-    }
-}
-
-fn has_breakpoint(part: &ContentPart) -> bool {
-    match part {
-        ContentPart::Text {
-            prompt_cache_breakpoint,
-            ..
-        }
-        | ContentPart::ImageUrl {
-            prompt_cache_breakpoint,
-            ..
-        }
-        | ContentPart::InputAudio {
-            prompt_cache_breakpoint,
-            ..
-        }
-        | ContentPart::File {
-            prompt_cache_breakpoint,
-            ..
-        } => prompt_cache_breakpoint.is_some(),
-        _ => false,
     }
 }
 

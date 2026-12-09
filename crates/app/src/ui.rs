@@ -320,7 +320,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                         WindowLine {
                                             key: "{w.name}",
                                             name: w.name,
-                                            part: if w.exhausted { 1.0 } else { w.used },
+                                            part: w.used,
                                             amount: w.detail.unwrap_or_else(|| format!("{:.0}%", w.used * 100.0)),
                                             resets_in: w.resets_in,
                                         }
