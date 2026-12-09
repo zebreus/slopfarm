@@ -355,6 +355,20 @@ async fn what_cannot_be_emulated_is_refused_or_routed_elsewhere() {
     assert_eq!(attempts, [(0, ""), (1, "full")]);
 }
 
+/// An alias goes only to the targets that can serve a request: here the one that can is
+/// past its budget, which is what the consumer hears.
+#[tokio::test]
+async fn an_alias_tries_only_the_targets_that_can_serve_the_request() {
+    let extra = "[aliases]\nlate = [\"full/blocked\", \"limited/say\"]\n\
+                 [prices]\n\"full/blocked\" = { input = 1, output = 1 }\n\
+                 [budgets.upstream]\n\"full/blocked\" = { \"1m\" = 0 }";
+    let setup = setup(&["logprobs"], "", extra).await;
+    let body = json!({"model": "late", "logprobs": true, "messages": [{"role": "user", "content": "hi"}]});
+    let response = setup.post(None, &body).await;
+    let body = json(response).await;
+    assert_eq!(body["error"]["code"], "budget_exceeded", "{body}");
+}
+
 #[tokio::test]
 async fn usage_attached_to_the_last_content_chunk_moves_to_its_own() {
     let setup = setup(&[], "", "").await;

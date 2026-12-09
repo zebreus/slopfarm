@@ -106,7 +106,7 @@ impl fmt::Display for Feature {
 }
 
 /// What an endpoint supports: everything except the features it lacks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Capabilities {
     lacks: BTreeSet<Feature>,
 }

@@ -11,7 +11,7 @@ use futures_util::future::{join, join_all};
 use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window, Wire};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -653,16 +653,6 @@ const MEDIA: [(Feature, &str); 3] = [
     (Feature::Files, "file"),
 ];
 
-/// The media that a request carries.
-pub(crate) fn media(request: &impl Wire) -> Vec<Feature> {
-    let used = request.features();
-    MEDIA
-        .iter()
-        .map(|(feature, _)| *feature)
-        .filter(|feature| used.contains(feature))
-        .collect()
-}
-
 /// The input that some of `targets` take, as model lists name it: text and media.
 pub(crate) fn input(targets: &[Capabilities]) -> Vec<&'static str> {
     let media = MEDIA
@@ -744,16 +734,24 @@ impl<E: Emulate> Generate<E> for Gateway {
             }
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
+            // The targets are those that can serve the request.
             let (targets, asked) = match self.router(&model) {
                 Some(router) => {
                     let asked = request.take_reasoning();
                     let budgeted = self.budgeted(caller.as_deref());
+                    let effort = asked.clone().flatten();
                     (
-                        router.route(&request, tokens, &starts, asked.clone().flatten(), budgeted)?,
+                        router.route(&request, stream, tokens, &starts, effort, budgeted)?,
                         asked,
                     )
                 }
-                None => (self.targets(&model)?, None),
+                None => {
+                    let mut targets = self.targets(&model)?;
+                    let last = targets.last().map(Target::name).unwrap_or_default();
+                    emulate::retain_serving(&mut targets, Target::capabilities, &request, stream)
+                        .map_err(|feature| unsupported(&format!("the model {last}"), feature))?;
+                    (targets, None)
+                }
             };
             let (pace, hidden) = self.prepare(caller.as_deref(), &model, &targets, &mut request).await?;
             Ok((targets, asked, pace, hidden))
@@ -1059,7 +1057,7 @@ impl Gateway {
         ticket: &mut Ticket,
         start: impl FnOnce(&mut Ticket) -> Option<Tape>,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
-        if capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages) {
+        if emulate::fetches_images(capabilities) {
             self.inline_images(request).await?;
         }
         let choices = request.choices();

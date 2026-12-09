@@ -7,6 +7,7 @@
 //! tool calls, and the deprecated functions through tools. What it cannot emulate
 //! without wrong answers, it refuses.
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -98,6 +99,12 @@ impl Plan {
     }
 }
 
+/// Whether the gateway fetches the images of a request by URL and sends them inline: for
+/// a target that takes images, but not by URL.
+pub(crate) fn fetches_images(capabilities: &Capabilities) -> bool {
+    capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages)
+}
+
 /// Adapts a request to a provider. Returns the adapted request, or `None` if the
 /// provider takes the request as it is, and the plan; or the feature that the provider
 /// lacks and the gateway cannot emulate.
@@ -106,6 +113,11 @@ pub(crate) fn plan<E: Emulate>(
     capabilities: &Capabilities,
     stream: bool,
 ) -> Result<(Option<E>, Plan), Feature> {
+    let mut capabilities = capabilities.clone();
+    if fetches_images(&capabilities) {
+        capabilities.add([Feature::RemoteImages]);
+    }
+    let capabilities = &capabilities;
     let mut plan = Plan {
         copies: 1,
         ..Plan::default()
@@ -136,6 +148,28 @@ pub(crate) fn plan<E: Emulate>(
     match capabilities.first_missing(adapted.features_when(upstream_streams)) {
         Some(feature) => Err(feature),
         None => Ok((Some(adapted), plan)),
+    }
+}
+
+/// Keeps the targets that can serve a request, with what the gateway emulates, planning
+/// once for each set of capabilities. If none can, returns the feature that the last
+/// lacks.
+pub(crate) fn retain_serving<T, E: Emulate>(
+    targets: &mut Vec<T>,
+    capabilities: impl Fn(&T) -> Capabilities,
+    request: &E,
+    stream: bool,
+) -> Result<(), Feature> {
+    let mut planned = HashMap::new();
+    let mut lacking = None;
+    targets.retain(|target| {
+        let missing = *(planned.entry(capabilities(target))).or_insert_with_key(|c| plan(request, c, stream).err());
+        lacking = missing.or(lacking);
+        missing.is_none()
+    });
+    match lacking {
+        Some(feature) if targets.is_empty() => Err(feature),
+        _ => Ok(()),
     }
 }
 

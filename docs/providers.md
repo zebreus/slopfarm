@@ -33,8 +33,11 @@ the request on the dashboard: slopfarm keeps the bodies for `keep_days_body` day
      streams. The response header `slopfarm-ignored` names them.
    - **Refused**: everything else, such as `logprobs`, `logit_bias`, tools, images or a
      forced tool choice where the provider has no `tool_choice`: a 400 error with
-     `code: "unsupported_feature"` and the feature in `param`. An alias with several
-     targets tries the next provider instead.
+     `code: "unsupported_feature"` and the feature in `param`. Before it tries any
+     target, the gateway leaves out those of an alias or a routing model that cannot
+     serve the request, and refuses it only when none can. Routing models count every
+     model as lacking what few models give: `logprobs`, `logit_bias`, `store`,
+     `moderation`, `web_search`, `audio_output` and `text_completions`.
 3. The client spells the request the provider's way and brings the answer into the
    OpenAI shape (see [answers](#answers)). Requests carry `User-Agent: slopfarm/<version>`
    unless `headers` sets another.
@@ -79,8 +82,8 @@ lacks = ["images"]
 ```
 
 A request with images, audio or files then goes only to the models that take them. An
-alias skips the others without an attempt; without a model left, or for a model named
-directly, the answer is `400` with `code: "unsupported_feature"`.
+alias leaves out the others before it tries any; without a model left, or for a model
+named directly, the answer is `400` with `code: "unsupported_feature"`.
 
 ## Features
 

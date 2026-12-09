@@ -87,14 +87,14 @@ providers and routers, and gives consumers the whole API anyway. It emulates wha
 provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
 deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
 the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
-with `unsupported_feature`, or tries the next provider of an alias. A model may lack
-more than its provider, such as images, audio or files. The model lists of OpenRouter,
-OpenCode, Vercel, Requesty and Mistral say what each model takes; for other models, the
-configuration says it. slopfarm sends such input only to models that take it, whatever
-name the consumer uses. For `n`, it sends copies of the request, each with its own seed
-if the request has one; when one fails, the copies that answered still count against
-budgets, for the target they went to. [docs/providers.md](docs/providers.md) has the
-details and the sources.
+with `unsupported_feature`; an alias tries only the targets that can serve a request. A
+model may lack more than its provider, such as images, audio or files. The model lists
+of OpenRouter, OpenCode, Vercel, Requesty and Mistral say what each model takes; for
+other models, the configuration says it. slopfarm sends such input only to models that
+take it, whatever name the consumer uses. For `n`, it sends copies of the request, each
+with its own seed if the request has one; when one fails, the copies that answered still
+count against budgets, for the target they went to.
+[docs/providers.md](docs/providers.md) has the details and the sources.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,
@@ -483,10 +483,14 @@ decides only there. An agent's compaction that rewrites a conversation, as openc
 and Pi's do, keeps the model while its system prompt is cached; opencode's summary
 request repeats the conversation, and Hermes keeps its first exchange. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are
-skipped like the targets of an alias. A request with images, audio or files goes only to
-the models that take them, even where another has its start cached. Without one, the
-request gets `400` with `code: "unsupported_feature"` and the medium in `param`, such as
-`images`.
+skipped like the targets of an alias. A request goes only to the models that can serve
+it with what slopfarm emulates, even where another has its start cached: one with
+images, audio or files to those that take them, one that forces a tool call to those
+that can be made to call one. Without one, the request gets `400` with `code:
+"unsupported_feature"` and the feature in `param`, such as `images`. Routing models take
+nothing that few models give, or that means something else at each model: requests with
+`logprobs`, `logit_bias`, `store`, `moderation`, `web_search_options` or audio answers,
+and text completions at `/v1/completions`, get the same `400`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -561,6 +565,7 @@ without a restart; other changes need one.
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429 until the limit resets. |
+| A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
 | The database falls behind by 4,096 records | Newer records are dropped, each with a warning in the log. |

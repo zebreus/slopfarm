@@ -32,14 +32,15 @@ use futures_util::future::join_all;
 use serde::Deserialize;
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort};
-use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Wire};
+use slopfarm_upstream::{Capabilities, Feature, Offer, Price};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::gateway::{Provider, Routed, Target, advertise, input, media};
+use crate::emulate::{Emulate, retain_serving};
+use crate::gateway::{Provider, Routed, Target, advertise, input};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::prefixes::{Prefixes, Start};
@@ -71,6 +72,17 @@ impl RoutingModel {
 
 /// The most tokens of input a request may take; models must take at least as many.
 const MAX_INPUT_TOKENS: u64 = 350_000;
+/// What few models give, or what means something else at each model, such as biases of
+/// tokens by their IDs: routing models take none of it.
+const RARE: [Feature; 7] = [
+    Feature::Logprobs,
+    Feature::LogitBias,
+    Feature::Store,
+    Feature::Moderation,
+    Feature::WebSearch,
+    Feature::AudioOutput,
+    Feature::TextCompletions,
+];
 /// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
 /// How many points of score count as much as twice the cost.
@@ -145,7 +157,8 @@ pub struct Candidate {
     /// the routing model and of the client: Artificial Analysis's. Other models count what
     /// their answers cost.
     pub price: Option<Price>,
-    /// What the model lacks beyond what its provider lacks.
+    /// What the model lacks beyond what its provider lacks, and what routing models take
+    /// from no model.
     pub lacks: Vec<Feature>,
 }
 
@@ -377,7 +390,7 @@ impl Seller {
             },
             name,
             price,
-            lacks: offer.lacks.clone(),
+            lacks: offer.lacks.iter().copied().chain(RARE).collect(),
         }
     }
 }
@@ -678,7 +691,7 @@ impl Recommender {
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
         let (_, catalog) = self.catalog();
         let candidates: Vec<_> = (self.candidates(&catalog, budgeted))
-            .filter_map(|c| self.capabilities(c))
+            .map(|c| self.capabilities(c))
             .collect();
         advertise(&mut model, &candidates);
         model
@@ -691,9 +704,10 @@ impl Recommender {
 
     /// The targets to try for a request of about `tokens` of input with these starts that
     /// asks for an effort, or for none, in order.
-    pub(crate) fn route(
+    pub(crate) fn route<E: Emulate>(
         &self,
-        request: &impl Wire,
+        request: &E,
+        stream: bool,
         tokens: u64,
         starts: &[Start],
         asked: Option<ReasoningEffort>,
@@ -711,17 +725,14 @@ impl Recommender {
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog();
         let mut candidates: Vec<_> = self.candidates(&catalog, budgeted).collect();
-        // A request with images, audio or files goes only to the models that take them.
-        for feature in media(request) {
-            let some = !candidates.is_empty();
-            candidates.retain(|c| self.capabilities(c).is_some_and(|c| c.supports(feature)));
-            if some && candidates.is_empty() {
-                let mut error =
-                    Error::bad_request(format!("no model for {name} takes {feature}")).with_code("unsupported_feature");
-                error.body.param = Some(feature.to_string());
-                return Err(error);
-            }
-        }
+        // A request goes only to the models that can serve it, such as one with images to
+        // those that take images, even where another has its start cached.
+        retain_serving(&mut candidates, |c| self.capabilities(c), request, stream).map_err(|feature| {
+            let mut error =
+                Error::bad_request(format!("no model for {name} takes {feature}")).with_code("unsupported_feature");
+            error.body.param = Some(feature.to_string());
+            error
+        })?;
         let now = SystemTime::now();
         let ranked = rank(
             candidates,
@@ -749,19 +760,17 @@ impl Recommender {
         }
         Ok(ranked
             .into_iter()
-            .filter_map(|c| {
-                Some(Target {
-                    provider: self.provider(&c.provider)?.clone(),
-                    model: c.model.clone(),
-                    lacks: c.lacks.clone(),
-                    routed: Some(Routed {
-                        // An effort that slopfarm does not know counts as none asked for.
-                        effort: (asked.as_ref().and_then(|asked| nearest(c.efforts.as_deref(), asked)))
-                            .or_else(|| c.effort.clone()),
-                        name: c.name.clone(),
-                        price: c.price,
-                    }),
-                })
+            .map(|c| Target {
+                provider: self.provider(&c.provider).clone(),
+                model: c.model.clone(),
+                lacks: c.lacks.clone(),
+                routed: Some(Routed {
+                    // An effort that slopfarm does not know counts as none asked for.
+                    effort: (asked.as_ref().and_then(|asked| nearest(c.efforts.as_deref(), asked)))
+                        .or_else(|| c.effort.clone()),
+                    name: c.name.clone(),
+                    price: c.price,
+                }),
             })
             .collect())
     }
@@ -780,7 +789,7 @@ impl Recommender {
             tokens,
             candidates: (ordered.into_iter().enumerate())
                 .map(|(at, (c, usability))| CandidateStatus {
-                    input: input(self.capabilities(c).as_slice()),
+                    input: input(&[self.capabilities(c)]),
                     usability,
                     expected: expected(c, tokens),
                     chance: chances[at],
@@ -791,14 +800,17 @@ impl Recommender {
         }
     }
 
-    /// The provider of that name that names the routing model.
-    fn provider(&self, name: &str) -> Option<&Arc<Provider>> {
-        self.0.providers.iter().find(|p| &*p.name == name)
+    /// The provider of a candidate: one of those that name the routing model, as every
+    /// candidate comes from their model lists.
+    fn provider(&self, name: &str) -> &Arc<Provider> {
+        (self.0.providers.iter())
+            .find(|p| &*p.name == name)
+            .expect("candidates come from the routing model's providers")
     }
 
     /// What a candidate supports.
-    fn capabilities(&self, candidate: &Candidate) -> Option<Capabilities> {
-        Some(self.provider(&candidate.provider)?.capabilities(&candidate.lacks))
+    fn capabilities(&self, candidate: &Candidate) -> Capabilities {
+        self.provider(&candidate.provider).capabilities(&candidate.lacks)
     }
 
     /// Whether a budget that counts what the routing model's answers are charged can count
@@ -806,8 +818,9 @@ impl Recommender {
     fn countable(&self, candidate: &Candidate) -> bool {
         match candidate.tier {
             Tier::Free => candidate.price.is_some(),
-            _ => (self.provider(&candidate.provider))
-                .is_some_and(|p| !self.0.shared.prices.pricing(p, &candidate.model).costless()),
+            _ => !(self.0.shared.prices)
+                .pricing(self.provider(&candidate.provider), &candidate.model)
+                .costless(),
         }
     }
 
@@ -815,8 +828,7 @@ impl Recommender {
     /// past an upstream budget, nor cooling down.
     fn usability(&self, candidate: &Candidate, now: SystemTime) -> Usability {
         let target = candidate.target();
-        let provider = self.provider(&candidate.provider);
-        if let Some(window) = provider.and_then(|p| self.0.shared.quotas.used_up(p, &candidate.model)) {
+        if let Some(window) = (self.0.shared.quotas).used_up(self.provider(&candidate.provider), &candidate.model) {
             return Usability::Unusable {
                 until: window.resets_at,
                 reason: format!("limit used up: {}", window.name),

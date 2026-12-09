@@ -15,7 +15,8 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use common::{
-    Setup, age_model_lists, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, sse, text,
+    Setup, age_model_lists, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, serve_images, sse,
+    text,
 };
 
 /// The request bodies that the providers got, with the provider's name.
@@ -756,6 +757,16 @@ async fn images_go_only_to_models_that_take_them() {
         let (provider, model, _) = got(&setup.mock).pop().unwrap();
         assert_eq!((provider, model.as_str()), ("router", "lab/free-one:free"));
     }
+    // OpenRouter takes no images by URL: slopfarm fetches them and sends them inline.
+    let url = format!("{}/a.png", serve_images().await);
+    chat["messages"][3]["content"][1]["image_url"]["url"] = url.into();
+    assert_eq!(setup.post(None, &chat).await.status(), StatusCode::OK);
+    let sent = setup.mock.lock().unwrap().last().unwrap().1.clone();
+    let inline = &sent["messages"][3]["content"][1]["image_url"]["url"];
+    assert!(
+        inline.as_str().unwrap().starts_with("data:image/png;base64,"),
+        "{inline}"
+    );
     // No model takes audio.
     let asked = got(&setup.mock).len();
     let audio = json!([{"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}]);
@@ -803,6 +814,79 @@ async fn long_inputs_are_refused_before_any_provider() {
     let error = json(response).await;
     assert_eq!(error["error"]["code"], "context_length_exceeded");
     assert!(got(&setup.mock).is_empty());
+}
+
+/// Routing models take nothing that few models give, or that means something else at each
+/// model, such as biases of tokens by their IDs.
+#[tokio::test]
+async fn rare_features_are_refused_before_any_provider() {
+    let setup = setup(benchmarks(), &[], false, BUDGET).await;
+    let refused = |feature: &str, response: Value| {
+        let error = &response["error"];
+        assert_eq!(
+            (error["code"].as_str(), error["param"].as_str()),
+            (Some("unsupported_feature"), Some(feature))
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("no model for slopfarm/recommended-option takes"),
+            "{message}"
+        );
+    };
+    for (feature, used) in [
+        ("logprobs", json!({"logprobs": true})),
+        ("logit_bias", json!({"logit_bias": {"1734": -100}})),
+        ("store", json!({"store": true})),
+        ("web_search", json!({"web_search_options": {}})),
+        ("audio_output", json!({"modalities": ["text", "audio"]})),
+    ] {
+        let mut request = ask("one", None);
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(used.as_object().unwrap().clone());
+        refused(feature, json(setup.post(None, &request).await).await);
+    }
+    let prompt = json!({"model": RECOMMENDED, "prompt": "Once upon a time"});
+    let response = setup
+        .call(Method::POST, "/v1/completions", None, Body::from(prompt.to_string()))
+        .await;
+    refused("text_completions", json(response).await);
+    assert!(got(&setup.mock).is_empty());
+}
+
+/// A routing model picks only among the models that can serve a request.
+#[tokio::test]
+async fn requests_go_only_to_models_that_can_serve_them() {
+    // Kimi at the second Go account alone can be made to call a tool; none takes a schema.
+    let lacks = |provider: &str, model: &str, lacks: &str| {
+        format!("[providers.{provider}.models.\"{model}\"]\nlacks = [{lacks}]\n")
+    };
+    let forced = "\"tool_choice\", \"json_schema\"";
+    let more = [
+        lacks("go-1", "kimi-k3.1-pro", forced),
+        lacks("go-2", "kimi-k3.1-pro", "\"json_schema\""),
+        lacks("router", "moonshotai/kimi-k3.1-pro", forced),
+        lacks("plain", "kimi-k3.1-pro", forced),
+    ];
+    let setup = setup(kimi_only(), &[], false, &more.concat()).await;
+    for n in 0..8 {
+        let mut request = ask(&format!("conversation {n}"), None);
+        request["tools"] = json!([{"type": "function", "function": {"name": "f"}}]);
+        request["tool_choice"] = "required".into();
+        assert_eq!(setup.post(None, &request).await.status(), StatusCode::OK);
+    }
+    assert!(got(&setup.mock).iter().all(|(account, ..)| *account == "go-2"));
+    let mut request = ask("one", None);
+    request["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "o", "schema": {}}});
+    let error = json(setup.post(None, &request).await).await["error"].clone();
+    assert_eq!(
+        (error["message"].as_str(), error["param"].as_str()),
+        (
+            Some("no model for slopfarm/recommended-option takes json_schema"),
+            Some("json_schema")
+        )
+    );
 }
 
 #[tokio::test]
