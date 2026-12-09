@@ -43,7 +43,7 @@ use crate::gateway::{Provider, Routed, Target};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
-use crate::pricing::Prices;
+use crate::pricing::{Prices, plan_share};
 use crate::quota::Quotas;
 
 /// A routing model: a name below `slopfarm/` that picks a provider's model for each
@@ -901,7 +901,7 @@ impl Recommender {
                     }
                     let pricing = prices.pricing(provider, &offer.model);
                     offer.price = pricing.price.or(offer.price);
-                    offer.plan_share = offer.plan_share.or_else(|| prices.plan_share(provider, &offer.model));
+                    offer.plan_share = offer.plan_share.or_else(|| plan_share(provider, &offer.model));
                     // The gateway refuses a request when a budget counts a target whose
                     // cost it cannot tell, so such a model is no candidate. A budget of the
                     // routing model counts a free one at its list price instead.

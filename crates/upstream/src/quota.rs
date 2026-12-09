@@ -34,8 +34,8 @@ pub struct Window {
     pub resets_at: Option<SystemTime>,
     /// Whether the provider refuses the models it limits until it resets.
     pub exhausted: bool,
-    /// What it holds in USD of the plan, where the provider says: OpenCode Go's share of
-    /// its monthly price.
+    /// What it holds in USD of the plan: OpenCode Go's share of its monthly price, and
+    /// where a provider publishes no allowance, what slopfarm sizes it at.
     pub holds: Option<f64>,
     limits: Models,
 }

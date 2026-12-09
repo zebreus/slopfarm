@@ -1,12 +1,12 @@
 //! What requests cost: as the provider reports it, else estimated from the price of the
-//! model, which the configuration sets or the provider publishes; for a plan with a
-//! price, at the share of it that slopfarm learns from the provider's windows.
+//! model, which the configuration sets or the provider publishes; on a plan whose provider
+//! publishes no allowance, at the share of the plan that its dialect knows.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, LazyLock};
+use std::time::SystemTime;
 
-use slopfarm_types::{Model, PromptTokensDetails, Usage};
+use slopfarm_types::{Model, Usage};
 use slopfarm_upstream::{Dialect, Price, Window};
 
 use crate::cache::Latest;
@@ -14,24 +14,52 @@ use crate::config::{Config, CostMultiplier, matches};
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
-use crate::lock;
 use crate::quota::ModelLeft;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
     LazyLock::new(|| toml::from_str(include_str!("prices.toml")).expect("prices.toml is valid"));
 
-/// How much of a window must be used before slopfarm learns from it what the window
-/// holds: with whole percents, to within a tenth.
-const LEARNED: f64 = 0.05;
-/// An average month.
-const MONTH: Duration = Duration::from_secs(2_629_800);
-
-/// What a request to a provider's model counts against its plans per USD of its API price,
-/// as its dialect knows it.
-fn known_share(provider: &Provider, model: &str) -> Option<f64> {
+/// What a request to a model counts against its provider's plan, in USD of the plan per
+/// USD of its API price, where the provider publishes no allowance: the share that its
+/// dialect knows.
+pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
     let shares = provider.dialect.plan_shares();
-    shares.iter().find(|(name, _)| *name == model).map(|(_, share)| *share)
+    let share = shares.iter().find(|(name, _)| *name == model);
+    share.map(|(_, share)| *share).filter(|_| provider.plan)
+}
+
+/// What a provider's windows leave of each model whose share of the plan the model list
+/// states or the dialect knows, at its API price: of the windows that limit the model and
+/// say what they hold, the one that leaves the least.
+pub(crate) fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
+    let listed = models.iter().filter_map(|model| {
+        let offer = provider.dialect.offer(model);
+        Some((offer.model, offer.plan_share?))
+    });
+    let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
+    let mut left: Vec<_> = (listed.chain(known))
+        .filter_map(|(model, share)| {
+            let (usd, window) = (windows.iter())
+                .filter(|window| window.limits(&model))
+                .filter_map(|window| {
+                    let unused = if window.exhausted {
+                        0.0
+                    } else {
+                        (1.0 - window.used).max(0.0)
+                    };
+                    Some((unused * window.holds? / share, &window.name))
+                })
+                .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+            Some(ModelLeft {
+                model,
+                usd,
+                window: window.clone(),
+            })
+        })
+        .collect();
+    left.sort_by(|a, b| a.model.cmp(&b.model));
+    left
 }
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
@@ -46,18 +74,12 @@ fn lookup<'a>(prices: &'a BTreeMap<String, Price>, name: &str) -> Option<&'a Pri
     })
 }
 
-/// The windows of a provider's plan, by name: their length and, once learned, what they
-/// hold in USD of the plan at the shares that the provider's dialect knows.
-type Held = BTreeMap<String, (Duration, Option<f64>)>;
-
 /// The prices of the providers' models.
 #[derive(Debug, Clone)]
 pub(crate) struct Prices {
     /// By patterns of `<provider>/<model>`, as configured.
     configured: BTreeMap<String, Price>,
     fetched: FetchedPrices,
-    held: Arc<Mutex<HashMap<Arc<str>, Held>>>,
-    store: Store,
 }
 
 impl Prices {
@@ -72,11 +94,7 @@ impl Prices {
         let fetch = |client: Arc<slopfarm_upstream::Client>| Box::pin(async move { client.prices().await }) as _;
         Self {
             configured,
-            fetched: FetchedPrices(Arc::new(
-                Lists::new("price_lists", fetch, published, store.clone()).await,
-            )),
-            held: Arc::default(),
-            store,
+            fetched: FetchedPrices(Arc::new(Lists::new("price_lists", fetch, published, store).await)),
         }
     }
 
@@ -93,7 +111,7 @@ impl Prices {
     /// How the requests to a provider's model count against budgets: costs estimated from
     /// prices at the model's share of the provider's plan, if slopfarm knows one.
     pub(crate) fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
-        let share = self.plan_share(provider, model).unwrap_or(1.0);
+        let share = plan_share(provider, model).unwrap_or(1.0);
         Pricing {
             price: self.of(&provider.name, provider.dialect, model),
             reports: provider.dialect.reports_costs(),
@@ -102,106 +120,6 @@ impl Prices {
                 ..provider.multiplier
             },
         }
-    }
-
-    /// What a request to a model counts against its provider's plan, in USD of the plan per
-    /// USD of its API price, where the provider publishes no allowance: the share that its
-    /// dialect knows, times the plan's price for as much of a month as its longest window
-    /// lasts, over what that window holds at the known shares, once slopfarm learned it.
-    /// That makes the share right whatever the plan's tier, and keeps it so when the
-    /// provider changes its limits.
-    pub(crate) fn plan_share(&self, provider: &Provider, model: &str) -> Option<f64> {
-        let known = known_share(provider, model).filter(|_| provider.plan)?;
-        let held = lock(&self.held);
-        let windows = held.get(&provider.name).into_iter().flat_map(BTreeMap::values);
-        Some(match (provider.plan_price, windows.max_by_key(|(length, _)| *length)) {
-            (Some(price), Some((length, Some(holds)))) => known * price * length.div_duration_f64(MONTH) / holds,
-            _ => known,
-        })
-    }
-
-    /// What a provider's windows leave of each model whose share of the plan the model
-    /// list states or the dialect knows, at its API price: of the windows that limit the
-    /// model and say what they hold, or taught slopfarm, the one that leaves the least.
-    pub(crate) fn left(&self, provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
-        let held = lock(&self.held);
-        let learned = held.get(&provider.name);
-        let holds = |window: &Window| window.holds.or_else(|| learned?.get(&window.name)?.1);
-        let listed = models.iter().filter_map(|model| {
-            let offer = provider.dialect.offer(model);
-            Some((offer.model, offer.plan_share?))
-        });
-        let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
-        let mut left: Vec<_> = (listed.chain(known))
-            .filter_map(|(model, share)| {
-                let (usd, window) = (windows.iter())
-                    .filter(|window| window.limits(&model))
-                    .filter_map(|window| {
-                        let unused = if window.exhausted {
-                            0.0
-                        } else {
-                            (1.0 - window.used).max(0.0)
-                        };
-                        Some((unused * holds(window)? / share, &window.name))
-                    })
-                    .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
-                Some(ModelLeft {
-                    model,
-                    usd,
-                    window: window.clone(),
-                })
-            })
-            .collect();
-        left.sort_by(|a, b| a.model.cmp(&b.model));
-        left
-    }
-
-    /// Learns what the windows of a provider's plan hold from limits just read, where its
-    /// dialect knows the shares of the plan that its models take: of each window that says
-    /// when it began and is used to [`LEARNED`] or more, what slopfarm spent in it, over the
-    /// share of the window that is used. What the key was used for past slopfarm counts
-    /// too, which makes requests look dearer. What was learned last stays while a window is
-    /// used too little.
-    pub(crate) async fn learn(&self, provider: &Provider, windows: &[Window]) {
-        if !provider.plan || provider.dialect.plan_shares().is_empty() {
-            return;
-        }
-        for window in windows {
-            let (Some(start), Some(end)) = (window.starts_at, window.resets_at) else {
-                continue;
-            };
-            let spent = match window.used >= LEARNED {
-                true => self.spent(provider, window, start).await,
-                false => None,
-            };
-            let length = end.duration_since(start).unwrap_or_default();
-            let mut held = lock(&self.held);
-            let windows = held.entry(provider.name.clone()).or_default();
-            let learned = windows.entry(window.name.clone()).or_insert((length, None));
-            *learned = (length, spent.map(|usd| usd / window.used).or(learned.1));
-        }
-    }
-
-    /// What slopfarm spent at a provider since `start` on the models that a window limits,
-    /// at API prices, each model at its known share of the plan; none if the share of one
-    /// is not known.
-    async fn spent(&self, provider: &Provider, window: &Window, start: SystemTime) -> Option<f64> {
-        let spent = self.store.spent(&provider.name, start).await.ok()?;
-        let limited = spent.iter().filter(|totals| window.limits(&totals.model));
-        let usd = limited.map(|totals| {
-            let usage = Usage {
-                prompt_tokens: totals.prompt_tokens,
-                completion_tokens: totals.completion_tokens,
-                prompt_tokens_details: Some(PromptTokensDetails {
-                    cached_tokens: totals.cached_tokens,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            let price = self.of(&provider.name, provider.dialect, &totals.model);
-            Some(price?.estimate(&usage) * known_share(provider, &totals.model)?)
-        });
-        usd.sum::<Option<f64>>().filter(|usd| *usd > 0.0)
     }
 
     /// The prices that providers publish for their keys.
@@ -379,14 +297,12 @@ mod tests {
         })
     }
 
-    /// A MiniMax plan counts its models at the shares seen live until slopfarm learned what
-    /// its longest window holds, never at a shorter window: the week caps the 5 hours.
-    #[tokio::test]
-    async fn plan_shares_follow_the_longest_window_once_learned() {
-        let store = Store::open(&crate::temp_dir().join("db")).await.unwrap();
-        let prices = Prices::new(BTreeMap::new(), std::iter::empty(), store).await;
+    /// A MiniMax plan counts its models at the shares seen live; paid by use, at their
+    /// API prices.
+    #[test]
+    fn plan_shares_are_the_dialects() {
         let client = slopfarm_upstream::Client::new("http://127.0.0.1:9/v1").unwrap();
-        let provider = Provider {
+        let mut provider = Provider {
             name: "minimax".into(),
             dialect: Dialect::MiniMax,
             multiplier: CostMultiplier::default(),
@@ -394,22 +310,10 @@ mod tests {
             plan_price: Some(55.0),
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
         };
-        let learned = |window: &str, hours: u64, holds: Option<f64>| {
-            let mut held = lock(&prices.held);
-            let windows = held.entry("minimax".into()).or_default();
-            windows.insert(window.into(), (Duration::from_secs(hours * 3600), holds));
-        };
-        let share = |model| (prices.plan_share(&provider, model)).map(|share| (share * 1000.0).round() / 1000.0);
-
-        assert_eq!(share("MiniMax-M4"), Some(0.45));
-        learned("5 hours", 5, Some(1.0));
-        learned("week", 168, None);
-        assert_eq!(share("MiniMax-M4"), Some(0.45), "the week is not learned yet");
-        // A week is 0.23 of a month: 12.65 USD of the plan, and it holds half that.
-        learned("week", 168, Some(55.0 * 0.23 / 2.0));
-        assert_eq!(share("MiniMax-M4"), Some(0.9));
-        assert_eq!(share("MiniMax-M3.1-Flash"), Some(0.194));
-        assert_eq!(share("MiniMax-M3"), None, "no share known");
+        assert_eq!(plan_share(&provider, "MiniMax-M4"), Some(0.45));
+        assert_eq!(plan_share(&provider, "MiniMax-M3"), None, "no share known");
+        provider.plan = false;
+        assert_eq!(plan_share(&provider, "MiniMax-M4"), None);
     }
 
     #[tokio::test]

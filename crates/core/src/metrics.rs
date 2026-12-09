@@ -1,7 +1,7 @@
 //! What slopfarm measures for OpenTelemetry: each request and each attempt when it ends,
-//! and the budgets, the providers' limits and the cooldowns whenever metrics are
-//! collected. The instruments come from the global meter provider, which the application
-//! sets up; without one, they measure nothing.
+//! and the budgets, the providers' limits, the points of plans' windows that requests used
+//! and the cooldowns whenever metrics are collected. The instruments come from the global
+//! meter provider, which the application sets up; without one, they measure nothing.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -28,7 +28,8 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    /// The instruments, and gauges that read the budgets, the limits and the cooldowns.
+    /// The instruments, and those that read the budgets, the limits, the points of plans'
+    /// windows and the cooldowns.
     pub(crate) fn new(budgets: Arc<Budgets>, quotas: Arc<Quotas>, cooldowns: Arc<Cooldowns>) -> Self {
         let meter = opentelemetry::global::meter("slopfarm");
         for (name, description, limit) in [
@@ -62,6 +63,35 @@ impl Metrics {
                 }
             })
             .build();
+        }
+        for (name, description, seen) in [
+            (
+                "slopfarm.plan.points.seen",
+                "The points of a plan's windows that slopfarm's requests used, where slopfarm sizes the windows.",
+                true,
+            ),
+            (
+                "slopfarm.plan.points.expected",
+                "The points of a plan's windows that slopfarm's requests should use by their models' shares of the plan.",
+                false,
+            ),
+        ] {
+            let quotas = quotas.clone();
+            (meter.f64_observable_counter(name).with_unit("{point}"))
+                .with_description(description)
+                .with_callback(move |counter| {
+                    for (provider, points) in quotas.points() {
+                        for points in points {
+                            let attributes = [
+                                KeyValue::new("provider", provider.to_string()),
+                                KeyValue::new("window", points.window),
+                                KeyValue::new("model", points.model),
+                            ];
+                            counter.observe(if seen { points.seen } else { points.expected }, &attributes);
+                        }
+                    }
+                })
+                .build();
         }
         (meter
             .f64_observable_gauge("slopfarm.provider.limit.used")

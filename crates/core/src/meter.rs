@@ -18,6 +18,7 @@ use crate::gateway::{Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::metrics::Metrics;
 use crate::pricing::Pricing;
+use crate::quota::Watching;
 use crate::trace::Trace;
 
 /// A request in progress. It completes its record when the request finishes, or
@@ -43,6 +44,8 @@ pub(crate) struct Ticket {
     /// When the attempt in progress started, and the tape that records it if bodies are
     /// kept.
     trying: Option<(Instant, Option<Tape>)>,
+    /// The attempt in progress, if it goes to a plan whose windows slopfarm watches.
+    watching: Option<Watching>,
 }
 
 impl Ticket {
@@ -69,12 +72,13 @@ impl Ticket {
             record: Some(record),
             trail,
             trying: None,
+            watching: None,
         }
     }
 
     /// Notes that the request goes to a provider, again if an earlier one failed, with the
-    /// effort that a routing model sends it; the tape to record what goes over the wire
-    /// on, if bodies are kept.
+    /// effort that a routing model sends it, and the watch of its plan's windows if it has
+    /// one; the tape to record what goes over the wire on, if bodies are kept.
     pub(crate) fn attempt(
         &mut self,
         provider: &Arc<str>,
@@ -82,6 +86,7 @@ impl Ticket {
         effort: Option<&ReasoningEffort>,
         pricing: Pricing,
         routed: Option<Routed>,
+        watching: Option<Watching>,
     ) -> Option<Tape> {
         self.trail.attempts.push(Attempt {
             provider: provider.clone(),
@@ -97,6 +102,7 @@ impl Ticket {
         self.trace.attempt(format!("{provider}/{model}"));
         self.pricing = pricing;
         self.routed = routed;
+        self.watching = watching;
         let tape = self.journal.keeps_bodies().then(Tape::default);
         self.trying = Some((Instant::now(), tape.clone()));
         tape
@@ -110,6 +116,7 @@ impl Ticket {
     /// Ends the attempt in progress, if one is: a stream when it ends, or when the consumer
     /// went away, which says nothing about the target.
     fn close(&mut self, result: Result<(), &Error>) {
+        self.watching = None;
         let (Some((started, tape)), Some(attempt)) = (self.trying.take(), self.trail.attempts.last_mut()) else {
             return;
         };
@@ -158,6 +165,9 @@ impl Ticket {
     /// Counts the cost of an answer that the consumer does not get, such as a copy of a
     /// request whose other copy failed.
     pub(crate) fn lose(&mut self, usage: &Usage) {
+        if let Some(watching) = &mut self.watching {
+            watching.usd += self.pricing.price.map_or(0.0, |price| price.estimate(usage));
+        }
         let (cost, charged) = self.costs(usage);
         if let Some(attempt) = self.trail.attempts.last_mut() {
             (attempt.cost, attempt.charged) = (sum(attempt.cost, cost), sum(attempt.charged, charged));
@@ -173,6 +183,9 @@ impl Ticket {
     }
 
     fn usage(&mut self, usage: &mut Usage) {
+        if let Some(watching) = &mut self.watching {
+            watching.usd = self.pricing.price.map_or(0.0, |price| price.estimate(usage));
+        }
         let (cost, charged) = self.costs(usage);
         if let Some(record) = &mut self.record {
             record.prompt_tokens = Some(usage.prompt_tokens);

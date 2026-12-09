@@ -1,11 +1,12 @@
 //! The usage limits that providers report for their keys. The gateway skips a provider
 //! whose limit for a model is used up, and the dashboard shows the limits. They are
 //! fetched again once they are a minute old, and after a provider refused a request.
-//! Pricing learns from them what the windows of a plan hold, where the provider
-//! publishes no allowance.
+//! Where a plan publishes no allowance, such as MiniMax's, slopfarm sizes its windows from
+//! the plan's price, and reads them before and after its own requests, to compare the
+//! points that the requests used with those that the models' shares of the plan expect.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
@@ -16,20 +17,24 @@ use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::gateway::Provider;
 use crate::lists::Lists;
-use crate::pricing::Prices;
+use crate::lock;
+use crate::pricing::{left, plan_share};
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
 /// How long the dashboard waits for the first limits of a provider.
 const WAIT: Duration = Duration::from_secs(10);
+/// How long after a request its provider's windows show it: MiniMax took 0.2 s (seen
+/// live on 2026-12-09).
+const BOOKED: Duration = Duration::from_millis(500);
 
-/// The latest limits of each provider, by name, the prices that learn from them, and the
-/// model lists that state the models' shares of a plan.
+/// The latest limits of each provider, by name, the model lists that state the models'
+/// shares of a plan, and the plans whose windows slopfarm sizes, watched.
 #[derive(Debug)]
 pub(crate) struct Quotas {
     limits: HashMap<Arc<str>, Arc<Cache<Windows>>>,
-    prices: Prices,
     models: Arc<Lists<Vec<Model>>>,
+    watched: HashMap<Arc<str>, Arc<Watched>>,
 }
 
 /// The limits of a provider; `None` where it reports none.
@@ -45,8 +50,23 @@ pub struct ProviderQuota {
     /// What the limits leave of each model, by model, where slopfarm knows the models'
     /// shares of the plan and what the windows hold.
     pub models: Vec<ModelLeft>,
+    /// The points of the windows that slopfarm's requests used, by window and model, where
+    /// slopfarm sizes the windows.
+    pub points: Vec<PlanPoints>,
     /// Why the latest fetch failed, if it did.
     pub error: Option<String>,
+}
+
+/// The points of a window that slopfarm's requests to a model used since slopfarm started,
+/// and those that the model's share of the plan expects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanPoints {
+    pub window: String,
+    pub model: String,
+    /// The points that the window went down by while the requests ran, shared among the
+    /// models of requests that ran at once by what each was expected to use.
+    pub seen: f64,
+    pub expected: f64,
 }
 
 /// What the limits of a key leave of a model.
@@ -60,17 +80,25 @@ pub struct ModelLeft {
 }
 
 impl Quotas {
-    pub(crate) fn new<'a>(
-        providers: impl Iterator<Item = &'a Arc<Provider>>,
-        prices: Prices,
-        models: Arc<Lists<Vec<Model>>>,
-    ) -> Self {
+    pub(crate) fn new<'a>(providers: impl Iterator<Item = &'a Arc<Provider>>, models: Arc<Lists<Vec<Model>>>) -> Self {
+        let (mut limits, mut watched) = (HashMap::new(), HashMap::new());
+        for provider in providers {
+            limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
+            if provider.plan_price.is_some() && !provider.dialect.plan_windows().is_empty() {
+                let watch = Mutex::default();
+                watched.insert(
+                    provider.name.clone(),
+                    Arc::new(Watched {
+                        provider: provider.clone(),
+                        watch,
+                    }),
+                );
+            }
+        }
         Self {
-            limits: providers
-                .map(|p| (p.name.clone(), Cache::new(None, UNIX_EPOCH)))
-                .collect(),
-            prices,
+            limits,
             models,
+            watched,
         }
     }
 
@@ -78,7 +106,7 @@ impl Quotas {
     /// limits in the background when they are not current.
     pub(crate) fn used_up(&self, provider: &Arc<Provider>, model: &str) -> Option<Window> {
         let limits = self.limits.get(&provider.name)?;
-        let (_, windows) = limits.get(|_| fetch(provider.clone(), self.prices.clone())).value?;
+        let (_, windows) = limits.get(|_| fetch(provider.clone())).value?;
         let now = SystemTime::now();
         let current = |window: &Window| window.resets_at.is_none_or(|at| at > now);
         (windows?.into_iter()).find(|window| window.exhausted && window.limits(model) && current(window))
@@ -97,12 +125,30 @@ impl Quotas {
         (self.limits.iter()).filter_map(|(provider, limits)| Some((provider, limits.latest().value?.1?)))
     }
 
+    /// The points of the windows that slopfarm's requests used, of each plan whose windows
+    /// slopfarm sizes.
+    pub(crate) fn points(&self) -> impl Iterator<Item = (&Arc<str>, Vec<PlanPoints>)> {
+        (self.watched.iter()).map(|(provider, watched)| (provider, watched.points()))
+    }
+
+    /// Watches a request to a provider whose windows slopfarm sizes while the returned
+    /// guard lives, which notes what the request cost.
+    pub(crate) fn watch(&self, provider: &str, model: &str) -> Option<Watching> {
+        let watched = self.watched.get(provider)?.clone();
+        watched.begin();
+        Some(Watching {
+            watched,
+            model: model.to_owned(),
+            usd: 0.0,
+        })
+    }
+
     /// The limits of every provider that reports them, waiting for those that have
     /// none yet.
     async fn all(&self, providers: &[Arc<Provider>]) -> Vec<ProviderQuota> {
         let latest = join_all(providers.iter().filter_map(|provider| {
             let limits = self.limits.get(&provider.name)?;
-            let fetch = |_| fetch(provider.clone(), self.prices.clone());
+            let fetch = |_| fetch(provider.clone());
             Some(async move { (provider, limits.wait(fetch, WAIT).await) })
         }))
         .await;
@@ -123,12 +169,13 @@ impl Quotas {
                     true => self.models.get(provider).await.value.map(|(_, models)| models),
                     false => None,
                 };
-                models = self.prices.left(provider, windows, &listed.unwrap_or_default());
+                models = left(provider, windows, &listed.unwrap_or_default());
             }
             all.push(ProviderQuota {
                 provider: provider.name.to_string(),
                 windows,
                 models,
+                points: (self.watched.get(&provider.name)).map_or_else(Vec::new, |watched| watched.points()),
                 error: latest.error,
             });
         }
@@ -137,16 +184,178 @@ impl Quotas {
     }
 }
 
-/// Fetches the provider's limits, and learns from them what the windows of its plan hold
-/// while what slopfarm spent in them is as current as they are.
-async fn fetch(provider: Arc<Provider>, prices: Prices) -> Fetch<Windows> {
-    let windows = provider.client.get().quota().await.map_err(|e| e.to_string());
-    if let Ok(Some(windows)) = &windows {
-        prices.learn(&provider, windows).await;
-    }
+/// Fetches the provider's limits.
+async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
     Fetch {
-        value: windows,
+        value: read(&provider).await.map_err(|e| e.to_string()),
         next: CURRENT,
+    }
+}
+
+/// The provider's limits, each window with what it holds in USD of the plan where
+/// slopfarm sizes it: the share of a month that its dialect knows, times the plan's price.
+async fn read(provider: &Provider) -> Result<Windows, slopfarm_upstream::Error> {
+    let mut windows = provider.client.get().quota().await?;
+    for window in windows.iter_mut().flatten() {
+        let sized = (provider.dialect.plan_windows().iter()).find(|(name, _)| *name == window.name);
+        window.holds = window.holds.or_else(|| Some(sized?.1 * provider.plan_price?));
+    }
+    Ok(windows)
+}
+
+/// A plan whose windows slopfarm sizes, watched around slopfarm's own requests: a period
+/// in which requests run begins with a read of the windows and ends with another, and
+/// their difference is compared with what the requests were expected to use. Requests
+/// elsewhere with the same key count only while slopfarm's run.
+#[derive(Debug)]
+struct Watched {
+    provider: Arc<Provider>,
+    watch: Mutex<Watch>,
+}
+
+#[derive(Debug, Default)]
+struct Watch {
+    /// The requests under way.
+    busy: usize,
+    /// The periods, counted, and whether the latest is open: it closes [`BOOKED`] after its
+    /// last request ended, unless another began.
+    period: u64,
+    open: bool,
+    /// The windows when the period began; `None` while unread, if the read failed, and if it
+    /// came after a request had ended.
+    before: Option<Vec<Window>>,
+    /// Whether a request of the period ended.
+    ended: bool,
+    /// What the period's requests cost at API prices, by model.
+    spent: BTreeMap<String, f64>,
+    /// The points seen and expected since slopfarm started, by window and model.
+    points: BTreeMap<(String, String), (f64, f64)>,
+}
+
+/// A request under way to a provider whose windows slopfarm sizes.
+#[derive(Debug)]
+pub(crate) struct Watching {
+    watched: Arc<Watched>,
+    model: String,
+    /// What the request cost at API prices.
+    pub(crate) usd: f64,
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.watched.end(&self.model, self.usd);
+    }
+}
+
+impl Watched {
+    fn begin(self: &Arc<Self>) {
+        let mut watch = lock(&self.watch);
+        watch.busy += 1;
+        if watch.open {
+            return;
+        }
+        watch.period += 1;
+        watch.open = true;
+        (watch.before, watch.ended) = (None, false);
+        watch.spent.clear();
+        let period = watch.period;
+        let watched = self.clone();
+        spawn(async move {
+            let before = read(&watched.provider).await.ok().flatten();
+            let mut watch = lock(&watched.watch);
+            if watch.period == period && !watch.ended {
+                watch.before = before;
+            }
+        });
+    }
+
+    fn end(self: &Arc<Self>, model: &str, usd: f64) {
+        let mut watch = lock(&self.watch);
+        *watch.spent.entry(model.to_owned()).or_default() += usd;
+        watch.ended = true;
+        watch.busy -= 1;
+        if watch.busy > 0 {
+            return;
+        }
+        let period = watch.period;
+        let watched = self.clone();
+        spawn(async move {
+            tokio::time::sleep(BOOKED).await;
+            let (before, spent) = {
+                let mut watch = lock(&watched.watch);
+                if watch.period != period || watch.busy > 0 {
+                    return;
+                }
+                watch.open = false;
+                (watch.before.take(), std::mem::take(&mut watch.spent))
+            };
+            let (Some(before), Ok(Some(after))) = (before, read(&watched.provider).await) else {
+                return;
+            };
+            let points = compare(&watched.provider, &before, &after, &spent);
+            let mut watch = lock(&watched.watch);
+            for (key, (seen, expected)) in points {
+                let total = watch.points.entry(key).or_default();
+                *total = (total.0 + seen, total.1 + expected);
+            }
+        });
+    }
+
+    fn points(&self) -> Vec<PlanPoints> {
+        let watch = lock(&self.watch);
+        (watch.points.iter())
+            .filter(|(_, (seen, expected))| *seen > 0.0 || *expected > 0.0)
+            .map(|((window, model), (seen, expected))| PlanPoints {
+                window: window.clone(),
+                model: model.clone(),
+                seen: *seen,
+                expected: *expected,
+            })
+            .collect()
+    }
+}
+
+/// The points that each window went down by between two reads, shared among the models
+/// whose requests ran in between by what each was expected to use, and the points that
+/// the models' shares of the plan expect of what they cost at API prices, by window and
+/// model. A window that began anew in between counts nothing.
+fn compare(
+    provider: &Provider,
+    before: &[Window],
+    after: &[Window],
+    spent: &BTreeMap<String, f64>,
+) -> Vec<((String, String), (f64, f64))> {
+    let mut points = Vec::new();
+    for window in after {
+        let earlier = before
+            .iter()
+            .find(|w| w.name == window.name && w.starts_at == window.starts_at);
+        let (Some(earlier), Some(holds)) = (earlier, window.holds) else {
+            continue;
+        };
+        let seen = ((window.used - earlier.used) * 100.0).round().max(0.0);
+        let expected: Vec<_> = (spent.iter())
+            .map(|(model, usd)| {
+                let share = plan_share(provider, model).filter(|_| window.limits(model));
+                (model, usd * share.unwrap_or(0.0) / holds * 100.0)
+            })
+            .collect();
+        let total: f64 = expected.iter().map(|(_, points)| points).sum();
+        for (model, points_expected) in expected {
+            let part = match total > 0.0 {
+                true => points_expected / total,
+                false => 1.0 / spent.len() as f64,
+            };
+            points.push(((window.name.clone(), model.clone()), (seen * part, points_expected)));
+        }
+    }
+    points
+}
+
+/// Runs a task in the background, if a runtime runs.
+fn spawn(task: impl Future<Output = ()> + Send + 'static) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(task);
     }
 }
 

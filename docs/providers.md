@@ -326,8 +326,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   API prices, a point of the week 1.31 USD of it and 0.28 of MiniMax-M4, to within a
   tenth. So the week holds 10 times the 5 hours, and MiniMax-M4 counts 4.7 times its API
   price against MiniMax-M3.1-Flash. slopfarm counts requests at these shares of the plan,
-  and learns from the windows what they hold (see the README). Since no API says the
-  tier, a MiniMax plan needs `plan_price`.
+  sizes the windows by `plan_price`, and compares the points that its own requests used
+  with those that the shares expect (see the README). Since no API says the tier, a
+  MiniMax plan needs `plan_price`.
+- The windows show a request at once: seen live on 2026-12-09, the week went down a point
+  0.2 s after the answer to the request that used it up.
 - Seen live with MiniMax-M4 on 2026-12-04: `stop`, `logprobs`, `tool_choice`
   (`required` and named), `functions` and `json_schema` are ignored without an error;
   effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`

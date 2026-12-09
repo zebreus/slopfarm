@@ -4,8 +4,9 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::{StatusCode, header};
@@ -13,7 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, completion, json, serve, sse, temp_dir, text};
+use common::{Setup, completion, json, minimax, serve, sse, temp_dir, text};
 
 /// An OpenRouter whose key has its free-model requests for the day used up, or one
 /// that refuses the key.
@@ -386,80 +387,62 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
     assert!((cost - usd * 0.87).abs() < 1e-9, "{cost}");
 }
 
-/// A MiniMax plan a day into its week, with 10% of the week and 20% of its 5 hours used,
-/// answers of a million tokens in and 100,000 out, and MiniMax-M3.1-Flash rate-limited.
-fn minimax() -> Router {
-    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .unwrap()
-        .as_millis() as u64;
-    let (hour, day) = (3_600_000, 86_400_000);
-    let remains = json!({"model_remains": [{
-        "model_name": "general", "start_time": now - hour, "end_time": now + 4 * hour,
-        "current_interval_status": 1, "current_interval_remaining_percent": 80,
-        "weekly_start_time": now - day, "weekly_end_time": now + 6 * day,
-        "current_weekly_status": 1, "current_weekly_remaining_percent": 90
-    }], "base_resp": {"status_code": 0, "status_msg": "success"}});
-    let answer = |axum::Json(body): axum::Json<Value>| async move {
-        if body["model"] == "MiniMax-M3.1-Flash" {
-            return (StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
-        }
-        let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000});
-        completion(&body["model"], "ok", usage)
-    };
-    Router::new()
-        .route(
-            "/v1/token_plan/remains",
-            get(move || async move { axum::Json(remains) }),
-        )
-        .route("/v1/chat/completions", post(answer))
-}
-
+/// On a MiniMax plan, requests count at the shares of the plan seen live, and the windows
+/// hold what the plan's price says. slopfarm compares the points of the week that its own
+/// requests used with those that their share expects; points that requests elsewhere
+/// used in between do not count.
 #[tokio::test]
-async fn a_minimax_plan_learns_what_its_week_holds() {
-    let base = serve(minimax()).await;
+async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
+    let used = Arc::new(Mutex::new((20, 0)));
+    let base = serve(minimax(used.clone())).await;
     let config = format!("[providers.minimax]\nbase_url = \"{base}\"\ndialect = \"minimax\"\nplan_price = 55");
     let setup = Setup::new((), temp_dir(), &config).await;
-    let wait = || tokio::time::sleep(std::time::Duration::from_millis(10));
-    // MiniMax-M4's API price, 0.8 + 0.31 USD, at the share of the plan seen live: 0.45.
-    assert_eq!(
-        setup.complete("minimax/MiniMax-M4", false).await.status(),
-        StatusCode::OK
-    );
-    while setup.store.recent(1).await.unwrap().is_empty() {
-        wait().await;
+    let wait = || tokio::time::sleep(Duration::from_millis(20));
+    // MiniMax-M4's API price, 0.8 + 0.31 USD, at its share of the plan, 0.45: 0.4995 USD of
+    // the plan. A week of the plan is 0.23 of 55 USD, 12.65, so that is 3.949 points.
+    for (seen, expected) in [(6.0, 3.949), (12.0, 7.897)] {
+        assert_eq!(
+            setup.complete("minimax/MiniMax-M4", false).await.status(),
+            StatusCode::OK
+        );
+        let wanted = vec![("week".to_owned(), "MiniMax-M4".to_owned(), seen, expected)];
+        let mut points = Vec::new();
+        for _ in 0..200 {
+            let limits = setup.limits.status().await;
+            points = (limits.into_iter().flat_map(|p| p.points))
+                .map(|p| (p.window, p.model, p.seen, (p.expected * 1000.0).round() / 1000.0))
+                .collect();
+            if points == wanted {
+                break;
+            }
+            wait().await;
+        }
+        assert_eq!(points, wanted);
+        // Requests elsewhere, between slopfarm's.
+        used.lock().unwrap().1 += 3;
     }
-    // A refusal reads the limits again, and slopfarm learns from them.
+
+    // A refusal reads the limits again: the week is 18% used, and the 5 hours 20%. The week
+    // leaves 0.82 of 12.65 USD of the plan, the 5 hours 0.8 of a tenth of that.
     let refused = setup.complete("minimax/MiniMax-M3.1-Flash", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // The week is 10% used by the 0.4995 USD that slopfarm spent at the known shares: it
-    // holds 4.995, 11.1 USD of MiniMax-M4 at API prices and 51.5 of MiniMax-M3.1-Flash. The
-    // 5 hours hold nothing that slopfarm spent, so they leave what the week leaves.
+    let wanted = [("MiniMax-M3.1-Flash", 10.43, "5 hours"), ("MiniMax-M4", 23.05, "week")]
+        .map(|(model, usd, window)| (model.to_owned(), usd, window.to_owned()));
     let mut left = Vec::new();
     for _ in 0..200 {
         let limits = setup.limits.status().await;
         left = (limits.iter().flat_map(|p| &p.models))
             .map(|m| (m.model.clone(), (m.usd * 100.0).round() / 100.0, m.window.clone()))
             .collect();
-        if !left.is_empty() {
+        if left == wanted {
             break;
         }
         wait().await;
     }
-    let left: Vec<_> = left.iter().map(|(m, usd, w)| (m.as_str(), *usd, w.as_str())).collect();
-    assert_eq!(
-        left,
-        [("MiniMax-M3.1-Flash", 46.35, "week"), ("MiniMax-M4", 9.99, "week")]
-    );
-
-    // A week of the plan is 55 USD times 0.23 of a month: 12.65, over the 4.995 it holds.
-    assert_eq!(
-        setup.complete("minimax/MiniMax-M4", false).await.status(),
-        StatusCode::OK
-    );
+    assert_eq!(left, wanted);
     let costs: Vec<_> = (setup.records().await.iter())
         .filter(|r| r.status == 200)
         .map(|r| (r.cost.unwrap() * 10_000.0).round() / 10_000.0)
         .collect();
-    assert_eq!(costs, [0.4995, 1.2649]);
+    assert_eq!(costs, [0.4995, 0.4995]);
 }

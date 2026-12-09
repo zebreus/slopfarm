@@ -20,13 +20,27 @@ pub(crate) const GO_ALLOWANCE: f64 = 60.0;
 /// MiniMax-M4, and a week is 0.23 of a month.
 const MINIMAX_PLAN: [(&str, f64); 2] = [("MiniMax-M4", 0.45), ("MiniMax-M3.1-Flash", 0.097)];
 
+/// What the windows of a MiniMax plan hold, as shares of what the plan costs a month: the
+/// week its share of a month, and the 5 hours a tenth of the week (seen live on
+/// 2026-12-08).
+const MINIMAX_WINDOWS: [(&str, f64); 2] = [("5 hours", 0.023), ("week", 0.23)];
+
 impl Dialect {
     /// What a request to each model counts against the provider's plans, in USD of the
     /// plan per USD of its API price, where the provider publishes no allowance: as seen
-    /// live, until slopfarm learns better from the plan's windows.
+    /// live.
     pub fn plan_shares(self) -> &'static [(&'static str, f64)] {
         match self {
             Self::MiniMax => &MINIMAX_PLAN,
+            _ => &[],
+        }
+    }
+
+    /// What the windows of the provider's plans hold, by name, as shares of what a plan
+    /// costs a month, where the provider publishes no allowance: as seen live.
+    pub fn plan_windows(self) -> &'static [(&'static str, f64)] {
+        match self {
+            Self::MiniMax => &MINIMAX_WINDOWS,
             _ => &[],
         }
     }

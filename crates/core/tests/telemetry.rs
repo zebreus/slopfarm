@@ -7,6 +7,8 @@
 mod common;
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -24,7 +26,7 @@ use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use common::{Setup, completion, json, serve, temp_dir, text};
+use common::{Setup, completion, json, minimax, serve, temp_dir, text};
 
 #[tokio::test]
 async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
@@ -51,13 +53,15 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let broken = serve(Router::new().route("/v1/chat/completions", post(failing))).await;
     let free = json!({"data": {"free_model_daily_requests": {"used": 5, "limit": 50, "remaining": 45}}});
     let limited = serve(Router::new().route("/v1/key", get(move || async move { axum::Json(free) }))).await;
+    let plan = serve(minimax(Arc::new(Mutex::new((0, 0))))).await;
     let config = format!(
         "[providers.broken]\nbase_url = \"{broken}\"\n[providers.mock]\nbase_url = \"{mock}\"\n\
          [providers.limited]\nbase_url = \"{limited}\"\ndialect = \"openrouter\"\n\
+         [providers.plan]\nbase_url = \"{plan}\"\ndialect = \"minimax\"\nplan_price = 55\n\
          [prices]\n\"*\" = {{ input = 1, output = 2 }}\n\
          [aliases]\nsmart = [\"broken/m\", \"mock/m\"]\n\
          [budgets.downstream]\nsmart = {{ \"1h\" = 10 }}\n\
-         [clients.agent]\nkey_file = \"$DIR/agent\"\nmodels = [\"smart\"]",
+         [clients.agent]\nkey_file = \"$DIR/agent\"\nmodels = [\"smart\", \"plan/*\"]",
     );
     let setup = Setup::new((), temp_dir(), &config).await;
     let response = setup.chat(Some(&setup.key("agent")), "smart", false).await;
@@ -108,12 +112,27 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let trace = line.record.trace_context().map(|context| context.trace_id);
     assert_eq!(trace, Some(request.span_context.trace_id()));
 
-    // A stream for the time to its first token, and the providers' limits.
+    // A stream for the time to its first token, the providers' limits, and a request on a
+    // plan whose windows slopfarm sizes for the points it used: 6 of the week, where 1.2 USD
+    // at its share of the plan, 0.45, expect 4.269 of the 12.65 USD that a week holds.
     text(setup.chat(Some(&setup.key("agent")), "smart", true).await).await;
-    setup.limits.status().await;
+    text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
+    let counted = async {
+        while setup.limits.status().await.iter().all(|p| p.points.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), counted).await.unwrap();
     meters.force_flush().unwrap();
-    let mut names = HashSet::new();
     let exported = exporter.get_finished_metrics().unwrap();
+    let week = "model=MiniMax-M4 provider=plan window=week".to_owned();
+    assert_eq!(points(&exported, "slopfarm.plan.points.seen"), [(week.clone(), 6.0)]);
+    let expected = points(&exported, "slopfarm.plan.points.expected");
+    assert!(
+        matches!(&expected[..], [(at, points)] if *at == week && (points - 4.269).abs() < 0.001),
+        "{expected:?}"
+    );
+    let mut names = HashSet::new();
     for metric in exported.last().unwrap().scope_metrics().flat_map(ScopeMetrics::metrics) {
         let unit = match metric.unit() {
             "s" => "_seconds",

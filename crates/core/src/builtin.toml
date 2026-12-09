@@ -64,8 +64,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # plan = true
 # What the plan costs a month in USD, which a plan needs where the provider publishes no
 # allowance, such as MiniMax; it puts the provider on a plan. A request counts at the
-# share of the plan that its model took when seen live, corrected by what slopfarm learns
-# the plan's windows hold from the requests it sent in them.
+# share of the plan that its model took when seen live, and the plan's windows hold their
+# share of this price. The dashboard compares both with what slopfarm's requests used.
 # plan_price = 55
 # The routing models that may pick the provider's models (see [artificial_analysis]);
 # [] keeps it out of all, such as a provider paid by use that only aliases should reach.

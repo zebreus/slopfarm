@@ -290,19 +290,26 @@ pay. The dashboard shows each provider's limits, and for OpenCode Go what they l
 each model: the share of the month that the tightest window leaves, times the model's
 monthly limit, in USD at API prices.
 
-MiniMax publishes no allowance for its plans, so slopfarm learns it from the requests it
-sent, where OpenCode Go's model list states it, and a MiniMax plan needs `plan_price`,
-what it costs a month, rather than `plan = true`. A request counts at the share of the
-plan that its model took when seen live on Explore, per USD of its API price: 0.45 for
-MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. Each time slopfarm reads the limits, a
-window that says when it began and is 5% used holds what slopfarm spent in it since
-then, at those shares, over the share used. Once slopfarm learned that, a request counts
-at the plan's price for as much of a month as its longest window lasts (the week, 0.23),
-over what that window holds, times the model's share. The week, not the 5 hours, since
-it caps what a month of 5 hours could hold. That corrects the shares for any tier, and when MiniMax changes
-its limits. The dashboard shows what the windows leave of each model, as for OpenCode
-Go. What the key is used for outside slopfarm fills the windows too, and so makes
-requests look dearer.
+MiniMax publishes no allowance for its plans, where OpenCode Go's model list states it,
+so a MiniMax plan needs `plan_price`, what it costs a month, rather than `plan = true`.
+A request counts at the share of the plan that its model took when seen live, per USD of
+its API price: 0.45 for MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. The week holds 0.23
+of the plan's price, a week's share of a month, and the 5 hours a tenth of that. With
+these sizes, the dashboard shows what the windows leave of each model, as for OpenCode
+Go.
+
+The shares were seen on one tier, and MiniMax can change them, so slopfarm checks them
+against its own requests. It reads the windows when a request to the plan begins, and
+again 0.5 s after the last request that ran with it ended. The points that each window
+went down by in between are the points seen; the points expected are what the requests
+cost at API prices, times the shares, over what the window holds. Where several models
+ran at once, they share the points seen by what each was expected to use. The windows
+report whole percents, so one request seldom moves a point, but over many requests the
+points seen add up to those expected while the shares hold. The dashboard shows both
+since slopfarm started, and marks a model whose points seen differ from those expected
+by more than a quarter, and by more than chance explains: twice the square root of the
+points expected. Grafana shows their ratio. Requests with the same key outside slopfarm
+count too, but only while slopfarm's run.
 
 A target that fails in a way the next request would likely repeat, such as a free model
 whose pool is rate-limited or a model that is gone, cools down: aliases skip it until the
@@ -587,7 +594,8 @@ failed requests; without `kind = server`, also those that a fallback saved.
 [`grafana/slopfarm.json`](grafana/slopfarm.json) is a dashboard of all three: the
 requests, failures, tokens and cost of the time range; requests by model and status,
 times to the first token and durations; attempts by provider, tokens and costs; the
-budgets, the providers' limits and the cooldowns; the latest and the failed requests as
+budgets, the providers' limits, the cooldowns and the plan points seen per point
+expected; the latest and the failed requests as
 traces, and the logs. Import it in Grafana (Dashboards, New, Import) and pick a
 Prometheus, a Loki and a Tempo datasource, or on NixOS, provision it from the flake's
 input:
@@ -609,6 +617,7 @@ The metrics, with the names that Prometheus gives them:
 | `slopfarm_cost_usd_total` | counter | What each attempt cost: as the provider reported it, or by its price, times the provider's cost multiplier. |
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `budget`, `layer` and `window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `provider` and `window`, as last fetched. |
+| `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `provider`, `window` and `model`, where slopfarm sizes the windows, such as MiniMax's. |
 | `slopfarm_cooldown_seconds` | gauge | How long a `target` that failed is still skipped. |
 
 Requests, attempts, first tokens, tokens and costs carry the model as requested

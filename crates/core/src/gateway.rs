@@ -193,7 +193,7 @@ impl Gateway {
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
-        let quotas = Arc::new(Quotas::new(providers.values(), prices.clone(), models.clone()));
+        let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
         let cooldowns = Arc::<Cooldowns>::default();
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let benchmarks = match &config.artificial_analysis {
@@ -680,7 +680,8 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
                 _ => None,
             };
-            let tape = ticket.attempt(&provider.name, &upstream_model, sent, pricing, routed);
+            let watching = self.quotas.watch(&provider.name, &upstream_model);
+            let tape = ticket.attempt(&provider.name, &upstream_model, sent, pricing, routed, watching);
             *request.model_mut() = upstream_model;
             request.stream_options_mut().clone_from(&stream_options);
             let error = match self

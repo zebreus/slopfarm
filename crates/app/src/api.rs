@@ -87,8 +87,11 @@ pub struct LimitsRow {
     pub error: Option<String>,
     pub windows: Vec<WindowRow>,
     /// What the limits leave of each model, at its API price in USD, with the window that
-    /// leaves the least; for OpenCode Go, and for MiniMax as far as slopfarm learned it.
+    /// leaves the least; for OpenCode Go and MiniMax.
     pub models: Vec<(String, f64, String)>,
+    /// By model and window, the points that slopfarm's requests used since it started, and
+    /// those that the model's share of the plan expects; for MiniMax.
+    pub points: Vec<(String, String, f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -348,6 +348,9 @@ impl State {
                         })
                         .collect(),
                     models: (p.models.into_iter()).map(|m| (m.model, m.usd, m.window)).collect(),
+                    points: (p.points.into_iter())
+                        .map(|p| (p.model, p.window, p.seen, p.expected))
+                        .collect(),
                     provider: p.provider,
                 })
                 .collect(),

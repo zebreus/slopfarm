@@ -280,7 +280,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model is used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm learns what its windows hold from the requests it sent in them." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model is used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a quarter, and by more than chance explains." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -326,6 +326,25 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                                             td { code { "{model}" } }
                                                             td { class: "num", {usd(left)} }
                                                             td { class: "muted", "{window}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !l.points.is_empty() {
+                                        details {
+                                            summary { class: "muted", "points that slopfarm's requests used, since it started" }
+                                            table {
+                                                thead { tr { th { "Model" } th { "Window" } th { class: "num", "Seen" } th { class: "num", "Expected" } th { "Off by" } } }
+                                                tbody {
+                                                    for (model, window, seen, expected) in l.points {
+                                                        tr { key: "{model} {window}",
+                                                            td { code { "{model}" } }
+                                                            td { class: "muted", "{window}" }
+                                                            td { class: "num", "{seen:.1}" }
+                                                            td { class: "num", "{expected:.1}" }
+                                                            td { {off_by(seen, expected)} }
                                                         }
                                                     }
                                                 }
@@ -973,6 +992,21 @@ fn usd(amount: f64) -> String {
         format!("${amount:.2}")
     } else {
         format!("${amount:.0}")
+    }
+}
+
+/// How far the points of a window that requests used are from those expected. Off by more
+/// than a quarter, and by more than chance explains, twice the square root of the points
+/// expected, the model's share of the plan is wrong.
+fn off_by(seen: f64, expected: f64) -> Element {
+    let text = match expected > 0.0 {
+        true => format!("{:+.0}%", (seen / expected - 1.0) * 100.0),
+        false => "unexpected".into(),
+    };
+    let off = (seen - expected).abs();
+    match off > expected / 4.0 && off > 2.0 * expected.sqrt() {
+        true => rsx! { span { class: "status bad", title: "the model's share of the plan is wrong", "{text}" } },
+        false => rsx! { span { class: "muted", "{text}" } },
     }
 }
 

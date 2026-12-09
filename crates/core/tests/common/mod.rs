@@ -112,6 +112,45 @@ pub fn benchmark(name: &str, slug: &str, intelligence: f64, cost: f64, price: (f
         "pricing": {"price_1m_input_tokens": price.0, "price_1m_output_tokens": price.1}})
 }
 
+/// A MiniMax plan a day into its week, with 20% of its 5 hours used, that answers after
+/// 200 ms with a million tokens in and 100,000 out, each answer of MiniMax-M4 taking 6
+/// points of the week, half again what its share of the plan expects, and that limits
+/// MiniMax-M3.1-Flash. The 5 hours and the week used, in points, are in `used`.
+pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .unwrap()
+        .as_millis() as u64;
+    let (hour, day) = (3_600_000, 86_400_000);
+    let points = used.clone();
+    let remains = move || {
+        let (five_hours, week) = *points.lock().unwrap();
+        async move {
+            axum::Json(json!({"model_remains": [{
+                "model_name": "general", "start_time": now - hour, "end_time": now + 4 * hour,
+                "current_interval_status": 1, "current_interval_remaining_percent": 100 - five_hours,
+                "weekly_start_time": now - day, "weekly_end_time": now + 6 * day,
+                "current_weekly_status": 1, "current_weekly_remaining_percent": 100 - week
+            }], "base_resp": {"status_code": 0, "status_msg": "success"}}))
+        }
+    };
+    let answer = move |axum::Json(body): axum::Json<Value>| {
+        let used = used.clone();
+        async move {
+            if body["model"] == "MiniMax-M3.1-Flash" {
+                return (StatusCode::TOO_MANY_REQUESTS, "rate limited").into_response();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            used.lock().unwrap().1 += 6;
+            let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000, "total_tokens": 1_100_000});
+            completion(&body["model"], "ok", usage)
+        }
+    };
+    use axum::routing::{get, post};
+    Router::new()
+        .route("/v1/token_plan/remains", get(remains))
+        .route("/v1/chat/completions", post(answer))
+}
+
 /// A new, empty directory.
 pub fn temp_dir() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);

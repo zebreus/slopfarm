@@ -1025,13 +1025,80 @@
       "id": 19
     },
     {
+      "type": "bargauge",
+      "title": "Plan points seen per point expected",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "((sum by (provider, window, model) (increase(slopfarm_plan_points_seen_total[$__range])) + sum by (provider, window, model) (min_over_time(slopfarm_plan_points_seen_total[$__range]) unless slopfarm_plan_points_seen_total offset $__range)) or sum by (provider, window, model) (increase(slopfarm_plan_points_seen_total[$__range])) or sum by (provider, window, model) (min_over_time(slopfarm_plan_points_seen_total[$__range]) unless slopfarm_plan_points_seen_total offset $__range)) / ((sum by (provider, window, model) (increase(slopfarm_plan_points_expected_total[$__range])) + sum by (provider, window, model) (min_over_time(slopfarm_plan_points_expected_total[$__range]) unless slopfarm_plan_points_expected_total offset $__range)) or sum by (provider, window, model) (increase(slopfarm_plan_points_expected_total[$__range])) or sum by (provider, window, model) (min_over_time(slopfarm_plan_points_expected_total[$__range]) unless slopfarm_plan_points_expected_total offset $__range))",
+          "legendFormat": "{{provider}} {{model}} {{window}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "max": 2,
+          "unit": "percentunit",
+          "noValue": "No plan that slopfarm sizes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0.75
+              },
+              {
+                "color": "red",
+                "value": 1.25
+              }
+            ]
+          }
+        }
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "manual",
+        "maxVizHeight": 24,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 24,
+        "h": 6
+      },
+      "description": "The points of a plan's windows that slopfarm's requests used in the time range, over those that the models' shares of the plan expect, where slopfarm sizes the windows, such as MiniMax's. Off by more than a quarter, with enough points, a share is wrong; the dashboard at /stats shows the points.",
+      "id": 24
+    },
+    {
       "type": "row",
       "title": "Traces and logs",
       "collapsed": false,
       "id": 20,
       "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 53,
         "w": 24,
         "h": 1
       }
@@ -1068,7 +1135,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 54,
         "w": 12,
         "h": 9
       },
@@ -1107,7 +1174,7 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 48,
+        "y": 54,
         "w": 12,
         "h": 9
       },
@@ -1139,7 +1206,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 63,
         "w": 24,
         "h": 12
       },
