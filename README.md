@@ -325,12 +325,13 @@ monthly allowance, MiniMax and Ablitron the windows of a plan, OpenRouter the ke
 budget and its free-model requests per day, and OpenLux what the key spent, of its limit
 if it has one. slopfarm reads them at start, waiting up to 10 seconds for them, then at
 most once a minute, and again after a provider refused a request, so they also count
-what was used outside slopfarm. Requests never wait for them. A target whose
-provider reports its limit for the model used up is skipped like one past its budget; a
-request for that model alone gets `429` with `code: "quota_exceeded"` and a
-`Retry-After` for when the limit resets; its message names the limit as one of the model
-requested, not of the provider. That keeps most requests to Ablitron on its
-plan, which would pay them from prepaid credit past a limit;
+what was used outside slopfarm. A limit counts as used up whole once the provider says
+it is, whatever share of it the provider reports used. Requests never wait for them. A
+target whose provider reports its limit for the model used up is skipped like one past
+its budget; a request for that model alone gets `429` with `code: "quota_exceeded"` and
+a `Retry-After` for when the limit resets; its message names the limit as one of the
+model requested, not of the provider. That keeps most requests to Ablitron on its plan,
+which would pay them from prepaid credit past a limit;
 [Ablitron](docs/providers.md#ablitron--docs-pricing-pro-core) says when credit may still
 pay. The dashboard shows each provider's limits, and for OpenCode Go what they leave of
 each model: the share of the month that the tightest window leaves, times the model's
@@ -578,18 +579,18 @@ status, tokens, the prompt tokens read from and written to the provider's prompt
 time to first token, duration, attempts, the provider's completion ID, the cost as it
 counts against budgets, multiplier included, and whether the answer was throttled.
 Requests refused before they reach a provider are recorded too, without a provider: an
-unknown or forbidden model, a used-up budget. Each provider that a request went to
-leaves an attempt: the target, the effort that the routing model sent, if any, the
-status, the error, the duration, the cost, which counts against the target's budgets,
-and what it counts against the budgets of the model requested and of the client. The
-dashboard reads this database. For each model as requested, it totals the last 24 hours:
-the requests, those that failed, the shares of new input, cache reads, cache writes and
-output in the tokens, and the cost. A consumer that went away does not count as a
-failure. The medians of the time to the first token and of the output tokens per second
-after it count streams that succeeded and were not throttled, from the start of the
-attempt that answered. So neither a wait for a turn nor a provider that failed counts.
-With `keep_days`, slopfarm deletes older records with their attempts at start and every
-hour.
+unknown or forbidden model, a used-up budget, a feature that the model lacks. Each
+provider that a request went to leaves an attempt: the target, the effort that the
+routing model sent, if any, the status, the error, the duration, the cost, which counts
+against the target's budgets, and what it counts against the budgets of the model
+requested and of the client. The dashboard reads this database. For each model as
+requested, it totals the last 24 hours: the requests, those that failed, the shares of
+new input, cache reads, cache writes and output in the tokens, and the cost. A consumer
+that went away does not count as a failure. The medians of the time to the first token
+and of the output tokens per second after it count streams that succeeded and were not
+throttled, from the start of the attempt that answered. So neither a wait for a turn nor
+a provider that failed counts. With `keep_days`, slopfarm deletes older records with
+their attempts at start and every hour.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
 set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are
