@@ -3,9 +3,10 @@
 #![allow(dead_code)]
 
 use std::fmt::{Display, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -176,6 +177,21 @@ pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
 }
 
 /// A new, empty directory.
+/// Makes the model lists that the database in `dir` keeps an hour old, so that they are
+/// due to be fetched again.
+pub async fn age_model_lists(dir: &Path) {
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    let millis = hour_ago.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let db = turso::Builder::new_local(dir.join("journal.db").to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    (db.connect().unwrap())
+        .execute("UPDATE model_lists SET fetched = ?1", (millis,))
+        .await
+        .unwrap();
+}
+
 pub fn temp_dir() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(

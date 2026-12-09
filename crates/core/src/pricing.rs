@@ -75,8 +75,10 @@ impl Prices {
     }
 
     /// How the requests to a provider's model count against budgets: costs estimated from
-    /// prices at the model's share of the provider's plan, if slopfarm knows one.
+    /// prices at the model's share of the provider's plan, if slopfarm knows one. The
+    /// prices that the provider publishes are fetched again in the background when due.
     pub(crate) fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
+        self.fetched.0.get(provider);
         let share = plan_share(provider, model).unwrap_or(1.0);
         Pricing {
             price: self.of(&provider.name, provider.dialect, model),
@@ -95,10 +97,9 @@ impl Prices {
 }
 
 /// The prices that providers publish for their keys, such as OpenLux. They are fetched
-/// at the first request to the provider, which waits for them unless they are stored
-/// from before, and again in the background once they are 10 minutes old while the
-/// provider is used. A failed fetch keeps the prices fetched before, and is tried again
-/// after a minute.
+/// at start unless they are stored from before, and again in the background once they
+/// are 10 minutes old while the provider is used. A failed fetch keeps the prices
+/// fetched before, and is tried again after a minute.
 #[derive(Debug, Clone)]
 pub struct FetchedPrices(Arc<Lists<BTreeMap<String, Price>>>);
 
@@ -114,9 +115,9 @@ pub struct ProviderPrices {
 
 impl FetchedPrices {
     /// Fetches the prices of a provider that publishes them, if they are not current: in
-    /// the background, or, while it has none yet, waiting for them.
-    pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
-        self.0.get(provider).await;
+    /// the background, or, while it has none yet, waiting up to 10 seconds for them.
+    pub(crate) async fn ready(&self, provider: &Provider) {
+        self.0.wait(provider).await;
     }
 
     /// The price of a model as its provider published it last.

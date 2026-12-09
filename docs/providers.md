@@ -617,9 +617,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   out the ratios of groups that an anonymous caller may not use, which may bill any
   ratio. A suffix such as `:floor` costs the model's price, but a budget matches the name
   with the suffix: a budget for one model needs a `*` for its suffixes, such as
-  `"openlux/gpt-6.1-terra*"`. The first request waits up to 10 s for the list, and a
-  fetch fails after 30 s; then slopfarm fetches it again every 10 minutes while OpenLux
-  is used. A failed fetch keeps the list from before and is tried again after a minute.
+  `"openlux/gpt-6.1-terra*"`. slopfarm fetches the list at start and waits up to 10 s
+  for it, and a fetch fails after 30 s; then it fetches it again every 10 minutes while
+  OpenLux is used. A failed fetch keeps the list from before and is tried again after a minute.
   The database keeps the list as fetched last, so after a restart its prices count at
   once, and the list is fetched again in the background once it is 10 minutes old.
   The dashboard shows the prices and when they were fetched.

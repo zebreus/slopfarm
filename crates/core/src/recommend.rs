@@ -83,7 +83,7 @@ const POINTS: f64 = 5.0;
 const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// How soon the catalog is built again while a provider's model list is missing.
 const RETRY: Duration = Duration::from_secs(60);
-/// How long a request waits for the first catalog.
+/// How long the start waits for the first catalog.
 const BUILD: Duration = Duration::from_secs(60);
 /// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
 /// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
@@ -724,17 +724,17 @@ impl Recommender {
 
     /// Its entry in the model list, with the input it takes: the tokens, and the media that
     /// some of its candidates take.
-    pub(crate) async fn listed(&self) -> Model {
+    pub(crate) fn listed(&self) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
-        let (_, catalog) = self.catalog().await;
+        let (_, catalog) = self.catalog();
         let candidates: Vec<_> = catalog.candidates.iter().filter_map(|c| self.capabilities(c)).collect();
         advertise(&mut model, &candidates);
         model
     }
 
     /// The targets to try for a request that asks for an effort, or for none, in order.
-    pub(crate) async fn route(
+    pub(crate) fn route(
         &self,
         request: &impl Wire,
         asked: Option<ReasoningEffort>,
@@ -751,7 +751,7 @@ impl Recommender {
             return Err(error);
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
-        let (_, catalog) = self.catalog().await;
+        let (_, catalog) = self.catalog();
         let mut candidates: Vec<_> = (catalog.candidates.iter())
             .filter(|c| !budgeted || self.countable(c))
             .collect();
@@ -816,8 +816,8 @@ impl Recommender {
     }
 
     /// The routing model as it stands, for the dashboard.
-    pub async fn status(&self) -> RecommendedStatus {
-        let (built, catalog) = self.catalog().await;
+    pub fn status(&self) -> RecommendedStatus {
+        let (built, catalog) = self.catalog();
         let now = SystemTime::now();
         let tokens = self.0.tokens.load(Atomic::Relaxed);
         let ordered = order(&catalog.candidates, |c| self.usability(c, now), tokens);
@@ -887,15 +887,19 @@ impl Recommender {
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
-    /// old, or a minute while a provider's model list or the benchmarks are missing. The
-    /// first one is waited for.
-    async fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
-        let build = |_| {
-            let this = self.clone();
-            async move { this.build().await }
+    /// old, or a minute while a provider's model list or the benchmarks are missing.
+    fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
+        let latest = self.0.catalog.get(|_| self.clone().build());
+        let unbuilt = || Catalog {
+            errors: vec!["the candidates are not worked out yet".into()],
+            ..Catalog::default()
         };
-        let latest = self.0.catalog.wait(build, BUILD).await;
-        (latest.value).map_or_else(|| (None, Arc::default()), |(at, catalog)| (Some(at), catalog))
+        (latest.value).map_or_else(|| (None, Arc::new(unbuilt())), |(at, catalog)| (Some(at), catalog))
+    }
+
+    /// Waits up to a minute for the first catalog, as at start.
+    pub(crate) async fn ready(&self) {
+        self.0.catalog.wait(|_| self.clone().build(), BUILD).await;
     }
 
     /// Why the catalog lacks what it could have: what its build could not read, and the
@@ -907,8 +911,9 @@ impl Recommender {
         catalog.errors.iter().cloned().chain(failed).collect()
     }
 
-    /// Works out the candidates from each provider's model list and prices.
-    async fn build(&self) -> Fetch<Arc<Catalog>> {
+    /// Works out the candidates from each provider's model list and prices, waiting for
+    /// those that have not come yet.
+    async fn build(self) -> Fetch<Arc<Catalog>> {
         let Shared {
             prices,
             models,
@@ -917,7 +922,7 @@ impl Recommender {
         } = &self.0.shared;
         let lists = join_all(self.0.providers.iter().map(|p| async move {
             prices.fetched().ready(p).await;
-            models.get(p).await.value.map(|(_, list)| list)
+            models.wait(p).await.value.map(|(_, list)| list)
         }))
         .await;
         let benchmarks = benchmarks.status().await;

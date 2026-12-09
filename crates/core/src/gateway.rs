@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
@@ -177,7 +177,8 @@ pub enum StartError {
 
 impl Gateway {
     /// Sets up the providers and clients of `config`, reading their secrets and
-    /// creating missing client keys, and reads what the store kept for them.
+    /// creating missing client keys, and reads what the store kept for them and fetches
+    /// what it did not.
     pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, StartError> {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
@@ -259,7 +260,7 @@ impl Gateway {
             true => Some(Secrets::load(store.clone()).await?),
             false => None,
         };
-        Ok(Self {
+        let gateway = Self {
             providers,
             aliases: aliases(config)?,
             clients: clients(config)?,
@@ -275,7 +276,21 @@ impl Gateway {
             benchmarks: shared.map(|shared| shared.benchmarks),
             routers,
             prices,
-        })
+        };
+        gateway.fetch().await;
+        Ok(gateway)
+    }
+
+    /// Fetches what requests read once it is due, and waits for what the store did not
+    /// keep: the providers' model lists, price lists and limits, up to 10 seconds, and the
+    /// routing models' first candidates, up to a minute. Requests never wait for a fetch.
+    async fn fetch(&self) {
+        let providers = self.providers.values().map(|provider| {
+            let lists = join(self.models.wait(provider), self.prices.fetched().ready(provider));
+            join(lists, self.quotas.ready(provider))
+        });
+        let routers = self.routers.iter().map(Recommender::ready);
+        join(join_all(providers), join_all(routers)).await;
     }
 
     /// The providers to try for a requested model, with the providers' model names: an
@@ -302,18 +317,18 @@ impl Gateway {
     }
 
     /// The targets of a model other than a routing model, each with what its model lacks.
-    async fn targets(&self, model: &str) -> Result<Vec<Target>, Error> {
+    fn targets(&self, model: &str) -> Result<Vec<Target>, Error> {
         let mut targets = self.route(model)?;
         for target in &mut targets {
-            target.lacks = self.offer(&target.provider, &target.model).await.lacks;
+            target.lacks = self.offer(&target.provider, &target.model).lacks;
         }
         Ok(targets)
     }
 
     /// What a provider's model list says about its model, with what the configuration
     /// says the model lacks.
-    async fn offer(&self, provider: &Arc<Provider>, model: &str) -> Offer {
-        let latest = self.models.get(provider).await.value;
+    fn offer(&self, provider: &Provider, model: &str) -> Offer {
+        let latest = self.models.get(provider).value;
         let listed = latest
             .as_ref()
             .and_then(|(_, list)| list.iter().find(|m| m.id == model));
@@ -321,8 +336,8 @@ impl Gateway {
     }
 
     /// Names in a model's entry in the model list the input that some of its targets take.
-    async fn describe(&self, model: &mut Model) {
-        if let Ok(targets) = self.targets(&model.id).await {
+    fn describe(&self, model: &mut Model) {
+        if let Ok(targets) = self.targets(&model.id) {
             advertise(model, &targets.iter().map(Target::capabilities).collect::<Vec<_>>());
         }
     }
@@ -726,9 +741,9 @@ impl<E: Emulate> Generate<E> for Gateway {
                 Some(router) => {
                     let asked = request.take_reasoning();
                     let budgeted = self.budgeted(caller.as_deref());
-                    (router.route(&request, asked.clone().flatten(), budgeted).await?, asked)
+                    (router.route(&request, asked.clone().flatten(), budgeted)?, asked)
                 }
-                None => (self.targets(&model).await?, None),
+                None => (self.targets(&model)?, None),
             };
             let (pace, hidden) = self.prepare(caller.as_deref(), &model, &targets, &mut request).await?;
             Ok((targets, asked, pace, hidden))
@@ -752,7 +767,6 @@ impl<E: Emulate> Generate<E> for Gateway {
         let media = media(&request);
         while let Some(next) = targets.next() {
             let target = next.name();
-            self.prices.fetched().ready(&next.provider).await;
             let pricing = self.prices.pricing(&next.provider, &next.model);
             let uncounted = self.uncounted(caller.as_deref(), &model, &next, &pricing);
             let Target {
@@ -1154,21 +1168,15 @@ impl Service for Gateway {
     }
 
     async fn models(&self, caller: Self::Caller) -> Result<ModelList, Error> {
-        // A client that may use only the routing models sees no name from the providers'
-        // lists.
-        let routing_only = caller.as_ref().is_some_and(|c| {
-            !c.internal && (c.models.iter().flat_map(|p| p.split('|'))).all(|p| p.starts_with("slopfarm/"))
-        });
-        let providers = self.providers.values().filter(|_| !routing_only);
-        let listed = join_all(providers.map(|provider| async move {
-            let models = self.models.get(provider).await.value.map(|(_, models)| models);
-            let models = models.unwrap_or_default();
-            (models.iter())
-                .map(|model| entry(provider, model, format!("{}/{}", provider.name, model.id)))
-                .collect::<Vec<_>>()
-        }))
-        .await;
-        let listed: Vec<_> = listed.into_iter().flatten().collect();
+        let listed: Vec<_> = (self.providers.values())
+            .flat_map(|provider| {
+                let models = self.models.get(provider).value.map(|(_, models)| models);
+                let models = models.unwrap_or_default();
+                (models.iter())
+                    .map(|model| entry(provider, model, format!("{}/{}", provider.name, model.id)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         // An alias with a `*` lists the models of its first target with a `*`.
         let expanded = self
             .aliases
@@ -1193,8 +1201,8 @@ impl Service for Gateway {
         let mut aliases: Vec<_> = (expanded.chain(named))
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
-        join_all(aliases.iter_mut().map(|alias| self.describe(alias))).await;
-        let routers = join_all(self.routers.iter().map(Recommender::listed)).await;
+        aliases.iter_mut().for_each(|alias| self.describe(alias));
+        let routers = self.routers.iter().map(Recommender::listed);
         let aliases = aliases.into_iter().chain(routers);
         // Internal clients also see each provider's models under `internal/`.
         let internal = caller.as_ref().is_some_and(|c| c.internal);
@@ -1237,13 +1245,13 @@ impl Service for Gateway {
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
         permit(caller.as_ref(), &id)?;
         if let Some(router) = self.router(&id) {
-            return Ok(router.listed().await);
+            return Ok(router.listed());
         }
         let mut model = match self.aliases.contains_key(&id) {
             true => Model::new(id, "slopfarm"),
             false => {
                 let target = self.route(&id)?.swap_remove(0);
-                let latest = self.models.get(&target.provider).await;
+                let latest = self.models.get(&target.provider);
                 let Some((_, models)) = latest.value else {
                     let why = latest.error.unwrap_or_else(|| "it has not come yet".into());
                     return Err(Error::bad_gateway(format!(
@@ -1255,7 +1263,7 @@ impl Service for Gateway {
                 entry(&target.provider, found.ok_or_else(|| model_not_found(&id))?, id)
             }
         };
-        self.describe(&mut model).await;
+        self.describe(&mut model);
         Ok(model)
     }
 

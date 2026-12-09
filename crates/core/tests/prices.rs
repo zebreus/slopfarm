@@ -175,11 +175,11 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     }
 }
 
-/// A routing model waits for the price list of a provider it routes to, so that the
-/// model counts at its price from the first request on, also after a restart, while a
-/// budget counts it.
+/// At start, slopfarm waits for the price list of a provider that a routing model routes
+/// to, so that the model counts at its price from the first request on, also after a
+/// restart, while a budget counts it.
 #[tokio::test]
-async fn a_routing_model_waits_for_the_price_list() {
+async fn a_routing_model_counts_the_price_list_from_the_start() {
     let fetches = Arc::new(AtomicU32::new(0));
     let lux = serve(openlux(false, fetches.clone())).await;
     let terra = benchmark("GPT-6.1 Terra", "gpt-6-1-terra", 60.0, 1.0, (1.0, 5.0));
@@ -210,6 +210,6 @@ async fn a_routing_model_waits_for_the_price_list() {
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(fetches.load(Ordering::Relaxed), 1);
     // It expects answers as long as those in the journal: 8 tokens.
-    let status = again.router("slopfarm/recommended-option").status().await;
+    let status = again.router("slopfarm/recommended-option").status();
     assert_eq!(status.candidates[0].candidate.answer, 8.0);
 }

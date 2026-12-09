@@ -14,7 +14,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, sse, text};
+use common::{
+    Setup, age_model_lists, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, sse, text,
+};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -342,7 +344,7 @@ async fn a_used_up_account_leaves_the_other() {
     let accounts: Vec<_> = got(&setup.mock).into_iter().map(|(account, ..)| account).collect();
     assert_eq!(accounts, ["go-2"; 6]);
 
-    let status = setup.router(RECOMMENDED).status().await;
+    let status = setup.router(RECOMMENDED).status();
     let states: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
@@ -491,7 +493,7 @@ async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
     let prices = "[prices]\n\"plain/*\" = { input = 0.8, output = 3.1 }";
     let setup = plain(&format!("lacks = [\"reasoning_effort\"]\n{prices}")).await;
     // Kimi, measured at max only, cannot run there.
-    let status = setup.router(RECOMMENDED).status().await;
+    let status = setup.router(RECOMMENDED).status();
     let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
     assert_eq!(targets, ["plain/minimax-m4"]);
     for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
@@ -564,30 +566,17 @@ async fn at_start_the_model_lists_stored_last_count() {
         )
     };
     let candidates = |setup: &Setup<Seen>| {
-        let recommended = setup.router(RECOMMENDED).clone();
-        async move {
-            let status = recommended.status().await;
-            let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
-            (targets, status.errors)
-        }
+        let status = setup.router(RECOMMENDED).status();
+        let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+        (targets, status.errors)
     };
     let first = Setup::new(seen.clone(), dir.clone(), &format!("{aa}{}", account("go-1", &go))).await;
-    let (fetched, errors) = candidates(&first).await;
+    let (fetched, errors) = candidates(&first);
     assert_eq!(fetched, ["go-1/kimi-k3.1-pro", "go-1/minimax-m4"]);
     assert!(errors.is_empty(), "{errors:?}");
     // An hour later, the stored list is due to be fetched again.
-    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    let millis = hour_ago.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     first.records().await;
-    let db = turso::Builder::new_local(dir.join("journal.db").to_str().unwrap())
-        .build()
-        .await
-        .unwrap();
-    (db.connect().unwrap())
-        .execute("UPDATE model_lists SET fetched = ?1", (millis,))
-        .await
-        .unwrap();
-    drop(db);
+    age_model_lists(&dir).await;
 
     // Started again while the first account cannot be reached, and with a second one: the
     // candidates are those of the list stored last at once, and those of the second
@@ -599,7 +588,7 @@ async fn at_start_the_model_lists_stored_last_count() {
         account("go-2", &go)
     );
     let again = Setup::new(seen, dir, &two).await;
-    let (mut targets, _) = candidates(&again).await;
+    let (mut targets, _) = candidates(&again);
     targets.sort();
     let fetched: Vec<_> = (["go-1", "go-2"].iter())
         .flat_map(|account| ["kimi-k3.1-pro", "minimax-m4"].map(|model| format!("{account}/{model}")))
@@ -607,7 +596,7 @@ async fn at_start_the_model_lists_stored_last_count() {
     assert_eq!(targets, fetched);
     let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let (targets, errors) = candidates(&again).await;
+            let (targets, errors) = candidates(&again);
             if !errors.is_empty() {
                 break (targets, errors);
             }
@@ -636,9 +625,6 @@ async fn a_model_list_is_fetched_once_for_all() {
         "#
     );
     let setup = Setup::new(seen, dir, &config).await;
-    for name in [RECOMMENDED, SKIP_REFUSALS] {
-        setup.router(name).status().await;
-    }
     for _ in 0..2 {
         assert!(setup.model_ids(None).await.contains(&"paid/kimi-k3.1-pro".to_owned()));
     }
@@ -819,7 +805,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     // Its answer counts at its own list price, not GLM-5.3's: 1,000 tokens in at 3.9 USD
     // a million and 100 out at 6.5.
     assert!((costs[1] - 0.00455).abs() < 1e-12, "{costs:?}");
-    let status = setup.router(SKIP_REFUSALS).status().await;
+    let status = setup.router(SKIP_REFUSALS).status();
     let rated: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
@@ -843,7 +829,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         (RECOMMENDED, "go-1/kimi-k3.1-pro"),
         (SKIP_REFUSALS, "ablitron/ablitron-pro"),
     ] {
-        let status = setup.router(name).status().await;
+        let status = setup.router(name).status();
         let kept: Vec<_> = (status.candidates.iter())
             .filter(|c| c.conversations > 0)
             .map(|c| (c.candidate.target(), c.conversations))
@@ -852,8 +838,8 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
     }
     assert_eq!(
         lists.load(Ordering::Relaxed),
-        0,
-        "the list of a provider in no routing model is not fetched"
+        1,
+        "the list of a provider in no routing model is fetched at start only"
     );
     let ids = setup.model_ids(None).await;
     assert!(ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&SKIP_REFUSALS.to_owned()));
@@ -864,7 +850,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
 /// internal client also every `internal/` name.
 #[tokio::test]
 async fn clients_use_the_routing_models_unless_granted_more() {
-    let (setup, lists) = routing_models(
+    let (setup, _) = routing_models(
         "[aliases]\nfast = \"go-1/minimax-m4\"\n\
          [clients.agent]\nkey_file = \"$DIR/agent\"\n\
          [clients.me]\nkey_file = \"$DIR/me\"\ninternal = true\n\
@@ -899,7 +885,6 @@ async fn clients_use_the_routing_models_unless_granted_more() {
         setup.model_ids(Some(&setup.key("agent"))).await,
         [SKIP_REFUSALS, RECOMMENDED]
     );
-    assert_eq!(lists.load(Ordering::Relaxed), 0, "which needs no provider's model list");
     assert_eq!(setup.model_ids(Some(&setup.key("narrow"))).await, ["fast", RECOMMENDED]);
     let ids = setup.model_ids(Some(&setup.key("me"))).await;
     assert!(ids.contains(&direct.to_owned()), "{ids:?}");

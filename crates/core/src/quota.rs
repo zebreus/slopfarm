@@ -105,6 +105,14 @@ impl Quotas {
         }
     }
 
+    /// Fetches the provider's limits if they are not current, and waits up to 10 seconds
+    /// for them while there are none.
+    pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
+        if let Some(limits) = self.limits.get(&provider.name) {
+            limits.wait(|_| fetch(provider.clone()), WAIT).await;
+        }
+    }
+
     /// The provider's limits for the model that have not reset since they were last
     /// fetched. Fetches them in the background when they are not current.
     fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
@@ -198,7 +206,7 @@ impl Quotas {
             if let Some((_, windows)) = &windows {
                 let stated = windows.iter().any(|window| window.holds.is_some());
                 let listed = match stated {
-                    true => self.models.get(provider).await.value.map(|(_, models)| models),
+                    true => self.models.get(provider).value.map(|(_, models)| models),
                     false => None,
                 };
                 models = left(provider, windows, &listed.unwrap_or_default());

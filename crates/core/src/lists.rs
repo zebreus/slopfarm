@@ -1,10 +1,10 @@
 //! The lists that providers publish for their keys: their models and, for some, their
-//! prices. A list is fetched when it is first needed, which waits for it, and again in
-//! the background once it is 10 minutes old; a failed fetch keeps the list from before
-//! and is tried again after a minute. The store keeps each list as fetched last, so that
-//! it is there at start.
+//! prices. A list is fetched at start unless the store kept it, and again in the
+//! background once it is 10 minutes old and read; a failed fetch keeps the list from
+//! before and is tried again after a minute. The store keeps each list as fetched last.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -64,32 +64,41 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         }
     }
 
-    /// The provider's list as fetched last. Fetches it when it is due, and waits for it
-    /// while there is none.
-    pub(crate) async fn get(&self, provider: &Arc<Provider>) -> Latest<Arc<T>> {
+    /// The provider's list as fetched last. Fetches it in the background when it is due.
+    pub(crate) fn get(&self, provider: &Provider) -> Latest<Arc<T>> {
         let Some(list) = self.lists.get(&provider.name) else {
             return Latest::default();
         };
-        let fetch = |_| {
-            let fetching = (self.fetch)(provider.client.get());
-            let (table, store, name) = (self.table, self.store.clone(), provider.name.clone());
-            async move {
-                let fetched = fetching.await.map_err(|e| e.to_string());
-                match &fetched {
-                    Ok(list) => {
-                        if let Err(error) = store.save_list(table, &name, SystemTime::now(), list).await {
-                            tracing::warn!(%error, provider = &*name, table, "cannot store the list");
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, provider = &*name, table, "cannot fetch the list"),
-                }
-                Fetch {
-                    next: if fetched.is_ok() { CURRENT } else { RETRY },
-                    value: fetched.map(Arc::new),
-                }
-            }
+        list.get(|_| self.fetch(provider))
+    }
+
+    /// Like [`get`](Self::get), but waits up to 10 seconds for the list while there is none.
+    pub(crate) async fn wait(&self, provider: &Provider) -> Latest<Arc<T>> {
+        let Some(list) = self.lists.get(&provider.name) else {
+            return Latest::default();
         };
-        list.wait(fetch, WAIT).await
+        list.wait(|_| self.fetch(provider), WAIT).await
+    }
+
+    /// Fetches the provider's list and stores it.
+    fn fetch(&self, provider: &Provider) -> impl Future<Output = Fetch<Arc<T>>> + Send + 'static {
+        let fetching = (self.fetch)(provider.client.get());
+        let (table, store, name) = (self.table, self.store.clone(), provider.name.clone());
+        async move {
+            let fetched = fetching.await.map_err(|e| e.to_string());
+            match &fetched {
+                Ok(list) => {
+                    if let Err(error) = store.save_list(table, &name, SystemTime::now(), list).await {
+                        tracing::warn!(%error, provider = &*name, table, "cannot store the list");
+                    }
+                }
+                Err(error) => tracing::warn!(%error, provider = &*name, table, "cannot fetch the list"),
+            }
+            Fetch {
+                next: if fetched.is_ok() { CURRENT } else { RETRY },
+                value: fetched.map(Arc::new),
+            }
+        }
     }
 
     /// The provider's list as fetched last, without fetching.

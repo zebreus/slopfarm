@@ -5,7 +5,9 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -14,14 +16,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, completion, json, serve, temp_dir};
+use common::{Setup, age_model_lists, completion, json, serve, temp_dir};
 
 /// The `<provider>/<model>` of each request that a provider answered.
 type Seen = Arc<Mutex<Vec<String>>>;
 
 /// OpenRouter with a model that takes text only, one that takes images, and one that its
-/// list says takes images but whose endpoints turn them away.
-fn openrouter(seen: Seen) -> Router {
+/// list says takes images but whose endpoints turn them away. It answers for its list
+/// once; later requests for it stall. `lists` counts them all.
+fn openrouter(seen: Seen, lists: Arc<AtomicUsize>) -> Router {
     let model = |id: &str, input: Value| {
         json!({"id": id, "context_length": 100_000,
             "architecture": {"input_modalities": input, "output_modalities": ["text"], "tokenizer": "Other"}})
@@ -41,8 +44,14 @@ fn openrouter(seen: Seen) -> Router {
         seen.lock().unwrap().push(format!("router/{model}"));
         completion(&model, "ok", Value::Null)
     };
+    let list = move || async move {
+        if lists.fetch_add(1, Ordering::Relaxed) > 0 {
+            std::future::pending::<()>().await;
+        }
+        axum::Json(list)
+    };
     Router::new()
-        .route("/v1/models", get(move || async move { axum::Json(list) }))
+        .route("/v1/models", get(list))
         .route("/v1/chat/completions", post(chat))
 }
 
@@ -63,7 +72,7 @@ fn plain(seen: Seen) -> Router {
 /// `pro` takes no images.
 async fn setup() -> Setup<Seen> {
     let seen = Seen::default();
-    let router = serve(openrouter(seen.clone())).await;
+    let router = serve(openrouter(seen.clone(), Arc::default())).await;
     let plain = serve(plain(seen.clone())).await;
     let config = format!(
         r#"
@@ -132,6 +141,26 @@ async fn images_go_only_to_models_that_take_them() {
     // Without an attempt at a model that takes none.
     let journaled = journaled(setup).await;
     assert_eq!(journaled, [(200, 1), (200, 1), (200, 1), (400, 0), (400, 0), (400, 0)]);
+}
+
+/// Requests never wait for a model list: after a restart, they go by the list that the
+/// database kept, while that list, due again, is fetched in the background.
+#[tokio::test]
+async fn requests_go_by_the_kept_list_while_it_is_fetched_again() {
+    let (seen, lists) = (Seen::default(), Arc::new(AtomicUsize::new(0)));
+    let router = serve(openrouter(seen.clone(), lists.clone())).await;
+    let config = format!("[providers.router]\nbase_url = \"{router}\"\ndialect = \"openrouter\"");
+    let dir = temp_dir();
+    Setup::new(seen.clone(), dir.clone(), &config).await.records().await;
+    age_model_lists(&dir).await;
+
+    let started = Instant::now();
+    let setup = Setup::new(seen, dir, &config).await;
+    let response = ask(&setup, "router/lab/text", image()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST, "it takes no images");
+    assert_eq!(ask(&setup, "router/lab/vision", image()).await.status(), StatusCode::OK);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert_eq!(lists.load(Ordering::Relaxed), 2, "the list is fetched again and stalls");
 }
 
 #[tokio::test]

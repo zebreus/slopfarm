@@ -33,12 +33,13 @@ curl http://127.0.0.1:8484/v1/chat/completions \
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
-  models of every provider that the client may use. Each provider's list is fetched again
-  in the background once it is 10 minutes old, and the database keeps it as fetched last.
-  Each entry names the input that slopfarm passes on to the model as OpenRouter's list
-  does, in `architecture.input_modalities`: `text`, and `image`, `audio` and `file` where
-  the model takes them. An alias or a routing model takes what some of its models take;
-  after a start, the list waits up to a minute for the routing models' candidates. A
+  models of every provider that the client may use. slopfarm fetches each provider's
+  list at start, unless the database kept it, and waits up to 10 seconds for it; then
+  again in the background once it is 10 minutes old. The database keeps it as fetched
+  last. Requests never wait for a list: they go by the one that came last. Each entry
+  names the input that slopfarm passes on to the model as OpenRouter's list does, in
+  `architecture.input_modalities`: `text`, and `image`, `audio` and `file` where the
+  model takes them. An alias or a routing model takes what some of its models take. A
   provider's model keeps what the provider lists, with `context_length` where the list
   states the context in another way, such as OpenCode Go's.
 - `GET /v1/quotas`: what the client's key may still use: the key's name and expiry, and
@@ -276,8 +277,8 @@ that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
 price that the provider publishes. OpenLux publishes the prices for a key: slopfarm
-fetches them at the first request, which waits for them up to 10 seconds, and again
-every 10 minutes while OpenLux is used, and counts each model at the dearest of the
+fetches them at start, waiting up to 10 seconds for them, and again every 10 minutes
+while OpenLux is used, and counts each model at the dearest of the
 key's groups that serve it (see [docs/providers.md](docs/providers.md)). The database
 keeps the list as it was fetched last, so that after a restart the prices count at
 once. For
@@ -320,8 +321,9 @@ A streamed answer's headers leave out what it costs, which is not known yet.
 Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
 monthly allowance, MiniMax and Ablitron the windows of a plan, OpenRouter the key's
 budget and its free-model requests per day, and OpenLux what the key spent, of its limit
-if it has one. slopfarm reads them at most once a minute, and again after a provider
-refused a request, so they also count what was used outside slopfarm. A target whose
+if it has one. slopfarm reads them at start, waiting up to 10 seconds for them, then at
+most once a minute, and again after a provider refused a request, so they also count
+what was used outside slopfarm. Requests never wait for them. A target whose
 provider reports its limit for the model used up is skipped like one past its budget; a
 request for that model alone gets `429` with `code: "quota_exceeded"` and a
 `Retry-After` for when the limit resets; its message names the limit as one of the model
@@ -504,9 +506,10 @@ Larger inputs, at four characters a token and 1,600 tokens an image, audio or fi
 part, get `400` with `code:
 "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
-again every 10 minutes, and after a minute while a list is missing. At start, the routing
-model answers at once from the lists that the database kept, and waits only for a list it
-has none of; a list that cannot be fetched counts as the one fetched last. The dashboard shows each routing model:
+again every 10 minutes, and after a minute while a list is missing. At start, slopfarm
+works out the candidates from the lists and benchmarks that the database kept, and waits
+only for those it has none of, up to a minute; a list that cannot be fetched counts as
+the one fetched last. Requests never wait for them. The dashboard shows each routing model:
 how much it is used, by the targets that answered, with their token shares, their speed,
 what the requests cost and what they counted against its budgets, and every candidate in
 the order for a request with the input of the latest: the effort and benchmark of its

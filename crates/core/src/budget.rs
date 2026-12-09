@@ -330,7 +330,8 @@ impl Ledger {
         (self.limits.iter())
             .map(|(text, window, limit)| {
                 let recent = || spent.iter().filter(|(at, _)| *at + *window > now);
-                let total: f64 = recent().map(|(_, cost)| cost).sum();
+                // From +0.0: a sum of no floats is -0.0, which consumers would see.
+                let total = recent().fold(0.0, |total, (_, cost)| total + cost);
                 // More is free once enough of the oldest costs age out: any cost while money
                 // is left, else enough to get below the limit.
                 let mut remaining = total;
@@ -674,6 +675,7 @@ mod tests {
             chars_per_second: Some(50.0),
         };
         assert_eq!(limits(t0), [whole]);
+        assert!(limits(t0)[0].used.is_sign_positive(), "not -0.0");
         budgets.charge(Layer::Downstream, "smart", at(0), 0.2);
         budgets.charge(Layer::Downstream, "smart", at(10), 0.4);
         let limit = &limits(at(20))[0];
