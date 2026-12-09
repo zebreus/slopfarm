@@ -32,6 +32,9 @@ pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> 
     /// How many choices the consumer asked for.
     fn choices(&self) -> u32;
 
+    /// The seed: each copy that stands in for one of several choices gets its own.
+    fn seed_mut(&mut self) -> &mut Option<i64>;
+
     /// What the request asks of the model, for its trace.
     fn settings(&self) -> Settings;
 
@@ -124,6 +127,12 @@ pub(crate) fn plan<E: Emulate>(
     let mut adapted = request.clone();
     adapted.adapt(capabilities, &mut plan);
     let upstream_streams = plan.upstream_streams(stream);
+    // Usage at the end of a stream is lost only where the provider streams: a whole answer
+    // has its usage.
+    let usage = adapted.stream_options_mut().take_if(|_| lacks(Feature::StreamUsage));
+    if usage.and_then(|o| o.include_usage) == Some(true) && upstream_streams {
+        plan.ignored.push(Feature::StreamUsage);
+    }
     match capabilities.first_missing(adapted.features_when(upstream_streams)) {
         Some(feature) => Err(feature),
         None => Ok((Some(adapted), plan)),
@@ -152,6 +161,10 @@ fn stop_list(stop: Option<Stop>) -> Vec<String> {
 impl Emulate for ChatRequest {
     fn choices(&self) -> u32 {
         self.n.unwrap_or(1).max(1)
+    }
+
+    fn seed_mut(&mut self) -> &mut Option<i64> {
+        &mut self.seed
     }
 
     fn settings(&self) -> Settings {
@@ -215,9 +228,6 @@ impl Emulate for ChatRequest {
         }
         if lacks(Stop) {
             plan.stops = stop_list(self.stop.take());
-        }
-        if lacks(StreamUsage) && self.stream_options.take().and_then(|o| o.include_usage) == Some(true) {
-            plan.ignored.push(StreamUsage);
         }
         if lacks(ParallelToolCalls) {
             plan.single_tool_call = self.parallel_tool_calls.take() == Some(false);
@@ -305,15 +315,12 @@ impl Emulate for ChatRequest {
 fn allow_tools(request: &mut ChatRequest) {
     match request.tool_choice.take() {
         Some(ToolChoice::Named(NamedToolChoice::AllowedTools { allowed_tools, .. })) => {
-            let allowed: Vec<&str> = allowed_tools
-                .tools
-                .iter()
-                .filter_map(|t| t["function"]["name"].as_str())
+            // Each names a tool under its kind, as `{"type": "custom", "custom": {"name"}}`.
+            let allowed: Vec<&str> = (allowed_tools.tools.iter())
+                .filter_map(|t| t[t["type"].as_str()?]["name"].as_str())
                 .collect();
             if let Some(tools) = &mut request.tools {
-                tools.retain(
-                    |tool| matches!(tool, Tool::Function { function, .. } if allowed.contains(&function.name.as_str())),
-                );
+                tools.retain(|tool| tool.name().is_some_and(|name| allowed.contains(&name)));
             }
             request.tool_choice = Some(ToolChoice::Mode(allowed_tools.mode));
         }
@@ -384,6 +391,10 @@ impl Emulate for CompletionRequest {
         self.n.unwrap_or(1).max(1)
     }
 
+    fn seed_mut(&mut self) -> &mut Option<i64> {
+        &mut self.seed
+    }
+
     fn settings(&self) -> Settings {
         Settings {
             max_tokens: self.max_tokens,
@@ -417,9 +428,6 @@ impl Emulate for CompletionRequest {
         }
         if lacks(Stop) {
             plan.stops = stop_list(self.stop.take());
-        }
-        if lacks(StreamUsage) && self.stream_options.take().and_then(|o| o.include_usage) == Some(true) {
-            plan.ignored.push(StreamUsage);
         }
         let (s, p) = (&mut *self, &mut *plan);
         drop_hint(capabilities, p, Seed, s.seed.is_some(), || s.seed = None);
@@ -1001,6 +1009,26 @@ mod tests {
             assert_eq!(spelled.take_reasoning(), Some(effort), "{body}");
             assert!(spelled.extra.is_empty(), "{body}");
         }
+    }
+
+    #[test]
+    fn allowed_tools_keep_the_tools_they_name_of_every_kind() {
+        let (f, g) = (
+            json!({"type": "function", "function": {"name": "f"}}),
+            json!({"type": "function", "function": {"name": "g"}}),
+        );
+        let (c, d) = (
+            json!({"type": "custom", "custom": {"name": "c"}}),
+            json!({"type": "custom", "custom": {"name": "d"}}),
+        );
+        let mut request: ChatRequest = serde_json::from_value(json!({
+            "model": "m", "messages": [], "tools": [f, g, c, d],
+            "tool_choice": {"type": "allowed_tools", "allowed_tools": {"mode": "required", "tools": [f, c]}},
+        }))
+        .unwrap();
+        allow_tools(&mut request);
+        assert_eq!(serde_json::to_value(&request.tools).unwrap(), json!([f, c]));
+        assert_eq!(serde_json::to_value(&request.tool_choice).unwrap(), json!("required"));
     }
 
     #[test]

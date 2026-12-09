@@ -627,6 +627,15 @@ impl Tool {
             extra: Extra::new(),
         }
     }
+
+    /// The name that the model calls it by, if this crate knows its kind.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Function { function, .. } => Some(&function.name),
+            Self::Custom { custom, .. } => Some(&custom.name),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 /// A function that the model can call.

@@ -87,14 +87,14 @@ providers and routers, and gives consumers the whole API anyway. It emulates wha
 provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
 deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
 the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
-with `unsupported_feature`, or tries the next provider of an alias. A model may lack more
-than its provider, such as images, audio or files. The model lists of OpenRouter,
+with `unsupported_feature`, or tries the next provider of an alias. A model may lack
+more than its provider, such as images, audio or files. The model lists of OpenRouter,
 OpenCode, Vercel, Requesty and Mistral say what each model takes; for other models, the
 configuration says it. slopfarm sends such input only to models that take it, whatever
-name the consumer uses. For `n`, it sends
-copies of the request; when one fails, the copies that answered still count against
-budgets, for the target they went to.
-[docs/providers.md](docs/providers.md) has the details and the sources.
+name the consumer uses. For `n`, it sends copies of the request, each with its own seed
+if the request has one; when one fails, the copies that answered still count against
+budgets, for the target they went to. [docs/providers.md](docs/providers.md) has the
+details and the sources.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,

@@ -774,7 +774,6 @@ impl<E: Emulate> Generate<E> for Gateway {
         let (fresh, cooling): (Vec<_>, Vec<_>) = (targets.into_iter()).partition(|target| cooldown(target).is_none());
         let soonest = cooling.into_iter().min_by_key(cooldown);
         let mut targets = fresh.into_iter().chain(soonest).peekable();
-        let media = media(&request);
         while let Some(next) = targets.next() {
             let target = next.name();
             let pricing = self.prices.pricing(&next.provider, &next.model);
@@ -787,22 +786,19 @@ impl<E: Emulate> Generate<E> for Gateway {
             } = next;
             let provider = &provider;
             let capabilities = provider.capabilities(&lacks);
-            // A target whose model cannot take the request's media is skipped, as is one past
-            // its budget, past a limit that its provider reports, or whose cost a budget would
-            // count but its provider's price list does not tell.
-            let lacked = capabilities.first_missing(media.iter().copied());
-            let past = (lacked.map(|feature| unsupported(&format!("the model {target}"), feature))).or_else(|| {
-                match (self.budgets).admit([(Layer::Upstream, target.as_str())], SystemTime::now()) {
-                    Err(exceeded) => Some(over_budget(&model, &exceeded)),
-                    Ok(()) if uncounted => {
-                        let why = self.prices.fetched().missing(&provider.name);
-                        Some(unpriced(&model, &target, &why))
-                    }
-                    Ok(()) => (self.quotas)
-                        .used_up(provider, &upstream_model)
-                        .map(|window| quota_used_up(&model, &window)),
+            // A target past its budget is skipped, as is one past a limit that its provider
+            // reports, or whose cost a budget would count but its provider's price list does
+            // not tell.
+            let past = match (self.budgets).admit([(Layer::Upstream, target.as_str())], SystemTime::now()) {
+                Err(exceeded) => Some(over_budget(&model, &exceeded)),
+                Ok(()) if uncounted => {
+                    let why = self.prices.fetched().missing(&provider.name);
+                    Some(unpriced(&model, &target, &why))
                 }
-            });
+                Ok(()) => (self.quotas)
+                    .used_up(provider, &upstream_model)
+                    .map(|window| quota_used_up(&model, &window)),
+            };
             if let Some(error) = past {
                 if targets.peek().is_none() {
                     ticket.finish(Err(&error));
@@ -822,19 +818,14 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
                 _ => None,
             };
-            let watching = self.quotas.watch(&provider.name, &upstream_model);
-            let tape = ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching);
-            *request.model_mut() = upstream_model;
+            request.model_mut().clone_from(&upstream_model);
             request.stream_options_mut().clone_from(&stream_options);
+            let start = |ticket: &mut Ticket| {
+                let watching = self.quotas.watch(&provider.name, &upstream_model);
+                ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching)
+            };
             let error = match self
-                .attempt(
-                    provider,
-                    &capabilities,
-                    &mut request,
-                    stream,
-                    tape.as_ref(),
-                    &mut ticket,
-                )
+                .attempt(provider, &capabilities, &mut request, stream, &mut ticket, start)
                 .await
             {
                 Ok((produced, mut ignored)) => {
@@ -1056,16 +1047,17 @@ impl Gateway {
         Ok(())
     }
 
-    /// Serves a request with one target, emulating what the target lacks. Returns the
-    /// answer and the hints that were left out.
+    /// Serves a request with one target, emulating what the target lacks; `start` begins
+    /// the attempt once the request is ready to go. Returns the answer and the hints that
+    /// were left out.
     async fn attempt<E: Emulate>(
         &self,
         provider: &Provider,
         capabilities: &Capabilities,
         request: &mut E,
         stream: bool,
-        tape: Option<&Tape>,
         ticket: &mut Ticket,
+        start: impl FnOnce(&mut Ticket) -> Option<Tape>,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
         if capabilities.supports(Feature::Images) && !capabilities.supports(Feature::RemoteImages) {
             self.inline_images(request).await?;
@@ -1077,6 +1069,8 @@ impl Gateway {
             Some(adapted) => adapted,
             None => request,
         };
+        let tape = start(ticket);
+        let tape = tape.as_ref();
         let upstream_streams = plan.upstream_streams(stream);
         ticket.sends(target.settings(), choices, upstream_streams);
         // A stream ends with the usage, to record it; it is hidden again if the consumer
@@ -1087,8 +1081,12 @@ impl Gateway {
         }
 
         let produced = if plan.copies > 1 {
-            let copies = join_all((0..plan.copies).map(|_| {
+            let copies = join_all((0..plan.copies).map(|i| {
                 let mut copy = target.clone();
+                // Copies with one seed would answer alike.
+                if let Some(seed) = copy.seed_mut() {
+                    *seed = seed.wrapping_add(i.into());
+                }
                 async move { call(provider, &mut copy, upstream_streams, tape).await }
             }))
             .await;

@@ -160,6 +160,21 @@ async fn streams_from_a_provider_without_streaming() {
     assert!(setup.mock.seen.last().1.get("stream").is_none());
 }
 
+/// A whole answer has its usage, so a stream made of one ends with it, also where the
+/// provider's own streams would not.
+#[tokio::test]
+async fn usage_ends_a_stream_made_of_a_whole_answer() {
+    let setup = setup(&["streaming", "stream_usage"], "", "").await;
+    let body = request(
+        "say",
+        json!({"stream": true, "stream_options": {"include_usage": true}}),
+    );
+    let response = setup.post(None, &body).await;
+    assert_eq!(response.headers().get("slopfarm-ignored"), None);
+    let events = events(response).await;
+    assert_eq!(events.last().unwrap()["usage"]["total_tokens"], 12);
+}
+
 #[tokio::test]
 async fn whole_answers_from_a_provider_that_only_streams() {
     let setup = setup(&["whole_answers"], "", "").await;
@@ -220,6 +235,13 @@ async fn several_choices_from_a_provider_with_one() {
     let refused = setup.post(None, &request("say", json!({"n": 129}))).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     assert_eq!(json(refused).await["error"]["param"], "n");
+
+    // Copies with one seed would answer alike, so each gets its own.
+    json_of(setup.post(None, &request("say", json!({"n": 3, "seed": 7}))).await).await;
+    let seen = setup.mock.seen.0.lock().unwrap();
+    let mut seeds: Vec<_> = seen.iter().filter_map(|(_, body)| body["seed"].as_i64()).collect();
+    seeds.sort_unstable();
+    assert_eq!(seeds, [7, 8, 9]);
 }
 
 #[tokio::test]
@@ -327,8 +349,10 @@ async fn what_cannot_be_emulated_is_refused_or_routed_elsewhere() {
     let body = json!({"model": "precise", "logprobs": true, "messages": [{"role": "user", "content": "hi"}]});
     let answer = json_of(setup.post(None, &body).await).await;
     assert_eq!(answer["choices"][0]["message"]["content"], "Hello END world");
+    // An attempt begins only once the request is ready to go.
     let records = setup.records().await;
-    assert_eq!((records[1].attempts, &*records[1].provider), (2, "full"));
+    let attempts: Vec<_> = records.iter().map(|r| (r.attempts, &*r.provider)).collect();
+    assert_eq!(attempts, [(0, ""), (1, "full")]);
 }
 
 #[tokio::test]

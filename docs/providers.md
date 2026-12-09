@@ -18,19 +18,19 @@ the request on the dashboard: slopfarm keeps the bodies for `keep_days_body` day
    nothing that needs a missing feature; it fails with `Error::Unsupported` instead.
 2. The gateway adapts each request first:
    - **Emulated exactly**: streams from whole answers and whole answers from streams,
-     `n` through parallel requests (usage added up), stop sequences cut by the gateway
-     (also across chunks), `parallel_tool_calls: false` by keeping the first call, the
-     deprecated `functions` through tools, `allowed_tools` by narrowing the tools,
-     `tool_choice` `auto` by leaving it out and `none` by leaving out the tools, image
-     URLs by fetching the images and sending them inline, the
-     `developer` role as `system`, text parts as one string, `json_object` through a
+     `n` through parallel requests, each with its own seed (usage added up), stop
+     sequences cut by the gateway (also across chunks), `parallel_tool_calls: false` by
+     keeping the first call, the deprecated `functions` through tools, `allowed_tools`
+     by narrowing the tools, `tool_choice` `auto` by leaving it out and `none` by
+     leaving out the tools, image URLs by fetching the images and sending them inline,
+     the `developer` role as `system`, text parts as one string, `json_object` through a
      JSON schema of any object, and `max_tokens` and `max_completion_tokens` for each
      other.
    - **Left out and reported**: hints that do not change what a correct answer is:
      `seed`, penalties, `temperature`/`top_p`, `reasoning_effort`, `verbosity`,
      `service_tier`, `prediction`, prompt caching, `user`/`safety_identifier`,
-     `metadata`, message names, `stream_options.include_usage`. The response header
-     `slopfarm-ignored` names them.
+     `metadata`, message names, and `stream_options.include_usage` where the provider
+     streams. The response header `slopfarm-ignored` names them.
    - **Refused**: everything else, such as `logprobs`, `logit_bias`, tools, images or a
      forced tool choice where the provider has no `tool_choice`: a 400 error with
      `code: "unsupported_feature"` and the feature in `param`. An alias with several
