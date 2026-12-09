@@ -172,6 +172,10 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
     fn has_choices(&self) -> bool;
     /// Why each choice that ended stopped, by the choice's index.
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)>;
+    /// The tier that processed the request, if the provider tells.
+    fn service_tier(&self) -> Option<&ServiceTier> {
+        None
+    }
 }
 
 /// Options for a streamed response.

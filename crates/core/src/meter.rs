@@ -185,8 +185,9 @@ impl Ticket {
 
     /// What an answer costs, and what it counts against the budgets of the model as
     /// requested and of the client: its cost, or for a free pick of the routing model its
-    /// list price.
-    fn costs(&self, usage: &Usage) -> (Option<f64>, Option<f64>) {
+    /// list price. The trace notes whether the provider reported the cost.
+    fn costs(&mut self, usage: &Usage) -> (Option<f64>, Option<f64>) {
+        self.trace.cost_reported(self.pricing.reported(usage));
         let cost = self.pricing.cost(usage);
         let listed = self.routed.as_ref().and_then(|routed| routed.price);
         (cost, listed.map_or(cost, |price| Some(price.estimate(usage))))

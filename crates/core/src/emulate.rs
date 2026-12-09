@@ -170,6 +170,7 @@ impl Emulate for ChatRequest {
                 Some(ResponseFormat::JsonObject { .. } | ResponseFormat::JsonSchema { .. }) => Some("json"),
                 _ => None,
             },
+            service_tier: self.service_tier.as_ref().map(ToString::to_string),
         }
     }
 

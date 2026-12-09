@@ -987,6 +987,9 @@ impl Reported for ChatCompletion {
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
     }
+    fn service_tier(&self) -> Option<&ServiceTier> {
+        self.service_tier.as_ref()
+    }
 }
 
 /// One generated answer.
@@ -1075,6 +1078,9 @@ impl Reported for ChatCompletionChunk {
     }
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
+    }
+    fn service_tier(&self) -> Option<&ServiceTier> {
+        self.service_tier.as_ref()
     }
 }
 

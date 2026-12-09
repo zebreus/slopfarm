@@ -1,9 +1,10 @@
-//! What the gateway reports to OpenTelemetry in the terms of the GenAI conventions: each
-//! request as a model server and each attempt as an inference client, in spans and metrics
-//! that share their attributes; the costs of attempts, and the budgets and the cooldowns
-//! when metrics are collected. The request's log line carries its trace. The Grafana
-//! dashboard queries the metrics and their attributes by their names in Prometheus. A
-//! binary of its own, since the instruments come from the global providers.
+//! What the gateway reports to OpenTelemetry in the terms of the GenAI conventions and of
+//! their proposals for costs and gateways: each request as a gateway and model server and
+//! each attempt as an inference client, in spans and metrics that share their attributes;
+//! the costs of attempts, and the budgets and the cooldowns when metrics are collected. The
+//! request's log line carries its trace. The Grafana dashboard queries the metrics and
+//! their attributes by their names in Prometheus. A binary of its own, since the
+//! instruments come from the global providers.
 
 mod common;
 
@@ -27,7 +28,7 @@ use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use common::{Setup, completion, json, minimax, serve, temp_dir, text};
+use common::{Setup, json, minimax, serve, temp_dir, text};
 
 #[tokio::test]
 async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
@@ -44,13 +45,12 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let _logging = (tracing_subscriber::registry())
         .with(OpenTelemetryTracingBridge::new(&loggers))
         .set_default();
-    let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000,
-        "prompt_tokens_details": {"cached_tokens": 200_000, "cache_write_tokens": 100_000},
-        "completion_tokens_details": {"reasoning_tokens": 300_000}});
-    let answer = move || {
-        let usage = usage.clone();
-        async move { completion("m", "hi", usage) }
-    };
+    let answer = json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m", "service_tier": "default",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}],
+        "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "total_tokens": 1_500_000,
+            "prompt_tokens_details": {"cached_tokens": 200_000, "cache_write_tokens": 100_000},
+            "completion_tokens_details": {"reasoning_tokens": 300_000}}});
+    let answer = move || async move { axum::Json(answer) };
     let mock = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
     let failing = || async { StatusCode::INTERNAL_SERVER_ERROR };
     let broken = serve(Router::new().route("/v1/chat/completions", post(failing))).await;
@@ -75,8 +75,8 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     // with the attributes of its span. Only the provider that answered has tokens and costs.
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
-    let served = "gen_ai.operation.name=chat gen_ai.provider.name=slopfarm gen_ai.request.model=smart \
-                   slopfarm.client=agent slopfarm.model=smart";
+    let served = "gen_ai.gateway.app.id=agent gen_ai.gateway.request.model=smart gen_ai.operation.name=chat \
+                  gen_ai.provider.name=slopfarm gen_ai.request.model=smart";
     assert_eq!(
         points(&exported, "gen_ai.server.request.duration"),
         [(served.into(), 1.0)]
@@ -84,12 +84,17 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let inference = |provider: &str, url: &str, rest: &str| {
         let port = url::Url::parse(url).unwrap().port().unwrap();
         sorted(&format!(
-            "gen_ai.operation.name=chat gen_ai.provider.name=openai gen_ai.request.model=m server.address=127.0.0.1 \
-             server.port={port} slopfarm.client=agent slopfarm.model=smart slopfarm.provider={provider} {rest}"
+            "gen_ai.gateway.app.id=agent gen_ai.gateway.request.model=smart gen_ai.operation.name=chat \
+             gen_ai.provider.name=openai gen_ai.request.model=m server.address=127.0.0.1 server.port={port} \
+             slopfarm.provider={provider} {rest}"
         ))
     };
     let failed = inference("broken", &broken, "error.type=500");
-    let answered = inference("mock", &mock, "gen_ai.response.model=m");
+    let answered = inference(
+        "mock",
+        &mock,
+        "gen_ai.response.model=m gen_ai.response.service_tier=default",
+    );
     let attempts = [(failed.clone(), 1.0), (answered.clone(), 1.0)];
     assert_eq!(points(&exported, "gen_ai.client.inference.duration"), attempts);
     let unknown = sorted(&format!("{answered} gen_ai.token.modality=unknown"));
@@ -106,7 +111,10 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     assert_eq!(reasoning, [(answered.clone(), 300_000.0)]);
     let operations = points(&exported, "gen_ai.client.inference.operation.output_tokens");
     assert_eq!(operations, [(answered.clone(), 1.0)]);
-    assert_eq!(points(&exported, "slopfarm.cost.usd"), [(answered.clone(), 2.0)]);
+    let priced = sorted(&format!(
+        "{answered} gen_ai.usage.cost.currency=USD gen_ai.usage.cost.source=local"
+    ));
+    assert_eq!(points(&exported, "gen_ai.client.operation.cost"), [(priced, 1.0)]);
     let budget = "slopfarm.budget.layer=downstream slopfarm.budget.name=smart slopfarm.window=1h".to_owned();
     assert_eq!(points(&exported, "slopfarm.budget.spent.usd"), [(budget.clone(), 2.0)]);
     assert_eq!(points(&exported, "slopfarm.budget.limit.usd"), [(budget, 10.0)]);
@@ -116,13 +124,15 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         "{cooling:?}"
     );
 
-    // The request's span has what the consumer asked and what its budgets count; each
-    // provider's span is an inference span, with what it cost.
+    // The request's span is the gateway's, with what the consumer asked and what its budgets
+    // count; each provider's span is an inference span, with what it cost. The choice of
+    // the attempt that failed ended in an error.
     let finished = spans.get_finished_spans().unwrap();
     let request = finished.iter().find(|span| span.span_kind == SpanKind::Server).unwrap();
     assert_eq!(request.name, "chat smart");
-    let attributes = "http.response.status_code=200 slopfarm.charged=2 slopfarm.client=agent slopfarm.model=smart \
-                      slopfarm.stream=false slopfarm.throttled=false";
+    let attributes = "gen_ai.gateway.app.id=agent gen_ai.gateway.name=slopfarm gen_ai.gateway.request.model=smart \
+                      gen_ai.gateway.streamed=false http.response.status_code=200 slopfarm.charged=2 \
+                      slopfarm.throttled=false";
     assert_eq!(label(request.attributes.iter()), attributes);
     let attempts: Vec<_> = (finished.iter())
         .filter(|span| span.parent_span_id == request.span_context.span_id())
@@ -138,10 +148,11 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let answer = "gen_ai.response.id=up gen_ai.response.finish_reasons=[\"stop\"] gen_ai.usage.input_tokens=1000000 \
                   gen_ai.usage.output_tokens=500000 gen_ai.usage.cache_read.input_tokens=200000 \
                   gen_ai.usage.cache_write.input_tokens=100000 gen_ai.usage.reasoning.output_tokens=300000 \
-                  slopfarm.cost=2";
+                  gen_ai.usage.cost.amount=2 gen_ai.usage.cost.currency=USD gen_ai.usage.cost.source=local";
+    let unanswered = sorted(&format!("{failed} gen_ai.response.finish_reasons=[\"error\"]"));
     assert_eq!(
         attempts,
-        [(failed, true), (sorted(&format!("{answered} {answer}")), false)]
+        [(unanswered, true), (sorted(&format!("{answered} {answer}")), false)]
     );
     let logs = logs.get_emitted_logs().unwrap();
     let line = (logs.iter())
@@ -157,7 +168,7 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let settings = json!({"model": "smart", "stream": true, "messages": [{"role": "user", "content": "Say hi"}],
         "max_completion_tokens": 100, "temperature": 0.5, "top_p": 0.9, "frequency_penalty": 0.1,
         "presence_penalty": 0.2, "stop": ["x"], "seed": 7, "n": 2, "reasoning_effort": "low",
-        "response_format": {"type": "json_object"}});
+        "service_tier": "flex", "response_format": {"type": "json_object"}});
     text(setup.post(Some(&setup.key("agent")), &settings).await).await;
     let last = |kind: SpanKind| {
         let finished = spans.get_finished_spans().unwrap();
@@ -170,11 +181,13 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         .collect();
     let asked_for = "gen_ai.output.type=json gen_ai.request.choice.count=2 gen_ai.request.frequency_penalty=0.1 \
                      gen_ai.request.max_tokens=100 gen_ai.request.model=m gen_ai.request.presence_penalty=0.2 \
-                     gen_ai.request.reasoning.level=low gen_ai.request.seed=7 gen_ai.request.stop_sequences=[\"x\"] \
-                     gen_ai.request.stream=true gen_ai.request.temperature=0.5 gen_ai.request.top_p=0.9";
+                     gen_ai.request.reasoning.level=low gen_ai.request.seed=7 gen_ai.request.service_tier=flex \
+                     gen_ai.request.stop_sequences=[\"x\"] gen_ai.request.stream=true gen_ai.request.temperature=0.5 \
+                     gen_ai.request.top_p=0.9";
     assert_eq!(asked.join(" "), asked_for);
     assert!(streamed.contains("gen_ai.response.time_to_first_chunk="), "{streamed}");
-    assert!(last(SpanKind::Server).contains("slopfarm.stream=true"));
+    assert!(streamed.contains("gen_ai.response.service_tier=default"), "{streamed}");
+    assert!(last(SpanKind::Server).contains("gen_ai.gateway.streamed=true"));
     text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
     assert!(last(SpanKind::Client).contains("gen_ai.provider.name=minimax"));
     let counted = async {

@@ -168,13 +168,19 @@ impl Pricing {
         self.price.is_none() && !self.reports
     }
 
+    /// Whether the cost of an answer is as its provider reports it, rather than estimated
+    /// from the price.
+    pub(crate) fn reported(&self, usage: &Usage) -> bool {
+        self.reports && usage.cost.is_some()
+    }
+
     /// What a request cost in USD, times its multiplier: as a provider that reports costs
     /// reports it, else estimated from the price. A relay may pass on the cost of its own
     /// provider, which is not what it bills.
     pub(crate) fn cost(&self, usage: &Usage) -> Option<f64> {
-        match usage.cost.filter(|_| self.reports) {
-            Some(cost) => Some(cost * self.multiplier.reported),
-            None => Some(self.price?.estimate(usage) * self.multiplier.estimated),
+        match usage.cost {
+            Some(cost) if self.reported(usage) => Some(cost * self.multiplier.reported),
+            _ => Some(self.price?.estimate(usage) * self.multiplier.estimated),
         }
     }
 }
@@ -402,6 +408,7 @@ mod tests {
         let estimated = 0.6 * 3.0 + 0.4 * 0.3 + 0.1 * 15.0;
         let usd = pricing.cost(&usage).unwrap();
         assert!((usd - estimated).abs() < 1e-9, "{usd}");
+        assert!(!pricing.reported(&usage));
         let usd = Pricing { multiplier, ..pricing }.cost(&usage).unwrap();
         assert!((usd - estimated * 0.5).abs() < 1e-9, "{usd}");
         assert_eq!(Pricing::default().cost(&usage), None);
@@ -409,17 +416,18 @@ mod tests {
         let mut reported = usage;
         reported.cost = Some(0.42);
         assert_eq!(pricing.cost(&reported), Some(0.42), "the provider knows best");
+        assert!(pricing.reported(&reported));
         assert_eq!(Pricing { multiplier, ..pricing }.cost(&reported), Some(0.84));
-        let usd = Pricing {
+        let silent = Pricing {
             reports: false,
             ..pricing
-        }
-        .cost(&reported)
-        .unwrap();
+        };
+        let usd = silent.cost(&reported).unwrap();
         assert!(
             (usd - estimated).abs() < 1e-9,
             "a provider that reports no costs: {usd}"
         );
+        assert!(!silent.reported(&reported));
     }
 
     #[test]

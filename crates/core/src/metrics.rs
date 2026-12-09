@@ -1,9 +1,9 @@
 //! What slopfarm measures for OpenTelemetry: each request and each of its attempts with the
-//! instruments of the GenAI semantic conventions, and what each attempt cost, which
-//! [`Trace`](crate::trace::Trace) records; and whenever metrics are collected, the budgets,
-//! the providers' limits, the points of plans' windows that requests used and the
-//! cooldowns. The instruments come from the global meter provider, which the application
-//! sets up; without one, they measure nothing.
+//! instruments of the GenAI semantic conventions, and what each attempt cost with the
+//! instrument of their proposal for costs, which [`Trace`](crate::trace::Trace) records;
+//! and whenever metrics are collected, the budgets, the providers' limits, the points of
+//! plans' windows that requests used and the cooldowns. The instruments come from the
+//! global meter provider, which the application sets up; without one, they measure nothing.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -16,17 +16,18 @@ use crate::cooldown::Cooldowns;
 use crate::quota::Quotas;
 
 /// The upper bounds of the buckets of durations, in seconds, as the conventions have them.
-const SECONDS: [f64; 14] = [
-    0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 0.64, 1.28, 2.56, 5.12, 10.24, 20.48, 40.96, 81.92,
-];
+const SECONDS: [f64; 12] = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0];
 
 /// The buckets of model servers' times to the first token.
-const FIRST_TOKEN: [f64; 16] = [
-    0.001, 0.005, 0.01, 0.02, 0.04, 0.06, 0.08, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+const FIRST_TOKEN: [f64; 13] = [
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
 /// The buckets of model servers' times per output token.
-const PER_TOKEN: [f64; 13] = [0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 2.5];
+const PER_TOKEN: [f64; 10] = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0];
+
+/// The buckets of costs, in USD, as the proposal has them.
+const COST: [f64; 9] = [0.001, 0.004, 0.016, 0.064, 0.256, 1.024, 4.096, 16.384, 65.536];
 
 /// The instruments that measure requests and attempts.
 #[derive(Debug, Clone)]
@@ -40,7 +41,7 @@ pub(crate) struct Metrics {
     pub(crate) reasoning: Counter<u64>,
     /// The input and output tokens of each answer.
     pub(crate) operation_tokens: [Histogram<u64>; 2],
-    pub(crate) cost: Counter<f64>,
+    pub(crate) cost: Histogram<f64>,
     /// How long each request took, to its first token, and per token after it.
     pub(crate) request: Histogram<f64>,
     pub(crate) first_token: Histogram<f64>,
@@ -191,8 +192,9 @@ impl Metrics {
                 "The output tokens of answers spent on reasoning.",
             ),
             operation_tokens: [operation_tokens("input"), operation_tokens("output")],
-            cost: (meter.f64_counter("slopfarm.cost.usd").with_unit("{USD}"))
+            cost: (meter.f64_histogram("gen_ai.client.operation.cost").with_unit("{cost}"))
                 .with_description("What each attempt cost.")
+                .with_boundaries(COST.to_vec())
                 .build(),
             request: seconds(
                 "gen_ai.server.request.duration",
