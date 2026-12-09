@@ -29,9 +29,14 @@ fn explode(answer: &ChatCompletion) -> Vec<ChatCompletionChunk> {
     let mut chunks = Vec::new();
     for choice in whole.choices {
         let delta = choice.delta;
+        // MiniMax repeats the name in every chunk.
+        let name = delta.name.clone();
         let piece = |delta: Delta| ChunkChoice {
             index: choice.index,
-            delta,
+            delta: Delta {
+                name: name.clone(),
+                ..delta
+            },
             finish_reason: None,
             logprobs: None,
             extra: Extra::new(),
@@ -113,7 +118,7 @@ fn streams_assemble_into_the_whole_answer() {
                  "reasoning": "The user greets me; a tool helps.", "tool_calls": [
                     {"id": "a", "type": "function", "function": {"name": "weather", "arguments": "{\"city\":\"Berlin\"}"}},
                     {"id": "b", "type": "function", "function": {"name": "time", "arguments": "{}"}}]}},
-                {"index": 1, "finish_reason": "stop", "message": {"role": "assistant", "content": "Second choice"}}
+                {"index": 1, "finish_reason": "stop", "message": {"role": "assistant", "content": "Second choice", "name": "MiniMax AI"}}
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}
         }))

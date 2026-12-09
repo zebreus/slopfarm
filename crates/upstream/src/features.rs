@@ -180,8 +180,8 @@ impl Wire for ChatRequest {
         dialect.spell_chat(self)
     }
 
-    /// The consumer's `prompt_cache_key`, else the messages up to the first from the
-    /// user, which each later turn repeats.
+    /// A hash of the consumer's `prompt_cache_key`, else of the messages up to the first
+    /// from the user, which each later turn repeats.
     fn conversation(&self) -> Option<u64> {
         if let Some(key) = &self.prompt_cache_key {
             return Some(stable_hash(key.as_bytes()));
@@ -235,7 +235,7 @@ impl Wire for ChatRequest {
         uses(WebSearch, self.web_search_options.is_some());
         uses(
             JsonObject,
-            matches!(self.response_format, Some(ResponseFormat::JsonObject)),
+            matches!(self.response_format, Some(ResponseFormat::JsonObject { .. })),
         );
         uses(
             JsonSchema,

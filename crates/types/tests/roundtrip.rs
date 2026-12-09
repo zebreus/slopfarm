@@ -122,10 +122,12 @@ fn chat_request_with_every_feature() {
 
 #[test]
 fn small_variants() {
-    let format: ResponseFormat = roundtrip(json!({"type": "json_object"}));
-    assert_eq!(format, ResponseFormat::JsonObject);
+    let format: ResponseFormat = roundtrip(json!({"type": "json_object", "schema": {"type": "object"}}));
+    assert!(matches!(format, ResponseFormat::JsonObject { .. }));
     let format: ResponseFormat = roundtrip(json!({"type": "text"}));
-    assert_eq!(format, ResponseFormat::Text);
+    assert!(matches!(format, ResponseFormat::Text { .. }));
+    let format: CustomToolFormat = roundtrip(json!({"type": "text", "hint": "short"}));
+    assert!(matches!(format, CustomToolFormat::Text { .. }));
     let format: ResponseFormat = roundtrip(json!({"type": "grammar", "grammar": "root ::= x"}));
     assert!(matches!(format, ResponseFormat::Other(_)));
 

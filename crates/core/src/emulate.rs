@@ -207,7 +207,7 @@ impl Emulate for ChatRequest {
         if lacks(Feature::ToolChoice) {
             drop_tool_choice(self);
         }
-        if lacks(JsonObject) && matches!(self.response_format, Some(ResponseFormat::JsonObject)) {
+        if lacks(JsonObject) && matches!(self.response_format, Some(ResponseFormat::JsonObject { .. })) {
             // Any object satisfies this schema, which is what JSON mode promises.
             let schema = slopfarm_types::JsonSchema {
                 name: "json_object".into(),

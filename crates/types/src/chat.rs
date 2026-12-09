@@ -218,6 +218,7 @@ impl From<Message> for Delta {
         });
         Self {
             role: Some(message.role),
+            name: message.name,
             content: message.content.map(Content::into_text),
             refusal: message.refusal,
             tool_calls,
@@ -608,7 +609,10 @@ pub struct CustomTool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CustomToolFormat {
-    Text,
+    Text {
+        #[serde(flatten)]
+        extra: Extra,
+    },
     Grammar {
         grammar: Grammar,
         #[serde(flatten)]
@@ -701,8 +705,15 @@ pub struct AllowedTools {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseFormat {
-    Text,
-    JsonObject,
+    Text {
+        #[serde(flatten)]
+        extra: Extra,
+    },
+    /// Some providers take a `schema` member here.
+    JsonObject {
+        #[serde(flatten)]
+        extra: Extra,
+    },
     JsonSchema {
         json_schema: JsonSchema,
         #[serde(flatten)]
@@ -1080,6 +1091,8 @@ pub struct ChunkChoice {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Delta {
     pub role: Option<Role>,
+    /// The author's name, which MiniMax sends in every chunk.
+    pub name: Option<String>,
     pub content: Option<String>,
     pub refusal: Option<String>,
     pub tool_calls: Option<Vec<ToolCallDelta>>,
@@ -1141,6 +1154,7 @@ fn accumulate_delta(message: &mut Message, delta: Delta) {
     if let Some(role) = delta.role {
         message.role = role;
     }
+    message.name = delta.name.or(message.name.take());
     if let Some(text) = delta.content {
         match &mut message.content {
             Some(Content::Text(content)) => content.push_str(&text),

@@ -452,7 +452,7 @@ impl Dialect {
     /// A chat request as the dialect spells it, if that differs.
     pub(crate) fn spell_chat(self, request: &ChatRequest) -> Option<ChatRequest> {
         // Defaults that some providers reject when they are spelled out.
-        let text_format = matches!(request.response_format, Some(ResponseFormat::Text));
+        let text_format = matches!(request.response_format, Some(ResponseFormat::Text { .. }));
         let no_tools = request.tools.as_ref().is_some_and(Vec::is_empty);
         let spell: fn(&mut ChatRequest) = match self {
             Self::Anthropic => spell_anthropic,
@@ -842,7 +842,12 @@ mod tests {
             "plain requests are not copied"
         );
         let mut defaults = request;
-        (defaults.response_format, defaults.tools) = (Some(ResponseFormat::Text), Some(Vec::new()));
+        (defaults.response_format, defaults.tools) = (
+            Some(ResponseFormat::Text {
+                extra: Default::default(),
+            }),
+            Some(Vec::new()),
+        );
         let spelled = Dialect::Ollama.spell_chat(&defaults).unwrap();
         assert!(spelled.response_format.is_none() && spelled.tools.is_none());
         let tools: ChatRequest = serde_json::from_value(json!({
