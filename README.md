@@ -950,3 +950,8 @@ slopfarm.example.org {
 
 On NixOS, the site's body goes in
 `services.caddy.virtualHosts."slopfarm.example.org".extraConfig`.
+
+## License
+
+slopfarm is free software under the [GNU Affero General Public License](LICENSE),
+version 3 or any later version.

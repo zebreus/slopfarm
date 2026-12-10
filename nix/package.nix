@@ -78,6 +78,7 @@ let
       '';
       meta = {
         description = "OpenAI-compatible LLM gateway";
+        license = lib.licenses.agpl3Plus;
         mainProgram = "slopfarm";
         platforms = lib.platforms.linux;
       };
