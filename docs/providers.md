@@ -1044,7 +1044,7 @@ sample. A read counts if at least half of the probe's own prompt came from the c
 | GLM-5.3, Go | 3–22, 45 | 30, 60, 90 | 10/10 | 12/12 | 22 |
 | Muse Spark 1.3, Go | 3–22 | 30–90 | 10/10 | 10/12 | 22 |
 | DeepSeek V4.1 Flash, Go | 3–30 | 45, 60, 90 | 10/10 | 12/12 | 30 |
-| Muse Ember 1.1, Go | 3–30, 60 | 45, 90 | 10/10 | 12/12 | 30 |
+| Muse Ember 1.1, Go | 3–30, 60 | 45, 90, 120 | 10/10 | 12/12 | 30 |
 | MiniMax-M3.1-Flash, MiniMax | 3–45 | 60, 90 | 9/10 | 12/12 | 45 |
 | Ablitron Pro, Ablitron | | 3–90 | 2/10 | 3/12 | 10 |
 | GPT-6.1 Terra, OpenLux | 3 | 6–90 | 0/10 | 10/12 | 10 |
