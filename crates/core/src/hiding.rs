@@ -103,8 +103,9 @@ struct Kind {
     spelling: Spelling,
     /// The groups of the secret.
     groups: Vec<usize>,
-    /// Words of which a text needs one for the kind to apply, in small letters.
-    keywords: Vec<String>,
+    /// Words of which a text needs one for the kind to apply: their places among the
+    /// keywords of all kinds.
+    keywords: Vec<usize>,
     /// The least Shannon entropy of a secret, in bits per character.
     entropy: Option<f64>,
     /// Values that are no secrets.
@@ -120,7 +121,8 @@ fn compile(pattern: &str) -> Regex {
 }
 
 impl Kind {
-    fn new(spec: KindSpec) -> Self {
+    /// The kind that `spec` describes; its keywords join `keywords`, those of all kinds.
+    fn new(spec: KindSpec, keywords: &mut Vec<String>) -> Self {
         let pattern = compile(&spec.pattern);
         let secret = |name: &str| {
             name.strip_prefix('s')
@@ -147,17 +149,25 @@ impl Kind {
             pattern,
             spelling,
             groups,
-            keywords: spec.keywords.iter().map(|k| k.to_ascii_lowercase()).collect(),
+            keywords: (spec.keywords.iter())
+                .map(|word| {
+                    let word = word.to_ascii_lowercase();
+                    keywords.iter().position(|known| *known == word).unwrap_or_else(|| {
+                        keywords.push(word);
+                        keywords.len() - 1
+                    })
+                })
+                .collect(),
             entropy: spec.entropy,
             allowlist: spec.allowlist.iter().map(|r| compile(r)).collect(),
         }
     }
 
-    /// Whether the kind looks at a text, given in small letters. As in gitleaks, a kind
-    /// with keywords looks only at text with one of them, which is much cheaper to find
-    /// than a match of its pattern.
-    fn looks_at(&self, lower: &str) -> bool {
-        self.keywords.is_empty() || self.keywords.iter().any(|k| lower.contains(k.as_str()))
+    /// Whether the kind looks at a text that holds the keywords `seen`. As in gitleaks, a
+    /// kind with keywords looks only at text with one of them, which is much cheaper to
+    /// find than a match of its pattern.
+    fn looks_at(&self, seen: &[bool]) -> bool {
+        self.keywords.is_empty() || self.keywords.iter().any(|&keyword| seen[keyword])
     }
 }
 
@@ -166,6 +176,8 @@ impl Kind {
 pub(crate) struct Secrets {
     key: hmac::Key,
     kinds: Vec<Kind>,
+    /// Finds the keywords of all kinds in a text at once, in any case.
+    keywords: AhoCorasick,
     /// Values that are no secrets, whatever kind finds them.
     allowlist: Vec<Regex>,
     stopwords: Vec<String>,
@@ -283,9 +295,16 @@ impl Secrets {
     pub(crate) async fn load(store: Store) -> Result<Self, turso::Error> {
         let key = store.hiding_key().await?;
         let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
+        let mut keywords = Vec::new();
+        let kinds = (catalog.kind.into_iter())
+            .map(|spec| Kind::new(spec, &mut keywords))
+            .collect();
         let mut secrets = Self {
             key: hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes()),
-            kinds: catalog.kind.into_iter().map(Kind::new).collect(),
+            kinds,
+            keywords: (AhoCorasick::builder().ascii_case_insensitive(true))
+                .build(&keywords)
+                .expect("the keywords fit an automaton"),
             allowlist: catalog.allowlist.regexes.iter().map(|r| compile(r)).collect(),
             stopwords: catalog.allowlist.stopwords,
             known: RwLock::default(),
@@ -366,6 +385,15 @@ impl Secrets {
         Some(splice(text, placeholders))
     }
 
+    /// Which keywords of the kinds a text holds, by their places.
+    fn keywords(&self, text: &str) -> Vec<bool> {
+        let mut seen = vec![false; self.keywords.patterns_len()];
+        for found in self.keywords.find_overlapping_iter(text) {
+            seen[found.pattern().as_usize()] = true;
+        }
+        seen
+    }
+
     /// The secrets of a text, without overlaps, each with the kind that found it.
     /// Of overlapping secrets the earlier kind wins, unless the later secret holds the
     /// earlier one and has letters or digits outside its match: then the earlier kind
@@ -374,7 +402,7 @@ impl Secrets {
     /// a kind, so they count whatever they look like. A placeholder that comes back is
     /// never a piece.
     fn parts(&self, text: &str, known: &Known) -> Vec<Part<'_>> {
-        let lower = text.to_ascii_lowercase();
+        let seen = self.keywords(text);
         let read = &Unescaped::new(text);
         let alphanumeric = |range: Range<usize>| {
             text.as_bytes()[range]
@@ -384,7 +412,7 @@ impl Secrets {
         };
         // Each secret with its kind, its pieces in the unescaped text and the match it
         // comes from.
-        let found = self.kinds.iter().filter(|kind| kind.looks_at(&lower)).flat_map(|kind| {
+        let found = self.kinds.iter().filter(|kind| kind.looks_at(&seen)).flat_map(|kind| {
             kind.pattern.captures_iter(&read.bytes).map(move |captures| {
                 let pieces: Vec<Range<usize>> = (kind.groups.iter())
                     .filter_map(|&group| captures.get(group))
@@ -1227,6 +1255,23 @@ mod tests {
         }
     }
 
+    /// One pass finds the keywords of all kinds in any case, also one inside another, such
+    /// as `dapi` in `rapidapi`: a kind looks at a text as if each keyword were searched.
+    #[tokio::test]
+    async fn the_keywords_of_all_kinds_are_found_at_once() {
+        let secrets = secrets().await;
+        let catalog: Catalog = toml::from_str(CATALOG).unwrap();
+        let words = |spec: &KindSpec| spec.keywords.iter().map(|k| k.to_ascii_lowercase()).collect::<Vec<_>>();
+        for word in catalog.kind.iter().flat_map(words) {
+            let text = format!("a {} b", word.to_ascii_uppercase());
+            let (seen, lower) = (secrets.keywords(&text), text.to_ascii_lowercase());
+            for (kind, spec) in secrets.kinds.iter().zip(&catalog.kind) {
+                let searched = spec.keywords.is_empty() || words(spec).iter().any(|k| lower.contains(k.as_str()));
+                assert_eq!(kind.looks_at(&seen), searched, "{} in {text}", kind.name);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn keywords_skip_only_kinds_that_find_nothing() {
         let secrets = secrets().await;
@@ -1234,10 +1279,10 @@ mod tests {
         let all = secrets_alone.clone().collect::<Vec<_>>().join("\n");
         let arguments = serde_json::to_string(&json!({"content": all})).unwrap();
         for text in secrets_alone.chain([all, arguments]) {
-            let lower = text.to_ascii_lowercase();
+            let seen = secrets.keywords(&text);
             for kind in &secrets.kinds {
                 assert!(
-                    kind.looks_at(&lower) || !kind.pattern.is_match(&Unescaped::new(&text).bytes),
+                    kind.looks_at(&seen) || !kind.pattern.is_match(&Unescaped::new(&text).bytes),
                     "{} finds a secret without its keywords in {text}",
                     kind.name
                 );
