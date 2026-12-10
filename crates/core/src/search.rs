@@ -4,8 +4,9 @@
 //! them, and the next if one fails. Like the target of a model, a provider's search is left
 //! out while one of its limits is used up, and goes last while it cools down after failing,
 //! tried only if it cools down soonest; both count the search as the provider's model
-//! `search`. What a search cost, where the provider reports it, counts against the
-//! provider's credit of the month.
+//! `search`. A provider that rejects the key gets the new one where its key file has one.
+//! What a search cost, where the provider reports it, counts against the provider's credit
+//! of the month.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -87,7 +88,14 @@ impl Searcher {
                 again.extend(window.resets_at);
                 continue;
             }
-            let result = provider.client.get().search(search).await.map_err(upstream_error);
+            let mut used = provider.client.get();
+            let result = loop {
+                let result = used.search(search).await;
+                match result {
+                    Err(error) if provider.rekey(&mut used, &error) => {}
+                    result => break result.map_err(upstream_error),
+                }
+            };
             let now = SystemTime::now();
             self.cooldowns
                 .note(&target(&provider), result.as_ref().map(|_| ()), now);

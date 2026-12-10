@@ -299,15 +299,14 @@ impl Quotas {
             };
             // Windows that say what they hold leave each model what its share of the plan,
             // as the model list states it, allows.
-            let mut models = Vec::new();
-            if let Some((_, windows)) = &windows {
-                let stated = windows.iter().any(|window| window.holds.is_some());
-                let listed = match stated {
-                    true => self.models.get(provider).value.map(|(_, models)| models),
-                    false => None,
-                };
-                models = left(provider, windows, &listed.unwrap_or_default());
-            }
+            let listed = || {
+                self.models
+                    .get(provider)
+                    .value
+                    .map(|(_, models)| models)
+                    .unwrap_or_default()
+            };
+            let models = (windows.as_ref()).map_or_else(Vec::new, |(_, windows)| left(provider, windows, &listed()));
             all.push(ProviderQuota {
                 provider: provider.name.to_string(),
                 windows,

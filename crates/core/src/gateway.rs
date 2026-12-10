@@ -100,6 +100,28 @@ impl Provider {
         capabilities.remove(lacks.iter().copied());
         capabilities
     }
+
+    /// Whether to send again after `error`: where the provider rejected the key of `used`
+    /// and the key file has another one now, also one that another request read, which
+    /// `used` then takes.
+    pub(crate) fn rekey(&self, used: &mut Arc<Client>, error: &slopfarm_upstream::Error) -> bool {
+        let rejected = matches!(
+            error,
+            slopfarm_upstream::Error::Api {
+                status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
+                ..
+            }
+        );
+        if !rejected || Arc::ptr_eq(used, &self.client.reload()) {
+            return false;
+        }
+        tracing::info!(
+            provider = &*self.name,
+            "the provider rejected the key; trying the new one"
+        );
+        *used = self.client.get();
+        true
+    }
 }
 
 /// A target of an alias, as configured.
@@ -538,9 +560,7 @@ enum Produced<E: Endpoint> {
     Stream(Upstream<E::Chunk>),
 }
 
-/// Sends a request to a provider. If the provider rejects the key and the key file
-/// has another one now, also one that another request read, it sends the request
-/// again with that key.
+/// Sends a request to a provider, again with a new key where it rejects the one it had.
 async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
@@ -555,16 +575,7 @@ async fn call<E: Emulate>(
             false => client.send(request).await.map(Produced::Whole),
         };
         match produced {
-            Err(slopfarm_upstream::Error::Api {
-                status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-                ..
-            }) if !Arc::ptr_eq(&used, &provider.client.reload()) => {
-                tracing::info!(
-                    provider = &*provider.name,
-                    "the provider rejected the key; trying the new one"
-                );
-                used = provider.client.get();
-            }
+            Err(error) if provider.rekey(&mut used, &error) => {}
             produced => return produced,
         }
     }

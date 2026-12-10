@@ -4,10 +4,11 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
@@ -65,6 +66,27 @@ fn config(model: &str, searchers: &[(&str, &str)]) -> String {
         config += &format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"firecrawl\"\n");
     }
     config
+}
+
+/// Firecrawl that takes only the key in `key`, and finds nothing; the keys it got.
+async fn firecrawl_with_key(key: Arc<Mutex<&'static str>>) -> (String, Seen) {
+    let sent = Seen::default();
+    let search = {
+        let sent = sent.clone();
+        move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+            let taken = headers[header::AUTHORIZATION] == format!("Bearer {}", key.lock().unwrap());
+            sent.push(headers, body);
+            match taken {
+                true => axum::Json(json!({"success": true, "data": {"web": []}})).into_response(),
+                false => (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"success": false, "error": "bad key"})),
+                )
+                    .into_response(),
+            }
+        }
+    };
+    (serve(Router::new().route("/v1/search", post(search))).await, sent)
 }
 
 fn asking(content: &str, options: Value) -> Value {
@@ -258,4 +280,29 @@ async fn slopfarm_counts_what_searches_with_exa_cost_this_month() {
 
     let again = Setup::new((), dir, &config).await;
     assert_eq!(exa_month(&again.limits).await, spent, "as the journal holds it");
+}
+
+/// A provider that rejects a key that its key file no longer holds searches with the new
+/// one at once, as for models.
+#[tokio::test]
+async fn a_rotated_search_key_is_read_again_at_once() {
+    let model = serve(model(Seen::default())).await;
+    let key = Arc::new(Mutex::new("k1"));
+    let (searcher, sent) = firecrawl_with_key(key.clone()).await;
+    let dir = temp_dir();
+    std::fs::write(dir.join("search.key"), "k1").unwrap();
+    let config = config(&model, &[("fc", &searcher)]) + "api_key_file = \"$DIR/search.key\"\n";
+    let setup = Setup::new((), dir, &config).await;
+    let question = asking("What is new?", json!({}));
+    let search = || setup.post(None, &question);
+    assert_eq!(search().await.status(), StatusCode::OK);
+
+    // Firecrawl now takes only k2, which the key file has; slopfarm has not looked yet.
+    *key.lock().unwrap() = "k2";
+    std::fs::write(setup.dir.join("search.key"), "k2").unwrap();
+    assert_eq!(search().await.status(), StatusCode::OK);
+    let keys: Vec<_> = (sent.0.lock().unwrap().iter())
+        .map(|(headers, _)| headers[header::AUTHORIZATION].clone())
+        .collect();
+    assert_eq!(keys, ["Bearer k1", "Bearer k1", "Bearer k2"]);
 }
