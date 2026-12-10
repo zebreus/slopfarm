@@ -21,9 +21,17 @@ pub struct Search {
     pub pages: usize,
 }
 
+/// What a search found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub pages: Vec<Page>,
+    /// What the search cost in USD, where the provider reports it: Exa does.
+    pub cost: Option<f64>,
+}
+
 /// A page that a search found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Found {
+pub struct Page {
     pub title: String,
     pub url: String,
     /// What the page says about the query: a snippet, or passages of it.
@@ -64,13 +72,16 @@ impl Dialect {
         Some((path, body))
     }
 
-    /// The pages that the answer to a search names, at most as many as it asked for.
-    pub(crate) fn read_found(self, body: &[u8], search: &Search) -> Result<Vec<Found>, Error> {
-        let found: Vec<Found> = match self {
+    /// What the answer to a search found: the pages it names, at most as many as the
+    /// search asked for, and what it cost.
+    pub(crate) fn read_found(self, body: &[u8], search: &Search) -> Result<Found, Error> {
+        let mut cost = None;
+        let pages: Vec<Page> = match self {
             Self::Exa => {
-                let ExaAnswer { results } = parse(body)?;
+                let ExaAnswer { results, cost_dollars } = parse(body)?;
+                cost = cost_dollars.map(|cost| cost.total);
                 (results.into_iter())
-                    .map(|page| Found {
+                    .map(|page| Page {
                         title: page.title.unwrap_or_default(),
                         url: page.url,
                         text: page.highlights.join(" [...] "),
@@ -81,7 +92,7 @@ impl Dialect {
             Self::Tavily => {
                 let TavilyAnswer { results } = parse(body)?;
                 (results.into_iter())
-                    .map(|page| Found {
+                    .map(|page| Page {
                         title: page.title,
                         url: page.url,
                         text: page.content,
@@ -92,7 +103,7 @@ impl Dialect {
             Self::Firecrawl => {
                 let FirecrawlAnswer { data } = parse(body)?;
                 (data.web.into_iter())
-                    .map(|page| Found {
+                    .map(|page| Page {
                         title: page.title,
                         url: page.url,
                         text: page.description,
@@ -107,7 +118,7 @@ impl Dialect {
                     return Err(Error::Reported(Box::new(ErrorBody::new("api_error", message))));
                 }
                 (organic.into_iter())
-                    .map(|page| Found {
+                    .map(|page| Page {
                         title: page.title,
                         url: page.link,
                         text: page.snippet,
@@ -117,13 +128,21 @@ impl Dialect {
             }
             _ => Vec::new(),
         };
-        Ok(found.into_iter().take(search.pages).collect())
+        let pages = pages.into_iter().take(search.pages).collect();
+        Ok(Found { pages, cost })
     }
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExaAnswer {
     results: Vec<ExaPage>,
+    cost_dollars: Option<ExaCost>,
+}
+
+#[derive(Deserialize)]
+struct ExaCost {
+    total: f64,
 }
 
 #[derive(Deserialize)]
@@ -228,9 +247,9 @@ mod tests {
     /// Answers as seen live on 2026-12-10, shortened.
     #[test]
     fn found_pages_come_in_one_shape() {
-        let read =
-            |dialect: Dialect, body: Value| dialect.read_found(body.to_string().as_bytes(), &search("q")).unwrap();
-        let page = |title: &str, url: &str, text: &str, date: Option<&str>| Found {
+        let found = |dialect: Dialect, body: Value| dialect.read_found(body.to_string().as_bytes(), &search("q"));
+        let read = |dialect, body| found(dialect, body).unwrap().pages;
+        let page = |title: &str, url: &str, text: &str, date: Option<&str>| Page {
             title: title.into(),
             url: url.into(),
             text: text.into(),
@@ -241,24 +260,27 @@ mod tests {
              "publishedDate": "2026-11-27T00:00:00.000Z", "highlights": ["The Rust team", "has published"]},
             {"id": "v", "title": null, "url": "https://github.com/rust-lang/rust/releases"},
             {"id": "w", "title": "Third", "url": "https://x"}]});
+        let pages = vec![
+            page(
+                "Announcing Rust 1.100.1",
+                "https://blog.rust-lang.org/a",
+                "The Rust team [...] has published",
+                Some("2026-11-27T00:00:00.000Z"),
+            ),
+            page("", "https://github.com/rust-lang/rust/releases", "", None),
+        ];
         assert_eq!(
-            read(Dialect::Exa, exa),
-            [
-                page(
-                    "Announcing Rust 1.100.1",
-                    "https://blog.rust-lang.org/a",
-                    "The Rust team [...] has published",
-                    Some("2026-11-27T00:00:00.000Z")
-                ),
-                page("", "https://github.com/rust-lang/rust/releases", "", None),
-            ]
+            found(Dialect::Exa, exa).unwrap(),
+            Found {
+                pages,
+                cost: Some(0.007)
+            }
         );
+        // Credits are no cost in USD.
         let tavily = json!({"query": "q", "answer": null, "usage": {"credits": 1}, "results": [
             {"title": "Latest Rust", "url": "https://a", "content": "1.100.0", "score": 0.84, "published_date": null}]});
-        assert_eq!(
-            read(Dialect::Tavily, tavily),
-            [page("Latest Rust", "https://a", "1.100.0", None)]
-        );
+        let pages = vec![page("Latest Rust", "https://a", "1.100.0", None)];
+        assert_eq!(found(Dialect::Tavily, tavily).unwrap(), Found { pages, cost: None });
         let firecrawl = json!({"success": true, "creditsUsed": 2, "data": {"web": [
             {"title": "Rust Versions", "url": "https://releases.rs/", "position": 2, "description": "Stable: 1.100.1"}]}});
         assert_eq!(
@@ -281,9 +303,7 @@ mod tests {
             ]
         );
         let refused = json!({"base_resp": {"status_code": 1004, "status_msg": "login fail"}});
-        let error = Dialect::MiniMax
-            .read_found(refused.to_string().as_bytes(), &search("q"))
-            .unwrap_err();
+        let error = found(Dialect::MiniMax, refused).unwrap_err();
         assert!(error.to_string().contains("login fail"), "{error}");
     }
 }

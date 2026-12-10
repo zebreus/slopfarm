@@ -212,6 +212,27 @@ impl Dialect {
         }
         Ok(windows)
     }
+
+    /// The window of the credit that the provider grants each calendar month (UTC) where it
+    /// reports what each request costs but not what is left, with what slopfarm `spent` of
+    /// it this month: Exa's free plan grants 10 USD. It never counts as used up, since the
+    /// key may have more or spend elsewhere too; the provider refuses once it is gone.
+    pub fn credit(self, spent: f64, now: SystemTime) -> Option<Window> {
+        let credit = match self {
+            Self::Exa => 10.0,
+            _ => return None,
+        };
+        Some(Window {
+            name: "month".into(),
+            used: share(spent, credit),
+            detail: Some(format!("{spent:.2} of {credit:.2} USD")),
+            starts_at: None,
+            resets_at: next_month(now),
+            exhausted: false,
+            holds: None,
+            limits: |_| true,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -713,6 +734,23 @@ mod tests {
         let windows = read(Dialect::Tavily, usage(1000, Some(1000)));
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
         assert_eq!(seen, [("month", true), ("key limit", true)]);
+    }
+
+    #[test]
+    fn exa_has_the_credit_of_a_month_that_slopfarm_counts() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
+        let month = Dialect::Exa.credit(2.5, now).unwrap();
+        assert_eq!(
+            (month.name.as_str(), month.used, month.detail.as_deref()),
+            ("month", 0.25, Some("2.50 of 10.00 USD"))
+        );
+        let first = UNIX_EPOCH + Duration::from_secs(1_798_761_600);
+        assert_eq!(month.resets_at, Some(first), "on 2027-01-01");
+        assert!(
+            !Dialect::Exa.credit(12.0, now).unwrap().exhausted,
+            "past it, Exa refuses"
+        );
+        assert!(Dialect::Tavily.credit(0.0, now).is_none(), "Tavily reports its credits");
     }
 
     // As seen live on 2026-12-10.

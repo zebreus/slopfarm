@@ -102,7 +102,9 @@ Where a provider searches the web, slopfarm searches for requests with
 models, and MiniMax's plans. Each key is a provider of its own, such as
 `[providers.tavily-2]`, with its own credits. Searches cost nothing on their free plans
 and count against no budget, while models that search on their own, such as
-OpenRouter's, bill for it. slopfarm searches for
+OpenRouter's, bill for it. Exa reports what each search costs but not what is left of
+its 10 USD of the month, so slopfarm counts what its searches cost this month, also
+across restarts, and shows that as Exa's window `month`. slopfarm searches for
 the last user message, with its secrets hidden and cut to 400 characters, and finds 3, 5
 or 10 pages for a `search_context_size` of `low`, `medium` (the default) or `high`. It
 adds what it found at the end of the prompt, after what a provider may have cached: to
@@ -627,9 +629,11 @@ as a service, and to stdout otherwise. In addition, each request leaves a record
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
 status, tokens, the prompt tokens read from and written to the provider's prompt cache,
 time to first token, duration, attempts, the provider's completion ID, the cost as it
-counts against budgets, multiplier included, and whether the answer was throttled.
-Requests refused before they reach a provider are recorded too, without a provider: an
-unknown or forbidden model, a used-up budget, a feature that the model lacks. Each
+counts against budgets, multiplier included, whether the answer was throttled, and the
+provider that searched the web for the request, with what the search cost if the
+provider says. Requests refused before they reach a provider are recorded too, without
+a provider: an unknown or forbidden model, a used-up budget, a feature that the model
+lacks. Each
 provider that a request went to leaves an attempt: the target, the effort that the
 routing model sent, if any, the status, the error, the duration, the cost, which counts
 against the target's budgets, and what it counts against the budgets of the model

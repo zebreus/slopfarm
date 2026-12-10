@@ -1,6 +1,6 @@
 //! Web search for every model, with providers that search in front of mock search APIs:
 //! what reaches the search provider and the model, the order of the providers, falling
-//! back, and their credits as the dashboard shows them.
+//! back, and their credits as the dashboard shows them, also those that slopfarm counts.
 
 mod common;
 
@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use common::{Seen, Setup, completion, json, secrets, serve, temp_dir};
+use slopfarm_core::Limits;
 
 /// A model that answers `ok`, and notes what it got.
 fn model(seen: Seen) -> Router {
@@ -48,6 +49,13 @@ fn firecrawl(seen: Seen, left: u32, days: u64, status: StatusCode) -> Router {
     Router::new()
         .route("/v1/search", post(search))
         .route("/v1/team/credit-usage", get(move || async move { axum::Json(usage) }))
+}
+
+/// Exa, which finds one page and says that the search cost `cost` USD.
+fn exa(cost: f64) -> Router {
+    let found = json!({"requestId": "r", "costDollars": {"total": cost}, "results": [
+        {"title": "Announcing Rust 1.100.1", "url": "https://blog.rust-lang.org/a", "highlights": ["A point release"]}]});
+    Router::new().route("/v1/search", post(move || async move { axum::Json(found) }))
 }
 
 /// A configuration with the model at `model` and Firecrawl at each base URL, by name.
@@ -196,4 +204,39 @@ async fn providers_that_only_search_list_no_models() {
     );
     let setup = Setup::new((), temp_dir(), &config(&model, &[("fc", &fc)])).await;
     assert!(setup.model_ids(None).await.iter().all(|id| !id.starts_with("fc/")));
+}
+
+/// What Exa's window of the month holds, as the dashboard shows it.
+async fn exa_month(limits: &Limits) -> (f64, Option<String>) {
+    let all = limits.status().await;
+    let exa = all.into_iter().find(|p| p.provider == "exa").unwrap();
+    let window = exa.windows.unwrap().1.remove(0);
+    assert_eq!((window.name.as_str(), window.exhausted), ("month", false));
+    (window.used, window.detail)
+}
+
+/// Exa reports what each search costs but not what is left of its credit of the month, so
+/// slopfarm counts what its searches cost, also after a restart.
+#[tokio::test]
+async fn slopfarm_counts_what_searches_with_exa_cost_this_month() {
+    let (model, exa) = (serve(model(Seen::default())).await, serve(exa(0.25)).await);
+    let config =
+        format!("[providers.full]\nbase_url = \"{model}\"\n[providers.exa]\nbase_url = \"{exa}\"\ndialect = \"exa\"\n");
+    let dir = temp_dir();
+    let setup = Setup::new((), dir.clone(), &config).await;
+    assert_eq!(exa_month(&setup.limits).await, (0.0, Some("0.00 of 10.00 USD".into())));
+    for _ in 0..2 {
+        let response = setup.post(None, &asking("What is new in Rust?", json!({}))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let spent = (0.05, Some("0.50 of 10.00 USD".into()));
+    assert_eq!(exa_month(&setup.limits).await, spent);
+    let records = setup.records().await;
+    let searched: Vec<_> = (records.iter())
+        .map(|r| (r.search_provider.as_deref(), r.search_cost))
+        .collect();
+    assert_eq!(searched, [(Some("exa"), Some(0.25)); 2]);
+
+    let again = Setup::new((), dir, &config).await;
+    assert_eq!(exa_month(&again.limits).await, spent, "as the journal holds it");
 }

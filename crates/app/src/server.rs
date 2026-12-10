@@ -324,6 +324,8 @@ impl State {
                     cost: r.cost,
                     charged: r.charged,
                     throttled: r.throttled,
+                    search_provider: r.search_provider.map(|p| p.to_string()),
+                    search_cost: r.search_cost,
                 })
                 .collect(),
             budgets: (self.spending.status().into_iter())

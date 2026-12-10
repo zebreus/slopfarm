@@ -29,7 +29,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -37,11 +37,12 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/5_cache_writes.sql"),
     include_str!("migrations/6_attempt_costs.sql"),
     include_str!("migrations/7_price_lists.sql"),
+    include_str!("migrations/8_searches.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
     prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled, \
-    cache_write_tokens";
+    cache_write_tokens, search_provider, search_cost";
 
 /// The requests that failed: those whose consumer went away count as left, not failed.
 const FAILED: &str = "status >= 400 AND status <> 499";
@@ -95,6 +96,10 @@ pub struct Record {
     pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,
+    /// The provider that searched the web for it, if one did, and what the search cost in
+    /// USD where the provider reports it.
+    pub search_provider: Option<Arc<str>>,
+    pub search_cost: Option<f64>,
 }
 
 /// A provider that a request went to.
@@ -291,6 +296,23 @@ impl Store {
         Ok(costs)
     }
 
+    /// What the searches with each provider cost since `since`, where it reported the costs.
+    pub(crate) async fn search_costs(&self, since: SystemTime) -> Result<Vec<(String, f64)>, turso::Error> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .query(
+                "SELECT search_provider, sum(search_cost) FROM requests \
+                 WHERE at >= ?1 AND search_cost IS NOT NULL GROUP BY search_provider",
+                (millis(since),),
+            )
+            .await?;
+        let mut costs = Vec::new();
+        while let Some(row) = rows.next().await? {
+            costs.push((row.get(0)?, row.get(1)?));
+        }
+        Ok(costs)
+    }
+
     /// A journal and the writer that must run for its records to be stored. The
     /// writer deletes what is past its retention, at once and then every hour. It
     /// finishes once every clone of the journal is dropped and all its records are stored.
@@ -329,7 +351,7 @@ impl Store {
             .await?;
         let mut records = Vec::new();
         while let Some(row) = rows.next().await? {
-            records.push((row.get(21)?, record(&row)?));
+            records.push((row.get(23)?, record(&row)?));
         }
         Ok(records)
     }
@@ -539,7 +561,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
-            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
+            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
         ))
         .await?;
     for (r, trail) in batch {
@@ -566,6 +588,8 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
             r.charged.into(),
             r.throttled.into(),
             stored(r.cache_write_tokens).into(),
+            r.search_provider.as_deref().into(),
+            r.search_cost.into(),
         ];
         insert.execute(values).await?;
         let request = tx.last_insert_rowid();
@@ -620,6 +644,8 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         cost: row.get(17)?,
         charged: row.get(18)?,
         throttled: row.get(19)?,
+        search_provider: row.get::<Option<String>>(21)?.map(Into::into),
+        search_cost: row.get(22)?,
     })
 }
 
@@ -805,6 +831,8 @@ mod tests {
             cost: None,
             charged: None,
             throttled: false,
+            search_provider: None,
+            search_cost: None,
         }
     }
 

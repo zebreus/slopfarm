@@ -234,6 +234,7 @@ impl Gateway {
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
         let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
+        quotas.load(&store).await?;
         let cooldowns = Arc::<Cooldowns>::default();
         let prefixes = Arc::new(Prefixes::load(&store, SystemTime::now()).await);
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
@@ -726,6 +727,8 @@ impl<E: Emulate> Generate<E> for Gateway {
                 cost: None,
                 charged: None,
                 throttled: false,
+                search_provider: None,
+                search_cost: None,
             },
             sent,
         );

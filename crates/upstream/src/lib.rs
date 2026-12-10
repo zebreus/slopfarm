@@ -38,6 +38,6 @@ pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
 pub use quota::Window;
-pub use search::{Found, Search};
+pub use search::{Found, Page, Search};
 pub use stream::Chunks;
 pub use tape::{Exchange, Tape};

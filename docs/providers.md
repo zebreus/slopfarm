@@ -924,7 +924,8 @@ the host.
 
 The free plans refuse requests once their credit is used up: none bills. slopfarm
 shows Tavily's and Firecrawl's credits as a window `month`, and skips a provider whose
-window is used up. A query is cut to 400 characters, since Firecrawl takes at most 500.
+window is used up. For Exa, slopfarm counts the window itself. A query is cut to 400
+characters, since Firecrawl takes at most 500.
 
 ### Exa — [search](https://exa.ai/docs/reference/search), [pricing](https://exa.ai/docs/admin/pricing), [billing](https://exa.ai/docs/admin/billing), [errors](https://exa.ai/docs/admin/error-codes), [credits](https://exa.ai/docs/reference/team-management/get-team-credits)
 
@@ -939,7 +940,11 @@ window is used up. A query is cut to 400 characters, since Firecrawl takes at mo
   `NO_MORE_CREDITS`; rate limits get 429 `RATE_LIMIT_EXCEEDED`, at 10 searches a second.
 - The balance is only at `GET https://admin-api.exa.ai/team-management/credits`, with a
   service key of the Team Management API, which Exa enables per team on request. So
-  slopfarm shows no credits for Exa.
+  slopfarm counts what its searches cost this month, as `costDollars.total` says, and
+  keeps it in the journal across restarts. The window `month` shows it of 10 USD, again
+  on the first of each month (UTC). It never counts as used up: the key may have more,
+  such as the onboarding's 10 USD, or spend elsewhere too. Once it is gone, Exa refuses
+  with 402 and its search cools down.
 - Without a key, a search gets 402 with an x402 payment offer (seen live).
 
 ### Tavily — [search](https://docs.tavily.com/documentation/api-reference/endpoint/search), [usage](https://docs.tavily.com/documentation/api-reference/endpoint/usage), [credits](https://docs.tavily.com/documentation/api-credits), [rate limits](https://docs.tavily.com/documentation/rate-limits), [FAQ](https://docs.tavily.com/faq/faq)

@@ -4,6 +4,8 @@
 //! Where a plan publishes no allowance, such as MiniMax's, slopfarm sizes its windows from
 //! the plan's price, and reads them before and after its own requests, to compare the
 //! points that the requests used with those that the models' shares of the plan expect.
+//! Where a provider reports what each search costs but not what is left of its credit,
+//! such as Exa, slopfarm counts what it spent this month, also across restarts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -12,11 +14,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::future::join_all;
 use slopfarm_downstream::Limit;
 use slopfarm_types::Model;
-use slopfarm_upstream::Window;
+use slopfarm_upstream::{Dialect, Window};
 
 use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::gateway::Provider;
+use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
 use crate::pricing::plan_share;
@@ -36,6 +39,34 @@ pub(crate) struct Quotas {
     limits: HashMap<Arc<str>, Arc<Cache<Windows>>>,
     models: Arc<Lists<Vec<Model>>>,
     watched: HashMap<Arc<str>, Arc<Watched>>,
+    /// What slopfarm spent with each provider this month, for the credits that it counts.
+    spent: HashMap<Arc<str>, Spent>,
+}
+
+/// What slopfarm spent with a provider in a calendar month, by the costs that its searches
+/// reported, for the credit that the provider grants each month where it reports none.
+#[derive(Debug)]
+struct Spent {
+    dialect: Dialect,
+    /// When the month began, and what was spent since.
+    month: Mutex<(SystemTime, f64)>,
+}
+
+impl Spent {
+    fn add(&self, at: SystemTime, usd: f64) {
+        let mut month = lock(&self.month);
+        if month.0 != start_of_month(at) {
+            *month = (start_of_month(at), 0.0);
+        }
+        month.1 += usd;
+    }
+
+    /// The window of the provider's credit, with what was spent of it this month.
+    fn credit(&self, now: SystemTime) -> Option<Window> {
+        let (month, usd) = *lock(&self.month);
+        let spent = if month == start_of_month(now) { usd } else { 0.0 };
+        self.dialect.credit(spent, now)
+    }
 }
 
 /// The limits of a provider; `None` where it reports none.
@@ -84,9 +115,17 @@ pub struct ModelLeft {
 
 impl Quotas {
     pub(crate) fn new<'a>(providers: impl Iterator<Item = &'a Arc<Provider>>, models: Arc<Lists<Vec<Model>>>) -> Self {
-        let (mut limits, mut watched) = (HashMap::new(), HashMap::new());
+        let (mut limits, mut watched, mut spent) = (HashMap::new(), HashMap::new(), HashMap::new());
         for provider in providers {
             limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
+            let month = Mutex::new((UNIX_EPOCH, 0.0));
+            spent.insert(
+                provider.name.clone(),
+                Spent {
+                    dialect: provider.dialect,
+                    month,
+                },
+            );
             if provider.plan_price.is_some() && !provider.dialect.plan_shares().is_empty() {
                 let watch = Mutex::default();
                 watched.insert(
@@ -102,7 +141,30 @@ impl Quotas {
             limits,
             models,
             watched,
+            spent,
         }
+    }
+
+    /// Counts what the providers' searches cost this month, as the journal holds it.
+    pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
+        let now = SystemTime::now();
+        for (provider, usd) in store.search_costs(start_of_month(now)).await? {
+            self.spend(&provider, now, usd);
+        }
+        Ok(())
+    }
+
+    /// Counts what a search with the provider at `at` cost, as the provider reported it.
+    pub(crate) fn spend(&self, provider: &str, at: SystemTime, usd: f64) {
+        if let Some(spent) = self.spent.get(provider) {
+            spent.add(at, usd);
+        }
+    }
+
+    /// The provider's limits as last fetched; where it reports none, the window of the
+    /// credit that slopfarm counts, if the provider grants one.
+    fn current(&self, provider: &str, windows: Windows) -> Windows {
+        windows.or_else(|| Some(vec![self.spent.get(provider)?.credit(SystemTime::now())?]))
     }
 
     /// Fetches the provider's limits if they are not current, and waits up to 10 seconds
@@ -120,7 +182,8 @@ impl Quotas {
     /// free models past its limits.
     fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
         let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|_| fetch(provider.clone())).value);
-        let windows = latest.and_then(|(_, windows)| windows).unwrap_or_default();
+        let windows = self.current(&provider.name, latest.and_then(|(_, windows)| windows));
+        let windows = windows.unwrap_or_default();
         let free = windows.iter().any(|window| window.holds.is_some()) && self.free(provider, model);
         let now = SystemTime::now();
         (windows.into_iter())
@@ -183,9 +246,13 @@ impl Quotas {
         }
     }
 
-    /// The limits of each provider that reports them, as last fetched.
+    /// The limits of each provider that reports them, as last fetched, or whose credit
+    /// slopfarm counts.
     pub(crate) fn latest(&self) -> impl Iterator<Item = (&Arc<str>, Vec<Window>)> {
-        (self.limits.iter()).filter_map(|(provider, limits)| Some((provider, limits.latest().value?.1?)))
+        (self.limits.iter()).filter_map(|(provider, limits)| {
+            let windows = limits.latest().value.and_then(|(_, windows)| windows);
+            Some((provider, self.current(provider, windows)?))
+        })
     }
 
     /// The points of the windows that slopfarm's requests used, of each plan whose windows
@@ -217,7 +284,10 @@ impl Quotas {
         .await;
         let mut all = Vec::new();
         for (provider, latest) in latest {
-            let windows = match latest.value {
+            let value = latest
+                .value
+                .map(|(at, windows)| (at, self.current(&provider.name, windows)));
+            let windows = match value {
                 Some((_, None)) => continue,
                 Some((at, Some(windows))) => Some((at, windows)),
                 None if latest.error.is_none() => continue,
@@ -259,6 +329,14 @@ async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
 /// The provider's limits, with what each window holds of the plan's price.
 async fn read(provider: &Provider) -> Result<Windows, slopfarm_upstream::Error> {
     provider.client.get().quota(provider.plan_price).await
+}
+
+/// When the calendar month of `at` began, in UTC, when a credit of each month is whole again.
+fn start_of_month(at: SystemTime) -> SystemTime {
+    use chrono::Datelike;
+    let day = chrono::DateTime::<chrono::Utc>::from(at).date_naive();
+    let first = day.with_day(1).and_then(|first| first.and_hms_opt(0, 0, 0));
+    first.map_or(UNIX_EPOCH, |first| first.and_utc().into())
 }
 
 /// What a provider's windows leave of each model whose share of the plan the model list
@@ -472,9 +550,23 @@ impl Limits {
         self.cooldowns.current(SystemTime::now())
     }
 
-    /// The limits of every provider that reports them; fetches them in the background
-    /// where they are older than a minute.
+    /// The limits of every provider that reports them, or whose credit slopfarm counts;
+    /// fetches them in the background where they are older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
         self.quotas.all(&self.providers).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_month_begins_on_its_first_day_in_utc() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        // 2026-12-10 05:00 and 2026-12-01 00:00 UTC.
+        assert_eq!(start_of_month(at(1_796_878_800)), at(1_796_083_200));
+        assert_eq!(start_of_month(at(1_796_083_200)), at(1_796_083_200));
+        assert_eq!(start_of_month(at(1_796_083_199)), at(1_793_491_200), "2026-11-01");
     }
 }

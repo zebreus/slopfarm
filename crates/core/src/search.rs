@@ -3,7 +3,8 @@
 //! searches with the provider whose limits reset first, since what is left of them is lost
 //! then, and with the next if that one fails. Like a model, a provider's search is left out
 //! while one of its limits is used up, or while it cools down after failing; both count
-//! the search as the provider's model `search`.
+//! the search as the provider's model `search`. What a search cost, where the provider
+//! reports it, counts against the provider's credit of the month.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -12,7 +13,7 @@ use std::time::SystemTime;
 
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{ChatRequest, Content, ContentPart, Extra, Message, Role, WebSearchOptions};
-use slopfarm_upstream::{Found, Search};
+use slopfarm_upstream::{Found, Page, Search};
 
 use crate::cooldown::Cooldowns;
 use crate::gateway::{Provider, upstream_error};
@@ -52,13 +53,13 @@ impl Searcher {
     }
 
     /// Searches the web for the last user message, and adds what it found to the request;
-    /// the provider that searched. A request without such a message has nothing to search
-    /// for.
+    /// the provider that searched, and what the search cost where it reports it. A request
+    /// without such a message has nothing to search for.
     pub(crate) async fn answer(
         &self,
         request: &mut ChatRequest,
         options: &WebSearchOptions,
-    ) -> Result<Option<&str>, Error> {
+    ) -> Result<Option<(&Arc<str>, Option<f64>)>, Error> {
         let Some(query) = question(request) else {
             return Ok(None);
         };
@@ -69,12 +70,12 @@ impl Searcher {
         };
         let (provider, found) = self.find(&Search { query, pages }).await?;
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        add(request, results(&found, &today));
-        Ok(Some(provider))
+        add(request, results(&found.pages, &today));
+        Ok(Some((provider, found.cost)))
     }
 
     /// The first provider that can search, and what it finds.
-    async fn find(&self, search: &Search) -> Result<(&str, Vec<Found>), Error> {
+    async fn find(&self, search: &Search) -> Result<(&Arc<str>, Found), Error> {
         let now = SystemTime::now();
         let mut providers: Vec<_> = (self.providers.iter())
             .map(|provider| (self.quotas.resets(provider, SEARCH), provider))
@@ -101,7 +102,11 @@ impl Searcher {
                 .note(&target, result.as_ref().map(|_| ()), SystemTime::now());
             match result {
                 Ok(found) => {
-                    tracing::info!(provider = &*provider.name, pages = found.len(), "searched the web");
+                    let (pages, cost) = (found.pages.len(), found.cost);
+                    tracing::info!(provider = &*provider.name, pages, cost, "searched the web");
+                    if let Some(usd) = cost {
+                        self.quotas.spend(&provider.name, SystemTime::now(), usd);
+                    }
                     return Ok((&provider.name, found));
                 }
                 Err(error) => {
@@ -132,15 +137,15 @@ fn question(request: &ChatRequest) -> Option<String> {
 }
 
 /// What a search found, as the model reads it.
-fn results(found: &[Found], today: &str) -> String {
-    if found.is_empty() {
+fn results(pages: &[Page], today: &str) -> String {
+    if pages.is_empty() {
         return format!("A web search for the last user message, on {today}, found nothing.");
     }
     let mut text = format!(
         "Results of a web search for the last user message, on {today}. Use those that help, and cite each \
          that you use as a markdown link named after its site, such as [example.com](https://example.com/page).\n"
     );
-    for (number, page) in found.iter().enumerate() {
+    for (number, page) in pages.iter().enumerate() {
         let _ = write!(text, "\n{}. {}\n{}\n", number + 1, page.title.trim(), page.url);
         if let Some(date) = &page.date {
             let _ = writeln!(text, "Published: {date}");
@@ -178,8 +183,8 @@ fn add(request: &mut ChatRequest, text: String) {
 mod tests {
     use super::*;
 
-    fn page(title: &str, text: &str, date: Option<&str>) -> Found {
-        Found {
+    fn page(title: &str, text: &str, date: Option<&str>) -> Page {
+        Page {
             title: title.into(),
             url: format!("https://{title}.example/"),
             text: text.into(),

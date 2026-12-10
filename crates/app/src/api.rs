@@ -337,6 +337,10 @@ pub struct RequestRow {
     pub charged: Option<f64>,
     /// Whether it was answered at a throttled pace, past its budget.
     pub throttled: bool,
+    /// The provider that searched the web for it, and what the search cost where the
+    /// provider says.
+    pub search_provider: Option<String>,
+    pub search_cost: Option<f64>,
 }
 
 /// The providers that a request went to, and the bodies kept on both sides.

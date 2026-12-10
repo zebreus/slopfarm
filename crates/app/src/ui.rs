@@ -300,7 +300,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. Tavily and Firecrawl report the credits of the month. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
             div { class: "scroll",
                 table { class: "stacks",
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -855,6 +855,9 @@ fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
                 if r.stream { span { class: "chip", "stream" } }
                 if r.attempts > 1 { span { class: "chip", title: "providers tried", "fallback ×{r.attempts}" } }
                 if r.throttled { span { class: "chip", title: "answered at the pace of its used-up budget", "throttled" } }
+                if let Some(provider) = &r.search_provider {
+                    span { class: "chip", title: "{searched(provider, r.search_cost)}", "search" }
+                }
             }
             td { Status { status: r.status, error: r.error.clone() } }
             td { class: "num", "{tokens(r.prompt_tokens)} / {tokens(r.completion_tokens)}" }
@@ -987,6 +990,12 @@ fn share(part: Option<u64>, all: u64) -> String {
         Some(part) if part < all && part * 100 > all * 99 => ">99%".into(),
         Some(part) => format!("{:.0}%", part as f64 * 100.0 / all as f64),
     }
+}
+
+/// Who searched the web for a request, and what it cost where the provider says.
+fn searched(provider: &str, cost: Option<f64>) -> String {
+    let cost = cost.map(|cost| format!(" for {}", usd(cost))).unwrap_or_default();
+    format!("searched the web with {provider}{cost}")
 }
 
 /// An amount in USD; below a cent with two significant digits, as subscription keys

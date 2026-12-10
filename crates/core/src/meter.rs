@@ -108,9 +108,12 @@ impl Ticket {
     }
 
     /// Notes a web search that slopfarm ran for the request since `started`: the provider
-    /// that searched, or why none could.
-    pub(crate) fn searched(&self, started: SystemTime, result: Result<&str, &Error>) {
-        self.trace.searched(started, result);
+    /// that searched and what the search cost where it reports it, or why none could.
+    pub(crate) fn searched(&mut self, started: SystemTime, result: Result<(&Arc<str>, Option<f64>), &Error>) {
+        if let (Ok((provider, cost)), Some(record)) = (result, &mut self.record) {
+            (record.search_provider, record.search_cost) = (Some(provider.clone()), cost);
+        }
+        self.trace.searched(started, result.map(|(provider, _)| &**provider));
     }
 
     /// Notes what the attempt in progress sends the provider: the request's settings, the

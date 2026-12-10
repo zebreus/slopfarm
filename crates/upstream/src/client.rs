@@ -277,7 +277,7 @@ impl Client {
     }
 
     /// What a web search finds, where the provider [searches](Dialect::searches) with the key.
-    pub async fn search(&self, search: &Search) -> Result<Vec<Found>, Error> {
+    pub async fn search(&self, search: &Search) -> Result<Found, Error> {
         let (path, body) = (self.dialect.spell_search(search))
             .ok_or_else(|| Error::Config(format!("{} does not search the web", self.dialect)))?;
         let url = self.url(path);
