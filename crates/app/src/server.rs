@@ -512,6 +512,7 @@ impl State {
                     },
                     chance: c.chance,
                     prompts: c.prompts,
+                    cache_minutes: c.cache.as_secs() / 60,
                 })
                 .collect(),
         })

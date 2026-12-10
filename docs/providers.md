@@ -120,10 +120,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `mistral` | `api.mistral.ai` | `logit_bias`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `developer_role`, `audio_output`, `web_search` | `seed` becomes `random_seed`; tool call IDs become nine letters and digits, the same ID the same way; `name` only on tool messages; unknown message fields left out. |
 | `groq` | `api.groq.com` | `multiple_choices`, `logprobs`, `logit_bias`, `message_names`, `audio_output`, `structured_streaming` | |
 | `deepseek` | `api.deepseek.com` | `multiple_choices`, `logit_bias`, `penalties`, `seed`, `json_schema`, `max_completion_tokens`, `audio_input`, `audio_output`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `web_search`, `parallel_tool_calls`, `functions` | `user` and `safety_identifier` become `user_id`; text parts become strings; in requests with tools, every earlier assistant message carries `reasoning_content`, `" "` if the consumer dropped it; a forced tool choice turns thinking off, since DeepSeek rejects it while thinking. |
-| `xai` | `api.x.ai` | `penalties`, `stop`, `logprobs`, `logit_bias`, `max_tokens`, `audio_output`, `verbosity`, `metadata`, `prediction` | |
+| `xai` | `api.x.ai` | `penalties`, `stop`, `logprobs`, `logit_bias`, `max_tokens`, `audio_output`, `verbosity`, `metadata`, `prediction` | Sends the session as `x-grok-conv-id` (see [sessions](#sessions)). |
 | `cerebras` | `api.cerebras.ai` | `multiple_choices`, `remote_images`, `audio_input`, `files`, `audio_output`, `web_search`, `verbosity`, `metadata`, `stream_usage`, `structured_streaming` | With both token limits, the lower one is sent as `max_completion_tokens`. |
 | `together` | `api.together.xyz`, `api.together.ai` | `logit_bias`, `logprobs`, `service_tier`, `metadata`, `prediction`, `audio_output` | |
-| `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. |
+| `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. Sends the session as `x-session-affinity` (see [sessions](#sessions)). |
 | `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | |
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
@@ -133,12 +133,12 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 
 | Dialect | Detected from | Lacks | Notes |
 | --- | --- | --- | --- |
-| `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. |
+| `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member. Sends the session as `x-session-id` (see [sessions](#sessions)). |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
 | `opencode` | `opencode.ai` | `multiple_choices`, `web_search`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
 | `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
-| `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. |
-| `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. |
+| `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. Sends the session as `x-session-id` (see [sessions](#sessions)). |
+| `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. Sends the session as `x-session-affinity` (see [sessions](#sessions)). |
 | `portkey` | `api.portkey.ai` | | Needs `x-portkey-api-key` and `x-portkey-provider` (or `x-portkey-config`): use `secret_headers` and `headers`. Forwards only the parameters its mapping for the backend lists: give it the backend's `dialect` and `lacks` for the rest (see [Portkey](#portkey--headers-introduction-gateway)). Gateway errors as `{"status": "failure", "message"}`. |
 | (backend's) | LiteLLM proxy | as its backend | Rejects parameters its backend lacks with `UnsupportedParamsError` (400) unless `drop_params` is set, and passes some on that the backend ignores, such as `tool_choice: "none"` to Ollama: give the provider its backend's `dialect`. OpenAI-shaped errors with `code` as a string. |
 
@@ -149,7 +149,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `ollama` | port 11434 | `multiple_choices`, `logit_bias`, `tool_choice`, `parallel_tool_calls`, `max_completion_tokens`, `functions`, `remote_images`, `files`, `developer_role`, `end_user_ids`, `audio_output`, `web_search`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | Ignores unknown fields, so these fail silently without slopfarm. |
 | `lmstudio` | port 1234 | `multiple_choices`, `logprobs`, `max_completion_tokens`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, `json_object`, `end_user_ids`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `stream_usage`, `web_search`, `functions`, `audio_input`, `audio_output`, `files` | |
 | `sglang` | port 30000 | `audio_output` | Reasoning needs `--reasoning-parser` and `chat_template_kwargs`. |
-| `vllm` | (configure) | `end_user_ids`, `audio_output` | |
+| `vllm` | (configure) | `end_user_ids`, `audio_output` | Sends the session as `x-session-id`, for vLLM Router (see [sessions](#sessions)). |
 | `llamacpp` | (configure) | `audio_output` | `n` only up to the server's `--parallel`. |
 | `tgi` | (configure) | `audio_output` | Serves the model named `tgi`. |
 | `koboldcpp` | port 5001 | `multiple_choices`, `tool_choice`, `audio_output` | |
@@ -979,6 +979,124 @@ characters, since Firecrawl takes at most 500.
   and a search of 5 pages reported `creditsUsed` 2.
 
 MiniMax's search is under [MiniMax](#minimax).
+
+## Prompt caches
+
+A provider caches what a prompt starts with, and a later prompt that starts the same
+reads that part from the cache, at a lower price and sooner. The routing models keep a
+conversation where its start is likely cached (see the
+[README](../README.md#configuration)). slopfarm assumes the same of every provider's
+cache:
+
+- A start ends at a message: the tools with the messages up to one. Caches cut prompts
+  into units of their own, from single tokens to 1,280, and some read only a whole
+  earlier prompt; slopfarm ignores both.
+- A start of fewer than 1,250 tokens does not count.
+- A cache keeps a start for some minutes after the last prompt that had it, as each read
+  renews it: the model's `cache_minutes`, else the minutes seen live below, else 10.
+- Neither the lives that providers document nor the cached tokens that answers report
+  count. The lives seen live differ from the documented ones both ways, and answers
+  report as cached what was never sent, such as MiniMax's preamble and OpenLux's hidden
+  prompts.
+
+### Sessions
+
+slopfarm names one session for the prompts with the same tools and first message, which
+every start has, and sends it to the providers whose docs say that they keep the
+requests of a session on the machine that has its cache:
+
+| Dialect | Header | Source |
+|---|---|---|
+| `opencode` | `x-opencode-session` | [Go](https://opencode.ai/docs/console/go/), required |
+| `openrouter` | `x-session-id` | [sticky routing](https://openrouter.ai/docs/guides/best-practices/prompt-caching#provider-sticky-routing) |
+| `vercel` | `x-session-id` | [session affinity](https://vercel.com/docs/ai-gateway/models-and-providers/session-affinity) |
+| `vllm` | `x-session-id` | [vLLM Router](https://github.com/vllm-project/router/blob/main/docs/load_balancing/README.md), with `consistent_hash` |
+| `fireworks` | `x-session-affinity` | [prompt caching](https://docs.fireworks.ai/guides/prompt-caching) |
+| `cloudflare` | `x-session-affinity` | [Workers AI](https://developers.cloudflare.com/workers-ai/features/prompt-caching/), which AI Gateway passes it on to |
+| `xai` | `x-grok-conv-id` | [cache hits](https://docs.grok.com/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits) |
+
+- OpenRouter pins a session to one of a model's providers for 60 idle minutes, but only
+  where cached input costs less than input, so never for a free model. Without a session,
+  it pins by the first system and the first other message.
+- OpenAI before GPT-5.6, Azure, Mistral, Together, Cerebras and Meta route by
+  `prompt_cache_key` in the body instead; xAI and Fireworks take it too. slopfarm passes
+  on a consumer's key and sets none. DeepSeek's `user_id` and Fireworks'
+  `x-prompt-cache-isolation-key` keep caches apart.
+- Gemini, Anthropic's OpenAI compatibility, Groq, DeepSeek, Cohere and MiniMax document
+  no session.
+
+### Seen live
+
+On 2026-12-10 from 19:09 to 21:10 UTC, each target got prompts of about 3,000 tokens of
+made-up words (1,600 at Ablitron), each with a system message of its own, through
+OpenCode Go with one session per prompt where the table says Go. For each wait, one
+prompt was sent once and again after the wait. Two chains sent one prompt every 3
+minutes, 10 times, and every 8 minutes, 12 times, up to 96 minutes. Each wait had one
+sample. A read counts if at least half of the probe's own prompt came from the cache.
+
+| Model, through | Read after idle minutes | Not after | Every 3 min | Every 8 min | Counted |
+|---|---|---|---|---|---|
+| Gemini 4 Argon, Go | 3 | 6–90 | 10/10 | 8/12 | 3 |
+| Claude Haiku 5.5, Go | 3 | 6–90 | 10/10 | 0/12 | 3 |
+| Kimi K3.1 Pro, Go | 3, 6, 10 | 15–90 | 10/10 | 12/12 | 10 |
+| MiniMax-M4, MiniMax (2026-12-06) | 6, 11, 21 | 31 | | | 21 |
+| MiniMax-M4, Go | 15, 30 | 3, 6, 10, 22, 45, 60, 90 | 8/10 | 11/12 | 21 |
+| GLM-5.3, Go | 3–22, 45 | 30, 60, 90 | 10/10 | 12/12 | 22 |
+| Muse Spark 1.3, Go | 3–22 | 30–90 | 10/10 | 10/12 | 22 |
+| DeepSeek V4.1 Flash, Go | 3–30 | 45, 60, 90 | 10/10 | 12/12 | 30 |
+| Muse Ember 1.1, Go | 3–30, 60 | 45, 90 | 10/10 | 12/12 | 30 |
+| MiniMax-M3.1-Flash, MiniMax | 3–45 | 60, 90 | 9/10 | 12/12 | 45 |
+| Ablitron Pro, Ablitron | | 3–90 | 2/10 | 3/12 | 10 |
+| GPT-6.1 Terra, OpenLux | 3 | 6–90 | 0/10 | 10/12 | 10 |
+
+- Reads renew a stable cache: the chains read prompts long after one sent once was gone,
+  Kimi's up to 96 minutes. Haiku's cache did not last from one read to the next 8
+  minutes later; Argon's did 8 times of 12.
+- Documented lives are no guide. Through Go, Kimi K3.1 Pro kept a prompt for 10 minutes
+  where Kimi documents 5, and DeepSeek V4.1 Flash lost one within 45 minutes where
+  DeepSeek documents hours to days.
+- Lives are no fixed timers: some prompts were read after a longer wait than one that
+  missed, such as GLM's at 45 minutes and Muse Ember's at 60.
+- MiniMax-M4 through Go, Ablitron and OpenLux seem to serve each request from one of
+  several machines or channels, each with a cache of its own, so a prompt sent once is
+  read only by chance. A conversation that goes on puts its start on more of them. Some
+  of OpenLux's channels add a hidden prompt of 4,100 to 4,900 tokens and read no more
+  than that from the cache: 1,261 tokens of it each time in the chain every 3 minutes,
+  and 4,224 after 90 minutes.
+- A prompt that shares only a part of an earlier one, ending inside one of its messages
+  or at an earlier message, was read at DeepSeek and GLM, in part at MiniMax-M4 through
+  Go, and not at the others. So slopfarm's starts at each message overstate what most
+  caches serve such a prompt; the next turn of a conversation goes on from the whole
+  earlier prompt, which all serve.
+- A prompt could be read while the first request with its start still ran at DeepSeek,
+  GLM, Kimi and Muse Spark.
+- Gemini 4 never caches the last 2,050 tokens or so of a prompt. Go writes Claude's whole
+  prompt to the cache at each request, at 1.25 times the price of input. MiniMax reports
+  a preamble of 128 to 186 tokens as cached on every request.
+- Answers were not read back in these tests. In the journal, MiniMax-M4 through Go and
+  Ablitron read an answer back when the client sent its reasoning back with it.
+- Through OpenRouter, each provider of a model keeps a cache of its own, and free models
+  are never pinned: in the journal, requests that went to another provider of the model
+  caused 47 of the 48 misses within a few minutes.
+
+### Documented
+
+| Provider | Life without use | A read renews it | Source |
+|---|---|---|---|
+| OpenAI, GPT-5.6 on | 30 minutes, or 12 hours | yes | [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching) |
+| Azure OpenAI | up to an hour | yes | [prompt caching](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching) |
+| Anthropic | 5 minutes, or 1 hour | yes | [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) |
+| Google Gemini | best effort, no time given | | [caching](https://aistudio.google.com/docs/caching) |
+| DeepSeek | a few hours to a few days, best effort | | [KV cache](https://api-docs.deepseek.com/guides/kv_cache) |
+| Kimi | 5 minutes, or 1 hour with `prompt_cache_options` | yes | [context caching](https://platform.kimi.ai/docs/guide/context-caching) |
+| Z.ai | not documented | | [cache](https://docs.z.ai/guides/capabilities/cache) |
+| MiniMax | not documented | | [prompt caching](https://platform.minimax.io/docs/api-reference/text-prompt-caching) |
+| Alibaba | implicit: cleared now and then; explicit: 5 minutes | explicit: yes | [context cache](https://www.alibabacloud.com/help/en/model-studio/context-cache) |
+| Meta | in memory until evicted; `prompt_cache_retention: "24h"` as a hint | | [prompt caching](https://dev.meta.ai/docs/prompt-caching) |
+
+All of these cache by themselves; Anthropic only with `cache_control`, which OpenCode
+adds, and Alibaba's explicit cache only with markers. Changing `reasoning_effort`
+breaks Kimi's hits.
 
 ## Tests
 

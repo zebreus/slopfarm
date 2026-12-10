@@ -40,7 +40,7 @@
 # keep_days = 90                          # default: forever; at least twice the longest budget window
 # The bodies of requests and answers on both sides of slopfarm, deduplicated and
 # compressed. Past the limit, the bodies of the oldest requests go first. At start,
-# slopfarm reads those of the last 5 minutes for what the providers likely have cached.
+# slopfarm reads those that the providers' prompt caches may still hold.
 # keep_days_body = 7                      # default: 7, at most keep_days; 0 keeps none
 # body_limit_mb = 2000                    # default: 2000
 
@@ -65,7 +65,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # What a model lacks beyond that, such as images, and the tokens of input it takes, its
 # provider's model list may say, as OpenRouter's and OpenCode's do; where it does not,
 # say it per model, as for Ablitron Pro below. The routing models take only models known
-# to take 350,000 tokens.
+# to take 350,000 tokens. They keep a conversation on the model whose prompt cache likely
+# holds its start: for as many minutes after its last turn as slopfarm saw the model's
+# cache keep a prompt, or 10 for a model it has not seen. Correct it per model with
+# `cache_minutes`.
 # How much the requests count against budgets, as a multiple of what they cost:
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.
 # A subscription key, for example, costs a fraction of the API price:
@@ -92,10 +95,12 @@ base_url = "http://127.0.0.1:11434/v1"
 # cost_multiplier = { estimated = 0.87 }
 # routing_models = ["slopfarm/dangerously-skip-refusals"]
 # Ablitron Pro takes text only and 1,000,000 tokens, which Ablitron's model list does
-# not say.
+# not say. Its prompt cache served a prompt only now and then, seen live in December
+# 2026, so nothing counts as cached there.
 # [providers.ablitron.models."ablitron-pro"]
 # lacks = ["images"]
 # context = 1_000_000
+# cache_minutes = 0
 
 # OpenLux bills by use. It picks one of the key's groups for each request, each with a
 # price ratio of its own; slopfarm fetches the prices it publishes and counts each model

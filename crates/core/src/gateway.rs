@@ -260,7 +260,13 @@ impl Gateway {
         let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
         quotas.load(&store).await?;
         let cooldowns = Arc::<Cooldowns>::default();
-        let prefixes = Arc::new(Prefixes::load(&store, SystemTime::now()).await);
+        let lives = (config.providers.iter())
+            .flat_map(|(name, provider)| provider.models.iter().map(move |(model, m)| (name, model, m)))
+            .filter_map(|(name, model, m)| {
+                Some((format!("{name}/{model}"), Duration::from_secs(m.cache_minutes? * 60)))
+            })
+            .collect();
+        let prefixes = Arc::new(Prefixes::load(&store, lives, SystemTime::now()).await);
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let shared = match &config.artificial_analysis {
             Some(aa) => Some(Shared {

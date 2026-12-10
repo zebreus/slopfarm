@@ -183,6 +183,9 @@ pub struct CandidateRow {
     pub chance: f64,
     /// How many prompts it likely has cached now that no later one went on from.
     pub prompts: usize,
+    /// How many minutes its prompt cache likely keeps a prompt after the last one that
+    /// had it.
+    pub cache_minutes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -221,9 +221,9 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
     Setup::new(seen, dir, &config).await
 }
 
-/// A request of a conversation, whose system prompt of 1,200 tokens a provider can cache.
+/// A request of a conversation, whose system prompt of 1,600 tokens a provider can cache.
 fn ask(conversation: &str, effort: Option<&str>) -> Value {
-    let system = format!("{conversation}: {}", "Answer briefly. ".repeat(300));
+    let system = format!("{conversation}: {}", "Answer briefly. ".repeat(400));
     let mut body = json!({"model": RECOMMENDED,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": "hi"}]});
     if let Some(effort) = effort {

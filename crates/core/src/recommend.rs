@@ -260,7 +260,7 @@ fn measured(name: &str, slug: &str) -> Option<(String, Option<ReasoningEffort>)>
 /// OpenRouter's `:free`, OpenCode's `-free`, the `-contributor` of variants that train on
 /// requests, and the date that Artificial Analysis gives some versions, such as
 /// `deepseek-v4-1-flash-1017`.
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let key = last.to_lowercase().replace(['.', '_', ' '], "-");
     let key = key
@@ -655,6 +655,8 @@ pub struct CandidateStatus {
     pub chance: f64,
     /// How many prompts it likely has cached now that no later one went on from.
     pub prompts: usize,
+    /// How long its prompt cache likely keeps a prompt after the last one that had it.
+    pub cache: Duration,
 }
 
 impl Recommender {
@@ -802,6 +804,7 @@ impl Recommender {
                     expected: expected(c, tokens),
                     chance: chances[at],
                     prompts: prompts.get(&c.target()).copied().unwrap_or_default(),
+                    cache: self.0.shared.prefixes.life(&c.target()),
                     candidate: c.clone(),
                 })
                 .collect(),

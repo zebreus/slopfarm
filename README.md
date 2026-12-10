@@ -224,8 +224,8 @@ idle_timeout = 300                          # seconds a stream may be silent
 # supports = ["audio_output"]
 # routing_models = []                       # default: ["slopfarm/recommended-option"]
 # What a model lacks beyond the provider, and the tokens of input it takes, where the
-# provider's model list does not say:
-# models = { "some/model" = { lacks = ["images"], context = 128_000 } }
+# provider's model list does not say, and the minutes its prompt cache keeps a prompt:
+# models = { "some/model" = { lacks = ["images"], context = 128_000, cache_minutes = 30 } }
 
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
@@ -522,15 +522,20 @@ score_preference = 45
 Providers cache what a prompt starts with, and a later prompt that starts the same reads
 that part from the cache, at a lower price and sooner. slopfarm notes the starts of
 every prompt that a provider's model answers, whatever name the request used: the tools
-with the messages up to each one, from 1,024 tokens on, the least that OpenAI's and
-Anthropic's caches keep. A start counts as cached for 5 minutes after the last prompt
-that had it, the shortest common life of a prompt cache; MiniMax keeps its cache longer.
-It counts for the account that answered; other accounts of a provider share a cache only
-for some models. OpenCode caches by the session that a request names, and slopfarm names
-the same session for prompts with the same tools and first message, which every start
-has, so that prompts that share a start share the session. slopfarm keeps the starts in
-memory, and at start reads them back from the requests of the last 5 minutes that were
-answered or began to stream, if it keeps their bodies (`keep_days_body`). A request goes
+with the messages up to each one, from 1,250 tokens on. A start counts as
+cached for as long after the last prompt that had it as the model's cache likely keeps
+one: `cache_minutes` of the model's configuration, else the minutes that slopfarm saw
+its cache keep a prompt, from 3 for Claude Haiku 5.5 and Gemini 4 Argon to 45 for
+MiniMax-M3.1-Flash, else 10 (see [prompt caches](docs/providers.md#prompt-caches)).
+What providers document of their caches and the cached tokens they report do not count.
+A start counts for the account that answered; other accounts of a provider share a cache
+only for some models. Several providers keep the requests of one session on the machine
+that has its cache, and OpenCode serves a prompt from its session's cache only. slopfarm
+names the same session for prompts with the same tools and first message, which every
+start has, so that prompts that share a start share the session. slopfarm keeps the
+starts in memory, and at start reads them back from the requests that the caches may
+still hold that were answered or began to stream, if it keeps their bodies
+(`keep_days_body`). A request goes
 to the model whose provider has the longest start of it cached, unless the model cannot
 answer, or is paid by use while one on a plan can answer again. Where several have that
 start, the pick is among them. So a conversation keeps its model while its start is
@@ -674,8 +679,8 @@ not set, slopfarm deletes the bodies of the oldest tenth of the requests until t
 fits, and then the chunks that no body needs any more, at start and every hour. The
 dashboard shows how much room the bodies take, counted at most once a minute; a click on
 a request shows its attempts and bodies. The bodies on the consumer's side hold the
-secrets that slopfarm hides from providers. At start, slopfarm reads those of the last 5
-minutes for the starts of prompts that the providers likely have cached.
+secrets that slopfarm hides from providers. At start, slopfarm reads those that the
+providers' prompt caches may still hold, for the starts of their prompts.
 
 The database's schema grows by migrations, SQL files in
 [`crates/core/src/migrations`](crates/core/src/migrations) that are built into slopfarm.

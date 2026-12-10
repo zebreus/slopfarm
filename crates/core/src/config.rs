@@ -247,6 +247,9 @@ pub struct Model {
     /// The most tokens of input it takes, in place of what its model list says. The
     /// routing models take only models known to take 350,000.
     pub context: Option<u64>,
+    /// How many minutes its prompt cache likely keeps a prompt after the last one that
+    /// had it, in place of what slopfarm saw live of the model, or 10.
+    pub cache_minutes: Option<u64>,
 }
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
@@ -574,8 +577,8 @@ mod tests {
         );
         let pro = &examples.providers["ablitron"].models["ablitron-pro"];
         assert_eq!(
-            (&pro.lacks[..], pro.context),
-            (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000))
+            (&pro.lacks[..], pro.context, pro.cache_minutes),
+            (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000), Some(0))
         );
         assert_eq!(
             examples.providers["ollama"].dialect(),

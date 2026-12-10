@@ -469,10 +469,18 @@ impl Dialect {
         }
     }
 
-    /// The header that names the session of a request, for providers that route and
-    /// cache by it.
+    /// The header that names the session of a request, for providers that keep the
+    /// requests of a session on the machine that has their prompt cache, as their docs
+    /// say (docs/providers.md).
     pub(crate) fn session_header(self) -> Option<http::HeaderName> {
-        matches!(self, Self::OpenCode).then_some(http::HeaderName::from_static("x-opencode-session"))
+        let name = match self {
+            Self::OpenCode => "x-opencode-session",
+            Self::OpenRouter | Self::Vercel | Self::Vllm => "x-session-id",
+            Self::Fireworks | Self::Cloudflare => "x-session-affinity",
+            Self::XAi => "x-grok-conv-id",
+            _ => return None,
+        };
+        Some(http::HeaderName::from_static(name))
     }
 
     /// The header that carries the API key, and whether the key needs a `Bearer` prefix.

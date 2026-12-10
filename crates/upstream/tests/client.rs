@@ -24,7 +24,12 @@ async fn send_posts_json_with_credentials() {
         assert_eq!(headers["x-title"], "slopfarm");
         assert_eq!(headers[header::CONTENT_TYPE], "application/json");
         assert!(headers[header::USER_AGENT].to_str().unwrap().starts_with("slopfarm/"));
-        assert!(headers.get("x-opencode-session").is_none(), "only OpenCode wants it");
+        for session in ["x-opencode-session", "x-session-id", "x-session-affinity"] {
+            assert!(
+                headers.get(session).is_none(),
+                "only providers that route by it get one"
+            );
+        }
         // `send` never streams, whatever the request says.
         assert_eq!(
             *body,

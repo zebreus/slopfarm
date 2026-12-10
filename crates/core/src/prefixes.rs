@@ -2,12 +2,14 @@
 //! starts with, and a later prompt that starts the same reads that part from the cache,
 //! at a lower price and sooner. slopfarm notes the starts of each prompt that a target
 //! answers, whatever name the request used: the tools with the messages up to each one,
-//! from 1,024 tokens on. A start counts as cached at that target for 5 minutes after the
-//! last prompt that had it; other accounts of its provider share the cache only for some
-//! models. The routing models send a request where the longest start of it is cached, so
-//! that requests that start the same, such as the turns of a conversation, share the cache.
-//! slopfarm keeps this in memory, as routing must not wait for the journal, and reads it
-//! back from the journal at start.
+//! from 1,250 tokens on. A start counts as cached at that target for as long as
+//! the model's cache keeps one after the last prompt that had it: what the configuration
+//! says, else what was seen live, else 10 minutes. Neither what providers document nor
+//! what they report about their caches counts, as both are often wrong. Other accounts of
+//! a provider share the cache only for some models. The routing models send a request
+//! where the longest start of it is cached, so that requests that start the same, such as
+//! the turns of a conversation, share the cache. slopfarm keeps this in memory, as routing
+//! must not wait for the journal, and reads it back from the journal at start.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
@@ -19,12 +21,30 @@ use slopfarm_types::Value;
 use crate::bodies::Place;
 use crate::journal::Store;
 use crate::lock;
+use crate::recommend::key;
 
-/// How long a provider keeps a start after the last prompt that had it: the shortest
-/// common life of a prompt cache, such as Anthropic's and OpenAI's 5 minutes.
-const LIFE: Duration = Duration::from_secs(5 * 60);
-/// The fewest tokens that common prompt caches keep, such as OpenAI's and Anthropic's.
-const CACHEABLE: u64 = 1_024;
+/// How long a cache keeps a start after the last prompt that had it, for a model that
+/// neither the configuration nor [`SEEN`] names: a rough guess between the lives seen.
+const LIFE: Duration = Duration::from_secs(10 * 60);
+/// How many minutes the caches of some models kept a start after the last prompt that
+/// had it, by the model's key, wherever it is served: the longest wait after which a
+/// start sent once was still read from the cache, as after every shorter wait. Seen live
+/// in December 2026, through OpenCode Go and for MiniMax's models with MiniMax's own API
+/// (docs/providers.md).
+const SEEN: [(&str, u64); 9] = [
+    ("gemini-4-argon", 3),
+    ("claude-haiku-5-5", 3),
+    ("kimi-k3-1-pro", 10),
+    ("minimax-m4", 21),
+    ("glm-5-3", 22),
+    ("muse-spark-1-3", 22),
+    ("deepseek-v4-1-flash", 30),
+    ("muse-ember-1-1", 30),
+    ("minimax-m3-1-flash", 45),
+];
+/// The fewest tokens of a start that count as cached, as [`tokens`] counts them. Below
+/// them, caches are never worth routing by.
+const CACHEABLE: u64 = 1_250;
 /// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
 /// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
 /// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
@@ -81,7 +101,12 @@ pub(crate) fn starts(request: &Value) -> Vec<Start> {
 /// The starts of the prompts that each target took lately, by `<provider>/<model>`
 /// and hash.
 #[derive(Debug, Default)]
-pub(crate) struct Prefixes(Mutex<HashMap<String, HashMap<u64, Cached>>>);
+pub(crate) struct Prefixes {
+    starts: Mutex<HashMap<String, HashMap<u64, Cached>>>,
+    /// How long the caches of targets keep a start, as the configuration says, by
+    /// `<provider>/<model>`.
+    lives: HashMap<String, Duration>,
+}
 
 /// A start that a target likely has cached.
 #[derive(Debug)]
@@ -93,11 +118,17 @@ struct Cached {
 }
 
 impl Prefixes {
-    /// What the targets likely have cached, from the requests that they took in the last
-    /// 5 minutes as the journal keeps them: nothing where it keeps no bodies.
-    pub(crate) async fn load(store: &Store, now: SystemTime) -> Self {
-        let prefixes = Self::default();
-        let taken = (store.taken(now - LIFE).await).unwrap_or_else(|error| {
+    /// What the targets likely have cached, with the cache `lives` that the configuration
+    /// sets: from the requests that they took within the longest life, as the journal
+    /// keeps them; nothing where it keeps no bodies.
+    pub(crate) async fn load(store: &Store, lives: HashMap<String, Duration>, now: SystemTime) -> Self {
+        let prefixes = Self {
+            lives,
+            ..Self::default()
+        };
+        let seen = SEEN.iter().map(|(_, minutes)| Duration::from_secs(minutes * 60));
+        let longest = (prefixes.lives.values().copied()).chain(seen).fold(LIFE, Duration::max);
+        let taken = (store.taken(now - longest).await).unwrap_or_else(|error| {
             tracing::warn!(%error, "cannot read the requests taken lately");
             Vec::new()
         });
@@ -116,14 +147,24 @@ impl Prefixes {
         prefixes
     }
 
+    /// How long a target's cache likely keeps a start after the last prompt that had it.
+    pub(crate) fn life(&self, target: &str) -> Duration {
+        self.lives.get(target).copied().unwrap_or_else(|| {
+            let model = key(target);
+            (SEEN.iter().find(|(seen, _)| *seen == model))
+                .map_or(LIFE, |(_, minutes)| Duration::from_secs(minutes * 60))
+        })
+    }
+
     /// Notes that a target took a prompt with these starts: it answered, or began to.
     pub(crate) fn note(&self, target: &str, starts: &[Start], now: SystemTime) {
         let Some(last) = starts.last().filter(|last| last.tokens >= CACHEABLE) else {
             return;
         };
-        let mut targets = lock(&self.0);
-        targets.retain(|_, cached| {
-            cached.retain(|_, start| fresh(start, now));
+        let mut targets = lock(&self.starts);
+        targets.retain(|target, cached| {
+            let life = self.life(target);
+            cached.retain(|_, start| fresh(start, now, life));
             !cached.is_empty()
         });
         let cached = targets.entry(target.to_owned()).or_default();
@@ -140,30 +181,32 @@ impl Prefixes {
     /// How many tokens of a prompt with these starts a target likely has cached: those
     /// of the longest start of it that it has.
     pub(crate) fn cached(&self, target: &str, starts: &[Start], now: SystemTime) -> u64 {
-        let targets = lock(&self.0);
+        let targets = lock(&self.starts);
         let Some(cached) = targets.get(target) else {
             return 0;
         };
+        let life = self.life(target);
         (starts.iter().rev())
-            .find(|start| cached.get(&start.hash).is_some_and(|c| fresh(c, now)))
+            .find(|start| cached.get(&start.hash).is_some_and(|c| fresh(c, now, life)))
             .map_or(0, |start| start.tokens)
     }
 
     /// How many prompts each target likely has cached that no later one went on from.
     pub(crate) fn prompts(&self, now: SystemTime) -> HashMap<String, usize> {
-        let targets = lock(&self.0);
+        let targets = lock(&self.starts);
         (targets.iter())
             .map(|(target, cached)| {
-                let ends = cached.values().filter(|c| !c.continued && fresh(c, now));
+                let life = self.life(target);
+                let ends = cached.values().filter(|c| !c.continued && fresh(c, now, life));
                 (target.clone(), ends.count())
             })
             .collect()
     }
 }
 
-/// Whether a target likely still has a start cached.
-fn fresh(cached: &Cached, now: SystemTime) -> bool {
-    now.duration_since(cached.at).unwrap_or_default() < LIFE
+/// Whether a cache that keeps starts for `life` likely still has a start.
+fn fresh(cached: &Cached, now: SystemTime, life: Duration) -> bool {
+    now.duration_since(cached.at).unwrap_or_default() < life
 }
 
 #[cfg(test)]
@@ -230,5 +273,31 @@ mod tests {
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 2);
         prefixes.note("go/glm", &[short, system], t0 + 2 * LIFE);
         assert_eq!(prefixes.prompts(t0 + 2 * LIFE).get("go/kimi"), None, "dropped");
+    }
+
+    #[test]
+    fn a_cache_lasts_as_configured_else_as_seen() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+        let prefixes = Prefixes {
+            lives: HashMap::from([("go/glm-5.3".into(), minutes(5))]),
+            ..Prefixes::default()
+        };
+        assert_eq!(prefixes.life("go/glm-5.3"), minutes(5), "configured");
+        assert_eq!(prefixes.life("openrouter/z-ai/glm-5.3"), minutes(22), "seen elsewhere");
+        assert_eq!(prefixes.life("go/muse-ember-1.1-free"), minutes(30));
+        assert_eq!(prefixes.life("go/some-model"), LIFE);
+
+        // A start of a model whose cache lasts long stays cached that long.
+        let t0 = SystemTime::UNIX_EPOCH;
+        let starts = [Start { hash: 1, tokens: 1_300 }];
+        prefixes.note("minimax/MiniMax-M3.1-Flash", &starts, t0);
+        assert_eq!(
+            prefixes.cached("minimax/MiniMax-M3.1-Flash", &starts, t0 + minutes(44)),
+            1_300
+        );
+        assert_eq!(
+            prefixes.cached("minimax/MiniMax-M3.1-Flash", &starts, t0 + minutes(45)),
+            0
+        );
     }
 }

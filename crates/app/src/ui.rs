@@ -406,7 +406,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A request that no model has a start of cached gets a pick: one at random of the free models and those on a plan that can answer, or of the free models and those paid by use while none on a plan can. "
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
-                "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,024 tokens on, for 5 minutes after the last prompt that had it; unless the model cannot answer, or is paid by use while one on a plan can answer again. Where several have that start, the pick is among them. "
+                "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,250 tokens on, for as long after the last prompt that had it as the model's cache likely keeps one (Cache): as the configuration says, else as slopfarm saw live, else 10 minutes; unless the model cannot answer, or is paid by use while one on a plan can answer again. Where several have that start, the pick is among them. "
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
                 "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
@@ -423,7 +423,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } } }
+                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -448,6 +448,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                         },
                                     }
                                 }
+                                td { class: "num", "{c.cache_minutes} min" }
                                 td { class: "num", "{c.prompts}" }
                             }
                         }
