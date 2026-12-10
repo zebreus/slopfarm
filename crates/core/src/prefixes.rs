@@ -22,6 +22,7 @@ use crate::bodies::Place;
 use crate::journal::Store;
 use crate::lock;
 use crate::recommend::key;
+use crate::tokens;
 
 /// How long a cache keeps a start after the last prompt that had it, for a model that
 /// neither the configuration nor [`SEEN`] names: a rough guess between the lives seen.
@@ -42,33 +43,9 @@ const SEEN: [(&str, u64); 9] = [
     ("muse-ember-1-1", 30),
     ("minimax-m3-1-flash", 45),
 ];
-/// The fewest tokens of a start that count as cached, as [`tokens`] counts them. Below
+/// The fewest tokens of a start that count as cached, as [`tokens::count`] counts them. Below
 /// them, caches are never worth routing by.
 const CACHEABLE: u64 = 1_250;
-/// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
-/// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
-/// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
-const MEDIA_TOKENS: u64 = 1_600;
-
-/// About how many tokens a part of a request takes: one for four ASCII characters or for
-/// any other character, and 1,600 for each image, audio or file part.
-pub(crate) fn tokens(value: &Value) -> u64 {
-    match value {
-        Value::String(text) => {
-            let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
-            ascii.div_ceil(4) + text.chars().filter(|c| !c.is_ascii()).count() as u64
-        }
-        Value::Array(items) => items.iter().map(tokens).sum(),
-        Value::Object(fields) => fields
-            .iter()
-            .map(|(name, value)| match name.as_str() {
-                "image_url" | "input_audio" | "file" => MEDIA_TOKENS,
-                _ => tokens(value),
-            })
-            .sum(),
-        _ => 0,
-    }
-}
 
 /// A start of a prompt: a hash of the tools with the messages up to one, and about how
 /// many tokens they take.
@@ -85,11 +62,11 @@ pub(crate) fn starts(request: &Value) -> Vec<Start> {
     };
     let mut hasher = DefaultHasher::new();
     hasher.write(request["tools"].to_string().as_bytes());
-    let mut sum = tokens(&request["tools"]);
+    let mut sum = tokens::count(&request["tools"]);
     (messages.iter())
         .map(|message| {
             hasher.write(message.to_string().as_bytes());
-            sum += tokens(message);
+            sum += tokens::count(message);
             Start {
                 hash: hasher.finish(),
                 tokens: sum,
@@ -214,20 +191,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn input_is_counted_in_tokens() {
-        let request = json!({"model": "m", "messages": [
-            {"role": "user", "content": [
-                {"type": "text", "text": "a".repeat(4000)},
-                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", "A".repeat(100_000))}},
-            ]},
-            {"role": "user", "content": "äöü"},
-        ]});
-        // 1,000 for the text, 1,600 for the image, 3 for the umlauts, and a few for names.
-        let tokens = tokens(&request);
-        assert!((2603..2620).contains(&tokens), "{tokens}");
-    }
 
     #[test]
     fn prompts_that_start_the_same_share_their_starts() {

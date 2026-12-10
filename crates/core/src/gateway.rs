@@ -30,6 +30,7 @@ use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
+use crate::tokens;
 
 /// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
 /// a copy of the request for each choice, all at once.
@@ -717,7 +718,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         // What the consumer sent, before routing changes it: what a provider has cached of
         // the prompt depends on the request as it came.
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
-        let (starts, tokens) = (prefixes::starts(&sent), prefixes::tokens(&sent));
+        let (starts, tokens) = (prefixes::starts(&sent), tokens::count(&sent));
         let sent = (self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes());
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();

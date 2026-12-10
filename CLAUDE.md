@@ -38,6 +38,7 @@ files changed, and asks once per set of changes to fit them into the project.
   hiding, budgets, pricing, the providers' limits
   (`quota.rs`) and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
   targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
+  how many tokens a request takes, the unit routing measures in (`tokens.rs`),
   the benchmarks of Artificial Analysis, the routing
   models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`
   (`recommend.rs`), the journal with each request's attempts and, deduplicated and

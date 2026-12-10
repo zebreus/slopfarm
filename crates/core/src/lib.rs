@@ -28,6 +28,7 @@ mod quota;
 mod recommend;
 mod search;
 mod secret;
+mod tokens;
 mod trace;
 
 pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
