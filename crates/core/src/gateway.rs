@@ -17,6 +17,7 @@ use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
 use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
+use crate::directory::Directory;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images::{MAX_TOTAL, inline, remote};
@@ -64,6 +65,8 @@ pub struct Gateway {
     /// The routing models that some provider names, if the benchmarks of Artificial
     /// Analysis are configured.
     routers: Vec<Recommender>,
+    /// models.dev's list, if it is configured.
+    directory: Option<Directory>,
 }
 
 /// The clients by API key.
@@ -301,6 +304,10 @@ impl Gateway {
             true => Some(Secrets::load(store.clone()).await?),
             false => None,
         };
+        let directory = match &config.models_dev {
+            Some(models_dev) => Some(Directory::new(models_dev.url.as_deref(), store.clone()).await),
+            None => None,
+        };
         let gateway = Self {
             searcher: Searcher::new(&providers, quotas.clone(), cooldowns.clone()),
             providers,
@@ -318,6 +325,7 @@ impl Gateway {
             models,
             benchmarks: shared.map(|shared| shared.benchmarks),
             routers,
+            directory,
             prices,
         };
         gateway.fetch().await;
@@ -1041,6 +1049,11 @@ impl Gateway {
     /// The routing models that some provider names, if the benchmarks are configured.
     pub fn routers(&self) -> Vec<Recommender> {
         self.routers.clone()
+    }
+
+    /// models.dev's list, if it is configured.
+    pub fn directory(&self) -> Option<Directory> {
+        self.directory.clone()
     }
 
     /// The prices that providers publish for their keys, for the dashboard.

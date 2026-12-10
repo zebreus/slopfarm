@@ -14,6 +14,7 @@ mod budget;
 mod cache;
 mod config;
 mod cooldown;
+mod directory;
 mod donations;
 mod emulate;
 mod gateway;
@@ -36,10 +37,11 @@ pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 pub use bodies::{BodyUsage, Place};
 pub use budget::{BudgetStatus, BudgetWindow, Spending};
 pub use config::{
-    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, Provider,
-    Source, Targets, standard_paths,
+    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, ModelsDev,
+    Provider, Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
+pub use directory::{Directory, DirectoryStatus};
 pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;

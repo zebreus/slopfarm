@@ -350,6 +350,18 @@ reports costs nor has a price, is refused. A target whose provider publishes pri
 its key, but none for the model or none yet, is skipped like one past its budget: an
 alias tries its next target, and a request for that target alone is refused.
 
+With `[models_dev]`, slopfarm mirrors the list of every provider's models with their
+prices that [models.dev](https://models.dev/) publishes: 10,066 models of 329 providers,
+9,638 of them priced, on 2026-12-10. It is for later use, such as to tell which providers
+serve a model and at what list price; nothing routes by it yet. slopfarm fetches it when
+the dashboard shows it, at most every 10 minutes, packed with zstd (0.6 MB rather than
+7 MB), and the database keeps what it uses of it, about 2 MB, as fetched last. The
+dashboard's prices card shows how much it lists.
+
+```toml
+[models_dev]
+```
+
 A provider paid by use can bill more than slopfarm counts: OpenLux bills requests that
 slopfarm gave up on at `timeout`, and starts to answer only after the model thought, up
 to minutes later on its cheapest groups. Keep the long default timeouts for such a

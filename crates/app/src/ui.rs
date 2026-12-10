@@ -6,8 +6,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, DonationRow, FetchedRow,
-    LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
+    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, DirectoryView, DonationRow,
+    FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -74,6 +74,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         budgets,
         limits,
         fetched,
+        directory,
         cooling,
         benchmarks,
         routing_models,
@@ -108,7 +109,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                 Cooling { cooling }
             }
             Providers { setup: setup.clone() }
-            Prices { prices: setup.prices.clone(), fetched, providers: setup.providers.clone() }
+            Prices { prices: setup.prices.clone(), fetched, directory, providers: setup.providers.clone() }
             Secrets { on: setup.hide_secrets, hidden }
             Donations { donations }
             if let Some(view) = benchmarks {
@@ -543,9 +544,15 @@ fn Meter(part: f64) -> Element {
 }
 
 /// What requests cost: the prices, those that providers publish for their keys, and the
-/// providers whose costs count more or less.
+/// providers whose costs count more or less; and how much of models.dev's list slopfarm
+/// mirrors.
 #[component]
-fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<ProviderRow>) -> Element {
+fn Prices(
+    prices: Vec<PriceRow>,
+    fetched: Vec<FetchedRow>,
+    directory: Option<DirectoryView>,
+    providers: Vec<ProviderRow>,
+) -> Element {
     let reporting: Vec<_> = (providers.iter())
         .filter(|p| p.reports_costs)
         .map(|p| p.name.clone())
@@ -555,7 +562,7 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
         .filter(|p| p.cost_multiplier != (1.0, 1.0))
         .map(|p| (p.name, p.cost_multiplier))
         .collect();
-    if prices.is_empty() && fetched.is_empty() && multiplied.is_empty() {
+    if prices.is_empty() && fetched.is_empty() && directory.is_none() && multiplied.is_empty() {
         return rsx! {};
     }
     let publishing = !fetched.is_empty();
@@ -579,6 +586,22 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
                         }
                     }
                     PriceTable { rows: f.prices, chips: false }
+                }
+            }
+            if let Some(d) = directory {
+                p { class: "muted",
+                    a { href: "https://models.dev/", "models.dev" }
+                    match d.age {
+                        Some(seconds) => format!(
+                            " lists {} prices of {} models at {} providers, fetched {} ago. slopfarm mirrors them for later use; nothing routes by them yet.",
+                            count(d.priced as u64), count(d.models as u64), count(d.providers as u64), age(seconds)
+                        ),
+                        None => " lists every provider's models and prices; not fetched yet.".into(),
+                    }
+                    if let Some(error) = d.error {
+                        " "
+                        span { class: "status bad", title: "{error}", "fetch failed" }
+                    }
                 }
             }
             p { class: "muted",

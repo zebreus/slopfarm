@@ -16,14 +16,14 @@ use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, Donation, FetchedPrices, Gateway, Limits, ModelTotals,
-    Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, Directory, Donation, FetchedPrices, Gateway, Limits,
+    ModelTotals, Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
-    Dashboard, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail,
-    RequestRow, SecretRow, Setup, Totals, WindowRow,
+    Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView,
+    RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -247,6 +247,7 @@ pub struct State {
     spending: Spending,
     limits: Limits,
     fetched: FetchedPrices,
+    directory: Option<Directory>,
     benchmarks: Option<Benchmarks>,
     routers: Vec<Recommender>,
     setup: Setup,
@@ -318,6 +319,7 @@ impl State {
             spending: gateway.spending(),
             limits: gateway.limits(),
             fetched: gateway.fetched_prices(),
+            directory: gateway.directory(),
             benchmarks: gateway.benchmarks(),
             routers,
             setup,
@@ -419,6 +421,19 @@ impl State {
                     provider: p.provider,
                 })
                 .collect(),
+            directory: match &self.directory {
+                Some(directory) => {
+                    let status = directory.status().await;
+                    Some(DirectoryView {
+                        providers: status.providers,
+                        models: status.models,
+                        priced: status.priced,
+                        age: status.fetched.map(|at| secs(at, now)),
+                        error: status.error,
+                    })
+                }
+                None => None,
+            },
             cooling: self
                 .limits
                 .cooldowns()

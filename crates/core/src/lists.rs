@@ -118,10 +118,11 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
     }
 }
 
-/// The tables of the lists: `model_lists` and `price_lists`.
+/// The tables of the lists: `model_lists` and `price_lists` by provider, `directories` by
+/// source.
 impl Store {
-    /// Each provider's list in `table`, `model_lists` or `price_lists`, as stored last,
-    /// with when it was fetched.
+    /// The lists in `table` by provider or source, as stored last, with when each was
+    /// fetched.
     pub(crate) async fn lists<T: DeserializeOwned>(
         &self,
         table: &str,
@@ -136,11 +137,12 @@ impl Store {
         Ok(lists)
     }
 
-    /// Stores a provider's list in `table`, fetched at `fetched`, in place of the one before.
+    /// Stores the list of a provider or source in `table`, fetched at `fetched`, in place of
+    /// the one before.
     pub(crate) async fn save_list(
         &self,
         table: &str,
-        provider: &str,
+        name: &str,
         fetched: SystemTime,
         list: &impl Serialize,
     ) -> Result<(), turso::Error> {
@@ -148,7 +150,7 @@ impl Store {
         (self.connect()?)
             .execute(
                 &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)"),
-                (provider, millis(fetched), list),
+                (name, millis(fetched), list),
             )
             .await?;
         Ok(())

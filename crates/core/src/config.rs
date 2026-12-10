@@ -92,6 +92,16 @@ pub struct Config {
     pub budgets: Budgets,
     /// Benchmarks from Artificial Analysis, if it is configured.
     pub artificial_analysis: Option<ArtificialAnalysis>,
+    /// models.dev's list of every provider's models and prices, mirrored if it is configured.
+    pub models_dev: Option<ModelsDev>,
+}
+
+/// Where models.dev's list comes from.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelsDev {
+    /// Where the list is; `https://models.dev/api.json` if not set.
+    pub url: Option<String>,
 }
 
 /// Where the benchmarks of Artificial Analysis come from.
@@ -589,6 +599,8 @@ mod tests {
             (aa.ratings.len(), aa.score_floor, aa.score_preference),
             (2, 29.0, Some(45.0))
         );
+        let models_dev = examples.models_dev.unwrap().url;
+        assert_eq!(models_dev.as_deref(), Some("https://models.dev/api.json"));
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.budgets.clients["alice"].len(), 3);

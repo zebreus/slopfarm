@@ -18,6 +18,8 @@ pub struct Dashboard {
     pub limits: Vec<LimitsRow>,
     /// The prices that providers publish for their keys, as fetched last.
     pub fetched: Vec<FetchedRow>,
+    /// models.dev's list of every provider's models and prices, if it is configured.
+    pub directory: Option<DirectoryView>,
     /// The targets that cool down after failing.
     pub cooling: Vec<CoolingRow>,
     /// The benchmarks of Artificial Analysis, if it is configured.
@@ -79,6 +81,19 @@ pub struct FetchedRow {
     pub error: Option<String>,
     /// By model.
     pub prices: Vec<PriceRow>,
+}
+
+/// models.dev's list of every provider's models and prices, as mirrored last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectoryView {
+    /// How many providers and models it lists, and how many of the models have a price.
+    pub providers: usize,
+    pub models: usize,
+    pub priced: usize,
+    /// Seconds since it was fetched; `None` before a fetch succeeded.
+    pub age: Option<u64>,
+    /// Why the latest fetch failed.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

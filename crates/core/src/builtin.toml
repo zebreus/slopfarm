@@ -215,6 +215,13 @@ base_url = "http://127.0.0.1:11434/v1"
 # "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
 # "muse-spark-1.3" = { points = 0 }  # its own score, not slopfarm's -6
 
+# models.dev's list of every provider's models with their prices (https://models.dev/),
+# mirrored for later use, such as to tell which providers serve a model and at what list
+# price; nothing routes by it yet. The dashboard shows how much it lists. It is fetched
+# when read, at most every 10 minutes, and the database keeps it as fetched last.
+# [models_dev]
+# url = "https://models.dev/api.json"  # default
+
 # Without clients, the API is open to anyone who can reach it. With clients, each
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key
 # file does not exist, slopfarm creates it with a new random key.

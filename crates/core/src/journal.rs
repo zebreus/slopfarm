@@ -27,7 +27,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -38,6 +38,7 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("migrations/8_searches.sql"),
     include_str!("migrations/9_forget_generic_secrets.sql"),
     include_str!("migrations/10_donations.sql"),
+    include_str!("migrations/11_directories.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
