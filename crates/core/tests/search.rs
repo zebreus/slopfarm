@@ -7,12 +7,12 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, artificial_analysis, completion, json, secrets, serve, temp_dir};
+use common::{Seen, Setup, artificial_analysis, completion, json, retry_after, secrets, serve, temp_dir};
 use slopfarm_core::Limits;
 
 /// A model that answers `ok`, and notes what it got.
@@ -183,11 +183,7 @@ async fn without_a_provider_that_can_search_the_request_fails_with_when_to_try_a
     let setup = Setup::new((), temp_dir(), &config(&model, &[("spent", &used_up)])).await;
     let response = setup.post(None, &asking("What is new?", json!({}))).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let wait: u64 = response.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let wait = retry_after(&response);
     assert!((86_000..=86_400).contains(&wait), "until the credits reset: {wait}");
     let body = json(response).await;
     assert_eq!(body["error"]["code"], "web_search_unavailable");
@@ -201,11 +197,8 @@ async fn without_a_provider_that_can_search_the_request_fails_with_when_to_try_a
     for wait in [590..=600, 1190..=1200] {
         let response = setup.post(None, &asking("What is new?", json!({}))).await;
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let after = &response.headers()[header::RETRY_AFTER];
-        assert!(
-            wait.contains(&after.to_str().unwrap().parse::<u64>().unwrap()),
-            "{after:?}"
-        );
+        let after = retry_after(&response);
+        assert!(wait.contains(&after), "{after}");
     }
     assert_eq!(tried.0.lock().unwrap().len(), 2);
 }

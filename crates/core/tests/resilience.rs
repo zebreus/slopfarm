@@ -212,11 +212,8 @@ async fn refusals_pass_through() {
     assert_eq!(events.last(), Some(&"[DONE]"));
 
     let records = setup.records().await;
-    assert!(
-        records
-            .iter()
-            .all(|r| r.status == 200 && r.completion_tokens == Some(7))
-    );
+    let seen: Vec<_> = records.iter().map(|r| (r.status, r.completion_tokens)).collect();
+    assert_eq!(seen, [(200, Some(7)); 2]);
 }
 
 #[tokio::test]

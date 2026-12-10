@@ -139,6 +139,7 @@ async fn streams_hide_usage_unless_asked() {
     assert!(body.contains("\"prompt_tokens\":7"), "{body}");
 
     let records = setup.records().await;
+    assert_eq!(records.len(), 2);
     for r in &records {
         assert_eq!(
             (r.status, r.stream, r.completion_tokens, r.cache_write_tokens),

@@ -35,7 +35,7 @@ files changed, and asks once per set of changes to fit them into the project.
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   emulation of what providers lack, web search for every model (`search.rs`), secret
   hiding, budgets, pricing, the providers' limits
-  and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
+  (`quota.rs`) and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
   targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
   the benchmarks of Artificial Analysis, the routing
   models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`

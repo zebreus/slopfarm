@@ -11,7 +11,6 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -29,7 +28,7 @@ use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use common::{Setup, json, minimax, serve, temp_dir, text};
+use common::{Setup, eventually, json, minimax, serve, temp_dir, text};
 
 #[tokio::test]
 async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
@@ -191,12 +190,8 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     assert!(last(SpanKind::Server).contains("gen_ai.gateway.streamed=true"));
     text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
     assert!(last(SpanKind::Client).contains("gen_ai.provider.name=minimax"));
-    let counted = async {
-        while setup.limits.status().await.iter().all(|p| p.points.is_empty()) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), counted).await.unwrap();
+    let counted = async || setup.limits.status().await;
+    eventually(counted, |limits| limits.iter().any(|p| !p.points.is_empty())).await;
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
     let week = "gen_ai.request.model=MiniMax-M4 slopfarm.provider=plan slopfarm.window=week".to_owned();

@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, chunk, completion, json, minimax, serve, sse, temp_dir, text};
+use common::{Setup, chunk, completion, eventually, json, minimax, retry_after, serve, sse, temp_dir, text};
 
 /// An OpenRouter that lists the models `a` and `x:free`, whose answers cost 0.5 USD, and
 /// whose key has its free-model requests for the day used up, or one that refuses the key.
@@ -184,11 +184,7 @@ async fn used_up_limits_skip_their_targets() {
     assert_eq!(setup.complete("paid", false).await.status(), StatusCode::OK);
     let refused = setup.complete("router/x:free", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry: u64 = refused.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let retry = retry_after(&refused);
     assert!((1..=86_400).contains(&retry), "until midnight UTC: {retry}");
     let error = json(refused).await;
     assert_eq!(error["error"]["code"], "quota_exceeded");
@@ -334,16 +330,7 @@ async fn a_failed_fetch_keeps_the_limits() {
         setup.complete("router/x", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    let failed = async {
-        loop {
-            let limits = setup.limits.status().await;
-            if limits[0].error.is_some() {
-                return limits;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let limits = tokio::time::timeout(Duration::from_secs(5), failed).await.unwrap();
+    let limits = eventually(async || setup.limits.status().await, |limits| limits[0].error.is_some()).await;
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     assert!(limits[0].windows.as_ref().unwrap().1[0].exhausted);
     let refused = setup.complete("router/x:free", false).await;
@@ -526,13 +513,9 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
     assert_eq!(setup.complete("uncensored", false).await.status(), StatusCode::OK);
     // A model answers again once its every used-up window resets, and an alias once one of
     // its targets does.
-    let retry = |response: Response| -> u64 {
+    let retry = |response: Response| {
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        response.headers()[header::RETRY_AFTER]
-            .to_str()
-            .unwrap()
-            .parse()
-            .unwrap()
+        retry_after(&response)
     };
     let wait = retry(setup.complete("full/ablitron-pro", false).await);
     assert!((3500..=3600).contains(&wait), "until the 5 hours reset: {wait}");
@@ -559,7 +542,6 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
     let base = serve(minimax(used.clone())).await;
     let config = format!("[providers.minimax]\nbase_url = \"{base}\"\ndialect = \"minimax\"\nplan_price = 55");
     let setup = Setup::new((), temp_dir(), &config).await;
-    let wait = || tokio::time::sleep(Duration::from_millis(20));
     // MiniMax-M4's API price, 0.8 + 0.31 USD, at its share of the plan, 0.45: 0.4995 USD of
     // the plan. A week of the plan is 0.23 of 55 USD, 12.65, so that is 3.949 points.
     for (seen, expected) in [(6.0, 3.949), (12.0, 7.897)] {
@@ -567,8 +549,8 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
             setup.complete("minimax/MiniMax-M4", false).await.status(),
             StatusCode::OK
         );
-        let wanted = vec![("week".to_owned(), "MiniMax-M4".to_owned(), seen, expected)];
-        assert_eq!(points(&setup, &wanted).await, wanted);
+        let wanted = [("week".to_owned(), "MiniMax-M4".to_owned(), seen, expected)];
+        eventually(async || points(&setup).await, |points| *points == wanted).await;
         // Requests elsewhere, between slopfarm's.
         used.lock().unwrap().1 += 3;
     }
@@ -579,18 +561,13 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let wanted = [("MiniMax-M3.1-Flash", 10.43, "5 hours"), ("MiniMax-M4", 23.05, "week")]
         .map(|(model, usd, window)| (model.to_owned(), usd, window.to_owned()));
-    let mut left = Vec::new();
-    for _ in 0..200 {
+    let left = async || {
         let limits = setup.limits.status().await;
-        left = (limits.iter().flat_map(|p| &p.models))
+        (limits.iter().flat_map(|p| &p.models))
             .map(|m| (m.model.clone(), (m.usd * 100.0).round() / 100.0, m.window.clone()))
-            .collect();
-        if left == wanted {
-            break;
-        }
-        wait().await;
-    }
-    assert_eq!(left, wanted);
+            .collect::<Vec<_>>()
+    };
+    eventually(left, |left| *left == wanted).await;
     let costs: Vec<_> = (setup.records().await.iter())
         .filter(|r| r.status == 200)
         .map(|r| (r.cost.unwrap() * 10_000.0).round() / 10_000.0)
@@ -617,23 +594,14 @@ async fn a_minimax_plan_counts_requests_back_to_back() {
     assert_eq!(first.status(), StatusCode::OK);
     // The second ends before the points of the first are booked.
     assert_eq!(m4().await.status(), StatusCode::OK);
-    let wanted = vec![("week".to_owned(), "MiniMax-M4".to_owned(), 12.0, 7.897)];
-    assert_eq!(points(&setup, &wanted).await, wanted);
+    let wanted = [("week".to_owned(), "MiniMax-M4".to_owned(), 12.0, 7.897)];
+    eventually(async || points(&setup).await, |points| *points == wanted).await;
 }
 
-/// The points of the plans' windows, by window and model, seen and expected: once they are
-/// `wanted`, or as they are after 4 s.
-async fn points(setup: &Setup<()>, wanted: &[(String, String, f64, f64)]) -> Vec<(String, String, f64, f64)> {
-    let mut points = Vec::new();
-    for _ in 0..200 {
-        let limits = setup.limits.status().await;
-        points = (limits.into_iter().flat_map(|p| p.points))
-            .map(|p| (p.window, p.model, p.seen, (p.expected * 1000.0).round() / 1000.0))
-            .collect();
-        if points == wanted {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    points
+/// The points of the plans' windows, by window and model, seen and expected.
+async fn points(setup: &Setup<()>) -> Vec<(String, String, f64, f64)> {
+    let limits = setup.limits.status().await;
+    (limits.into_iter().flat_map(|p| p.points))
+        .map(|p| (p.window, p.model, p.seen, (p.expected * 1000.0).round() / 1000.0))
+        .collect()
 }

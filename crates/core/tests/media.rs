@@ -185,14 +185,11 @@ async fn a_model_that_turns_images_away_is_skipped_without_a_cooldown() {
 #[tokio::test]
 async fn the_model_list_names_the_input_each_model_takes() {
     let setup = setup().await;
-    let list = json(setup.call(Method::GET, "/v1/models", None, Body::empty()).await).await;
+    let list = setup.models(None).await;
     let listed = |id: &str| {
-        let models = list["data"].as_array().unwrap().iter();
-        models
-            .clone()
+        list.iter()
             .find(|m| m["id"] == id)
             .unwrap_or_else(|| panic!("{id} is listed"))
-            .clone()
     };
     let input = |id: &str| listed(id)["architecture"]["input_modalities"].clone();
     assert_eq!(input("router/lab/text"), json!(["text"]));

@@ -2,11 +2,11 @@
 //! journal, and readers of what it answers. Each test binary uses part of it.
 #![allow(dead_code)]
 
-use std::fmt::{Display, Write as _};
+use std::fmt::{Debug, Display, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -44,6 +44,20 @@ pub fn completion(model: impl serde::Serialize, content: &str, usage: Value) -> 
 /// A chunk of a provider's stream: `choices` from `model`.
 pub fn chunk(model: impl serde::Serialize, choices: Value) -> Value {
     json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": choices})
+}
+
+/// A provider's answer to a request, streamed if it asks for that: `content`, and its
+/// `usage` last.
+pub fn answer(body: &Value, content: &str, usage: Value) -> Response {
+    let model = &body["model"];
+    if body["stream"] == true {
+        let choices =
+            json!([{"index": 0, "delta": {"role": "assistant", "content": content}, "finish_reason": "stop"}]);
+        let mut last = chunk(model, json!([]));
+        last["usage"] = usage;
+        return sse([chunk(model, choices), last]);
+    }
+    completion(model, content, usage)
 }
 
 /// Secrets of four kinds, built from pieces so that scanners do not take them for real:
@@ -292,11 +306,16 @@ impl<M> Setup<M> {
         Response::from_parts(parts, Body::from(bytes))
     }
 
+    /// The models listed for a client's key, or without one.
+    pub async fn models(&self, key: Option<&str>) -> Vec<Value> {
+        let body = json(self.call(Method::GET, "/v1/models", key, Body::empty()).await).await;
+        body["data"].as_array().unwrap().clone()
+    }
+
     /// The IDs of the models listed for a client's key, or without one.
     pub async fn model_ids(&self, key: Option<&str>) -> Vec<String> {
-        let body = json(self.call(Method::GET, "/v1/models", key, Body::empty()).await).await;
-        let models = body["data"].as_array().unwrap().iter();
-        models.map(|m| m["id"].as_str().unwrap().to_owned()).collect()
+        let models = self.models(key).await;
+        models.iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect()
     }
 
     /// Stops the gateway; the journal, oldest record first.
@@ -314,6 +333,28 @@ pub async fn text(response: Response) -> String {
 
 pub async fn json(response: Response) -> Value {
     serde_json::from_str(&text(response).await).unwrap()
+}
+
+/// The seconds that a response asks to wait before trying again.
+pub fn retry_after(response: &Response) -> u64 {
+    response.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// What `read` gives once `done` holds for it, read every 20 ms; fails after 5 seconds.
+pub async fn eventually<T: Debug>(read: impl AsyncFn() -> T, done: impl Fn(&T) -> bool) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let value = read().await;
+        if done(&value) {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "not yet after 5 seconds: {value:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// The data of each server-sent event of a body.

@@ -18,7 +18,7 @@ use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
-use common::{Setup, chunk, completion, json, serve, sse, temp_dir, text};
+use common::{Setup, answer, chunk, completion, json, retry_after, serve, sse, temp_dir, text};
 
 /// The text of every answer: 50 characters.
 const TEXT: &str = "fifty characters of text, which take half a second";
@@ -26,27 +26,14 @@ const TEXT: &str = "fifty characters of text, which take half a second";
 /// A provider whose every answer takes 1000 prompt and 1000 completion tokens, and
 /// that reports a cost of 0.75 USD if `reports` is set.
 fn provider(reports: bool) -> Router {
-    let answer = move |axum::Json(body): axum::Json<Value>| async move {
+    let chat = move |axum::Json(body): axum::Json<Value>| async move {
         let mut usage = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
         if reports {
             usage["cost"] = json!(0.75);
         }
-        let choice = |delta: Value, finish: Value| json!([{"index": 0, "delta": delta, "finish_reason": finish}]);
-        if body["stream"] == true {
-            let mut events = vec![
-                chunk("m", choice(json!({"content": TEXT}), Value::Null)),
-                chunk("m", choice(json!({}), json!("stop"))),
-            ];
-            if body["stream_options"]["include_usage"] == true {
-                let mut last = chunk("m", json!([]));
-                last["usage"] = usage;
-                events.push(last);
-            }
-            return sse(events);
-        }
-        completion("m", TEXT, usage)
+        answer(&body, TEXT, usage)
     };
-    Router::new().route("/v1/chat/completions", post(answer))
+    Router::new().route("/v1/chat/completions", post(chat))
 }
 
 async fn config() -> String {
@@ -110,11 +97,7 @@ async fn budgets_refuse_requests_once_used_up() {
     );
     let refused = setup.complete("mock/m", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry: u64 = refused.headers()[header::RETRY_AFTER]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
+    let retry = retry_after(&refused);
     assert!((1..=60).contains(&retry), "{retry}");
     let body = json(refused).await;
     assert_eq!(body["error"]["code"], "budget_exceeded");
@@ -270,13 +253,7 @@ async fn refused(setup: &Setup<()>, model: &str) -> Option<u64> {
     let response = setup.complete(model, false).await;
     match response.status() {
         StatusCode::OK => None,
-        StatusCode::TOO_MANY_REQUESTS => Some(
-            response.headers()[header::RETRY_AFTER]
-                .to_str()
-                .unwrap()
-                .parse()
-                .unwrap(),
-        ),
+        StatusCode::TOO_MANY_REQUESTS => Some(retry_after(&response)),
         status => panic!("{model}: {status}"),
     }
 }
@@ -417,7 +394,7 @@ async fn copies_that_answered_count_for_their_target_when_another_fails() {
     // A provider that lacks several choices answers the first request, for 0.50 USD,
     // and refuses the rest. A backup answers each request for 0.50 USD.
     let calls = Arc::new(AtomicUsize::new(0));
-    let answer = move || async move {
+    let chat = move || async move {
         if calls.fetch_add(1, Ordering::SeqCst) > 0 {
             let error = json!({"error": {"message": "saturated", "type": "rate_limit_error"}});
             return (StatusCode::TOO_MANY_REQUESTS, axum::Json(error)).into_response();
@@ -425,7 +402,7 @@ async fn copies_that_answered_count_for_their_target_when_another_fails() {
         let usage = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
         completion("m", TEXT, usage)
     };
-    let flaky = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
+    let flaky = serve(Router::new().route("/v1/chat/completions", post(chat))).await;
     let backup = serve(provider(false)).await;
     let config = format!(
         r#"

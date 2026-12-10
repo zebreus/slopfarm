@@ -15,8 +15,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 
 use common::{
-    Setup, age_model_lists, artificial_analysis, benchmark, chunk, chunks, completion, json, serve, serve_images, sse,
-    text,
+    Setup, age_model_lists, artificial_analysis, benchmark, chunks, eventually, json, serve, serve_images, text,
 };
 
 /// The request bodies that the providers got, with the provider's name.
@@ -53,19 +52,12 @@ fn answer(body: &Value, reported: Value) -> Response {
         .as_object_mut()
         .unwrap()
         .extend(reported.as_object().unwrap().clone());
-    let model = &body["model"];
-    if body["stream"] == true {
-        let choices = json!([{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]);
-        let mut last = chunk(model, json!([]));
-        last["usage"] = usage;
-        return sse([chunk(model, choices), last]);
-    }
-    completion(model, "ok", usage)
+    common::answer(body, "ok", usage)
 }
 
-/// An OpenCode Go account, below `/inference/go`, with its 5 hours used up if `used_up`.
-/// Its Kimi takes text only.
-fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
+/// An OpenCode Go account, with its 5 hours used up if `used_up`: the base URL that it
+/// serves. Its Kimi takes text only.
+async fn go(name: &'static str, used_up: bool, seen: Seen) -> String {
     let models = json!({"object": "list", "data": [
         {"id": "kimi-k3.1-pro", "object": "model", "type": "chat", "limit": {"context": 1_048_576},
          "modalities": {"input": ["text"], "output": ["text"]},
@@ -91,12 +83,15 @@ fn go(name: &'static str, used_up: bool, seen: Seen) -> Router {
         seen.lock().unwrap().push((name, body));
         answer
     };
-    let list = move || async move { axum::Json(models) };
-    Router::new()
-        .route("/inference/go/openai/v1/models", get(list.clone()))
-        .route("/inference/go/v1/models", get(list))
+    let router = Router::new()
+        .route(
+            "/inference/go/openai/v1/models",
+            get(move || async move { axum::Json(models) }),
+        )
         .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
-        .route("/inference/go/openai/v1/chat/completions", post(chat))
+        .route("/inference/go/openai/v1/chat/completions", post(chat));
+    let served = serve(router).await;
+    format!("{}/inference/go/openai/v1", served.trim_end_matches("/v1"))
 }
 
 /// OpenRouter with Kimi paid by use, and a free model that takes images if `free`.
@@ -157,7 +152,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
     benchmarks.as_array_mut().unwrap().push(glm);
     let (dir, aa) = artificial_analysis(benchmarks).await;
-    let go = serve(go("go-1", false, seen.clone())).await;
+    let go = go("go-1", false, seen.clone()).await;
     let models = ["ablitron-pro", "ablitron-core"];
     let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
     let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
@@ -168,7 +163,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
         "muse-spark-9" = {{ points = -5 }}
         [providers.go-1]
-        base_url = "{}/inference/go/openai/v1"
+        base_url = "{go}"
         dialect = "opencode"
         [providers.ablitron]
         base_url = "{ablitron}"
@@ -180,8 +175,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         [prices]
         "ablitron/*" = {{ input = 3.9, output = 6.5 }}
         {more}
-        "#,
-        go.trim_end_matches("/v1"),
+        "#
     );
     (Setup::new(seen, dir, &config).await, lists)
 }
@@ -192,24 +186,23 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
 /// prices; where a budget counts them, they are no candidates.
 async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<Seen> {
     let seen = Seen::default();
-    let base = |url: String| url.trim_end_matches("/v1").to_owned();
     let (dir, aa) = artificial_analysis(aa).await;
-    let go1 = base(serve(go("go-1", used_up.contains(&"go-1"), seen.clone())).await);
-    let go2 = base(serve(go("go-2", used_up.contains(&"go-2"), seen.clone())).await);
+    let go1 = go("go-1", used_up.contains(&"go-1"), seen.clone()).await;
+    let go2 = go("go-2", used_up.contains(&"go-2"), seen.clone()).await;
     let router = serve(openrouter(free, seen.clone())).await;
     let config = format!(
         r#"{aa}
         [providers.go-1]
-        base_url = "{go1}/inference/go/openai/v1"
+        base_url = "{go1}"
         dialect = "opencode"
         [providers.go-2]
-        base_url = "{go2}/inference/go/openai/v1"
+        base_url = "{go2}"
         dialect = "opencode"
         [providers.router]
         base_url = "{router}"
         dialect = "openrouter"
         [providers.plain]
-        base_url = "{go1}/inference/go/openai/v1"
+        base_url = "{go1}"
         plan = true
 
         [budgets.upstream]
@@ -326,6 +319,7 @@ async fn a_plan_model_answers_at_the_effort_asked_for() {
 
     // The routing model's budget counts what Go reports, as the account's does.
     let records = setup.records().await;
+    assert_eq!(records.len(), 25);
     assert!((records.iter()).all(|r| {
         r.model == "slopfarm/recommended-option"
             && r.status == 200
@@ -460,9 +454,8 @@ async fn a_client_budget_lists_the_input_of_what_it_can_count() {
     );
     let (setup, _) = routing_models(&more).await;
     let input = async |client: &str| {
-        let key = setup.key(client);
-        let list = json(setup.call(Method::GET, "/v1/models", Some(&key), Body::empty()).await).await;
-        let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
+        let list = setup.models(Some(&setup.key(client))).await;
+        let listed = list.iter().find(|m| m["id"] == RECOMMENDED);
         listed.unwrap()["architecture"]["input_modalities"].clone()
     };
     // Go's Kimi takes text only; the list of the provider without prices names no input.
@@ -478,17 +471,16 @@ async fn plain(settings: &str) -> Setup<Seen> {
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
     let (dir, aa) = artificial_analysis(json!([minimax, kimi])).await;
-    let go = serve(go("go-1", false, seen.clone())).await;
+    let go = go("go-1", false, seen.clone()).await;
     let config = format!(
         r#"{aa}
         [providers.plain]
-        base_url = "{}/inference/go/openai/v1"
+        base_url = "{go}"
         plan = true
         {settings}
         [budgets.downstream]
         "slopfarm/recommended-option" = {{ "1d" = 1 }}
-        "#,
-        go.trim_end_matches("/v1"),
+        "#
     );
     Setup::new(seen, dir, &config).await
 }
@@ -614,10 +606,8 @@ async fn conversations_keep_their_accounts_over_a_restart() {
     let seen = Seen::default();
     let (dir, mut config) = artificial_analysis(kimi_only()).await;
     for account in ["go-1", "go-2"] {
-        let go = serve(go(account, false, seen.clone())).await;
-        let base = go.trim_end_matches("/v1");
-        config +=
-            &format!("[providers.{account}]\nbase_url = \"{base}/inference/go/openai/v1\"\ndialect = \"opencode\"\n");
+        let go = go(account, false, seen.clone()).await;
+        config += &format!("[providers.{account}]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n");
     }
     let first = Setup::new(seen.clone(), dir.clone(), &config).await;
     let turn = |agent, next: bool| {
@@ -647,13 +637,8 @@ async fn conversations_keep_their_accounts_over_a_restart() {
 async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();
     let (dir, aa) = artificial_analysis(benchmarks()).await;
-    let go = serve(go("go-1", false, seen.clone())).await;
-    let account = |name: &str, go: &str| {
-        format!(
-            "[providers.{name}]\nbase_url = \"{}/inference/go/openai/v1\"\ndialect = \"opencode\"\n",
-            go.trim_end_matches("/v1"),
-        )
-    };
+    let go = go("go-1", false, seen.clone()).await;
+    let account = |name: &str, go: &str| format!("[providers.{name}]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n");
     let candidates = |setup: &Setup<Seen>| {
         let status = setup.router(RECOMMENDED).status();
         let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
@@ -673,7 +658,7 @@ async fn at_start_the_model_lists_stored_last_count() {
     // fetching the first account's list again failed.
     let two = format!(
         "{aa}{}{}",
-        account("go-1", "http://127.0.0.1:9/v1"),
+        account("go-1", "http://127.0.0.1:9/inference/go/openai/v1"),
         account("go-2", &go)
     );
     let again = Setup::new(seen, dir, &two).await;
@@ -683,16 +668,7 @@ async fn at_start_the_model_lists_stored_last_count() {
         .flat_map(|account| ["kimi-k3.1-pro", "minimax-m4"].map(|model| format!("{account}/{model}")))
         .collect();
     assert_eq!(targets, fetched);
-    let failed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let (targets, errors) = candidates(&again);
-            if !errors.is_empty() {
-                break (targets, errors);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    });
-    let mut failed = failed.await.expect("fetching the list fails");
+    let mut failed = eventually(async || candidates(&again), |(_, errors)| !errors.is_empty()).await;
     failed.0.sort();
     assert_eq!(failed.0, fetched);
     assert!(failed.1[0].starts_with("go-1: "), "{:?}", failed.1);
@@ -781,13 +757,8 @@ async fn images_go_only_to_models_that_take_them() {
     assert_eq!(got(&setup.mock).len(), asked, "{error}");
 
     // The model list names what some candidate takes, and what each model takes.
-    let list = json(setup.call(Method::GET, "/v1/models", None, Body::empty()).await).await;
-    let listed = |id: &str| {
-        (list["data"].as_array().unwrap().iter())
-            .find(|m| m["id"] == id)
-            .unwrap()
-            .clone()
-    };
+    let list = setup.models(None).await;
+    let listed = |id: &str| list.iter().find(|m| m["id"] == id).unwrap();
     assert_eq!(
         listed(RECOMMENDED)["architecture"]["input_modalities"],
         json!(["text", "image"])
@@ -931,11 +902,10 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let small = benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1));
     let (dir, aa) = artificial_analysis(json!([small])).await;
     let seen = Seen::default();
-    let go = serve(go("go-1", false, seen.clone())).await;
+    let go = go("go-1", false, seen.clone()).await;
     let config = format!(
         "{aa}score_floor = 25\nscore_preference = 45\n\
-        [providers.go-1]\nbase_url = \"{}/inference/go/openai/v1\"\ndialect = \"opencode\"\n",
-        go.trim_end_matches("/v1"),
+        [providers.go-1]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n"
     );
     let setup = Setup::new(seen, dir, &config).await;
     let response = setup.post(None, &ask("one", None)).await;
@@ -948,8 +918,8 @@ async fn the_floor_and_the_preferred_score_are_set() {
 async fn the_model_list_has_it() {
     let setup = setup(benchmarks(), &[], false, BUDGET).await;
     let get = |path: &'static str| setup.call(Method::GET, path, None, Body::empty());
-    let list = json(get("/v1/models").await).await;
-    let listed = (list["data"].as_array().unwrap().iter()).find(|m| m["id"] == RECOMMENDED);
+    let list = setup.models(None).await;
+    let listed = list.iter().find(|m| m["id"] == RECOMMENDED);
     assert_eq!(listed.unwrap()["context_length"], 350_000);
     // Before the first request, with the input that its candidates take.
     let input = &listed.unwrap()["architecture"]["input_modalities"];

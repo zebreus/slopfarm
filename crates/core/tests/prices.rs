@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, chunk, completion, json, serve, sse, temp_dir};
+use common::{Setup, answer, artificial_analysis, benchmark, json, serve, temp_dir};
 
 /// What a request below costs at Codex-Gpt-2, the dearer of the key's two groups that
 /// serve gpt-6.1-terra: 123 prompt tokens at 0.5 × 2 USD per million, 3968 cached ones
@@ -47,20 +47,10 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
             "total_used": 649, "total_available": -649, "unlimited_quota": true}}),
         )
     };
-    let answer = |axum::Json(body): axum::Json<Value>| async move {
+    let chat = |axum::Json(body): axum::Json<Value>| async move {
         let usage = json!({"prompt_tokens": 4091, "completion_tokens": 8, "total_tokens": 4099,
                            "prompt_tokens_details": {"cached_tokens": 3968}, "cost": 0});
-        let model = body["model"].clone();
-        if body["stream"] == true {
-            let mut last = chunk(&model, json!([]));
-            last["usage"] = usage;
-            return sse([
-                chunk(&model, json!([{"index": 0, "delta": {"content": "hi"}}])),
-                chunk(&model, json!([{"index": 0, "delta": {}, "finish_reason": "stop"}])),
-                last,
-            ]);
-        }
-        completion(model, "hi", usage)
+        answer(&body, "hi", usage)
     };
     let models =
         || async { axum::Json(json!({"object": "list", "data": [{"id": "gpt-6.1-terra", "object": "model"}]})) };
@@ -69,7 +59,7 @@ fn openlux(down: bool, fetches: Arc<AtomicU32>) -> Router {
         .route("/api/pricing", get(pricing))
         .route("/v1/dashboard/billing/subscription", get(subscription))
         .route("/api/usage/token/", get(token))
-        .route("/v1/chat/completions", post(answer))
+        .route("/v1/chat/completions", post(chat))
 }
 
 #[tokio::test]
