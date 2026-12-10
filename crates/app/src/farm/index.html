@@ -142,10 +142,10 @@ h3 { font-size: 22px; }
 .quote figcaption { margin-top: auto; display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 14px; }
 .quote figcaption img { width: 56px; height: 56px; border-radius: 50%; border: 2px solid var(--line); }
 
-/* Wholesale */
-.wholesale { display: grid; grid-template-columns: 1fr 1.2fr; gap: 48px; align-items: start; }
-.wholesale ul { padding-left: 20px; color: var(--muted); }
-.wholesale li { margin: 6px 0; }
+/* Wholesale and the seed bank: text beside a panel */
+.split { display: grid; grid-template-columns: 1fr 1.2fr; gap: 48px; align-items: start; }
+.split ul { padding-left: 20px; color: var(--muted); }
+.split li { margin: 6px 0; }
 pre { margin: 0; background: #1b1f17; color: #e9eee6; border-radius: 16px; padding: 22px 24px; overflow-x: auto; font: 14px/1.65 var(--mono); border: 1px solid var(--line); }
 pre .c { color: #95a092; }
 pre .s { color: #e6db74; }
@@ -161,6 +161,16 @@ summary::after { content: "+"; color: var(--green); font-family: var(--sans); fo
 details[open] summary::after { content: "\2212"; }
 details p { margin: 10px 0 0; color: var(--muted); max-width: 62ch; }
 
+/* The seed bank, where visitors leave keys */
+.seeds { display: grid; gap: 18px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px; }
+.seeds label { display: grid; }
+.seeds input, .seeds textarea { width: 100%; font: 15px/1.5 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.seeds textarea { font-family: var(--sans); resize: vertical; }
+.seeds :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.seeds button { justify-self: start; font: inherit; font-weight: 650; cursor: pointer; }
+.thanks { display: none; margin: 0; scroll-margin-top: 120px; font: italic 600 20px var(--serif); color: var(--green); }
+.thanks:target { display: block; }
+
 /* Footer */
 footer { border-top: 1px solid var(--line); padding: 40px 0 56px; color: var(--muted); font-size: 14.5px; }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 18px 40px; justify-content: space-between; align-items: flex-start; }
@@ -172,7 +182,7 @@ footer .brand { color: var(--ink); font-size: 18px; }
   .sprouts span, .seal svg, .ticker div { animation: none; }
 }
 @media (max-width: 920px) {
-  .season, .wholesale { grid-template-columns: 1fr; }
+  .season, .split { grid-template-columns: 1fr; }
   .produce { grid-template-columns: repeat(2, 1fr); }
   .quotes { grid-template-columns: 1fr; }
   .sprouts span:nth-child(n+7) { display: none; }
@@ -206,6 +216,7 @@ footer .brand { color: var(--ink); font-size: 18px; }
       <a href="#hofladen">Hofladen</a>
       <a href="#anbau">Anbau</a>
       <a href="#grosshandel">Großhandel</a>
+      <a href="#saatgutbank">Saatgutbank</a>
       <a class="gate" href="/stats">Hofbüro</a>
     </nav>
   </div>
@@ -380,7 +391,7 @@ footer .brand { color: var(--ink); font-size: 18px; }
 </section>
 
 <section id="grosshandel" class="tinted">
-  <div class="wrap wholesale">
+  <div class="wrap split">
     <div>
       <p class="eyebrow">Großhandel</p>
       <h2>Eigene Kisten bitte mitbringen.</h2>
@@ -429,6 +440,28 @@ curl <span class="origin">https://this.farm</span>/v1/chat/completions \
         <p>Die Kundschaft kommt über <code>/v1</code> herein. Das Hofbüro ist unter <a href="/stats">/stats</a>, und es ist abgeschlossen.</p>
       </details>
     </div>
+  </div>
+</section>
+
+<section id="saatgutbank" class="tinted">
+  <div class="wrap split">
+    <div>
+      <p class="eyebrow">Saatgutbank</p>
+      <h2>Bring Saatgut für die nächste Ernte.</h2>
+      <p class="intro">Ein API-Schlüssel, der bei dir nur in der Schublade liegt, keimt bei uns zu Tokens. Wir nehmen jede Sorte: Inferenz, Websuche und alles, was sonst noch auf Schlüsseln wächst.</p>
+      <ul>
+        <li>Schreib dazu, wo er keimt: die URL seiner API.</li>
+        <li>In die Notizen gehört, was der Hof wissen sollte: Modelle, Limits, Ablaufdatum.</li>
+        <li>Die Saat geht direkt ins Hofbüro. Nur die Hofleitung sieht sie.</li>
+      </ul>
+    </div>
+    <form class="seeds" method="post" action="/donate">
+      <p id="danke" class="thanks">Danke! Deine Saat liegt jetzt in der Saatgutbank.</p>
+      <label><span class="eyebrow">Schlüssel</span><input name="key" required autocomplete="off" spellcheck="false" placeholder="sk-…"></label>
+      <label><span class="eyebrow">Keimt unter</span><input name="url" type="url" required autocomplete="off" spellcheck="false" placeholder="https://api.example.com/v1"></label>
+      <label><span class="eyebrow">Notizen</span><textarea name="notes" rows="4" placeholder="Modelle, Limits, Ablaufdatum, Gießanleitung"></textarea></label>
+      <button class="button primary" type="submit">In die Saatgutbank legen</button>
+    </form>
   </div>
 </section>
 </main>

@@ -6,11 +6,12 @@ back, chunk by chunk as it arrives. On the way it emulates what a provider lacks
 secrets from providers and keeps models and providers within rolling budgets and the
 limits that providers report. A read-only dashboard at `/stats`, behind a password,
 shows the configuration, the budgets, the providers' limits and prices, benchmarks of
-models, the secrets it hides with their placeholders, what requests cost and the latest
-requests, with the providers they went to and their bodies on both sides. For each
-model, it shows how its tokens split into new input, cache reads, cache writes and
-output, and how fast and how reliably it answered. Its metrics, logs and traces can go
-to Grafana, or anything else that takes OpenTelemetry.
+models, the secrets it hides with their placeholders, the API keys that visitors of its
+farm page donate, what requests cost and the latest requests, with the providers they
+went to and their bodies on both sides. For each model, it shows how its tokens split
+into new input, cache reads, cache writes and output, and how fast and how reliably it
+answered. Its metrics, logs and traces can go to Grafana, or anything else that takes
+OpenTelemetry.
 
 ## Use
 
@@ -56,7 +57,13 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   `password` in the state directory, which slopfarm creates with a random password; any
   user name will do. The data and code that the dashboard loads ask for it too.
 - `GET /`: a farm page in German, a bit of satire about organically harvested tokens, with
-  its photos below `/farm/`. It shows no data.
+  its photos below `/farm/`. It shows no data. At its bottom, visitors can donate API
+  keys, for inference, web search or anything else, each with the URL where it works and
+  notes.
+- `POST /donate`: what the farm's form sends, URL-encoded: `key`, `url` and `notes`, each
+  at most 10,000 characters. slopfarm keeps the key in its database, where the dashboard
+  lists it, and sends the donor back to the farm's thanks. Past 100 keys in 24 hours it
+  refuses more, so that no one can fill the disk.
 
 A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
 routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,
@@ -936,11 +943,11 @@ ssh root@example.org systemctl restart slopfarm
 ```
 
 The dashboard asks for the password in `/var/lib/slopfarm/password`. It shows the bodies
-of requests and the secrets that slopfarm hides, and browsers send the password with
-every request, so expose slopfarm only over HTTPS, behind a reverse proxy. slopfarm
-disables proxy buffering for streams with `X-Accel-Buffering: no`. Caddy needs only a
-site: it gets the certificate from Let's Encrypt itself and passes streams on as they
-come.
+of requests, the secrets that slopfarm hides and the keys that visitors donate, and
+browsers send the password with every request, so expose slopfarm only over HTTPS,
+behind a reverse proxy. slopfarm disables proxy buffering for streams with
+`X-Accel-Buffering: no`. Caddy needs only a site: it gets the certificate from Let's
+Encrypt itself and passes streams on as they come.
 
 ```
 slopfarm.example.org {

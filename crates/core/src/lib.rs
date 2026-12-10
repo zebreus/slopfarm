@@ -14,6 +14,7 @@ mod budget;
 mod cache;
 mod config;
 mod cooldown;
+mod donations;
 mod emulate;
 mod gateway;
 mod hiding;
@@ -39,6 +40,7 @@ pub use config::{
     Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
+pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};

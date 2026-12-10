@@ -26,6 +26,8 @@ pub struct Dashboard {
     pub routing_models: Vec<RecommendedView>,
     /// The secrets that providers saw only as placeholders, newest first.
     pub hidden: Vec<SecretRow>,
+    /// The keys that visitors of the farm donated, newest first.
+    pub donations: Vec<DonationRow>,
 }
 
 /// The configuration, without secrets.
@@ -207,6 +209,16 @@ pub struct SecretRow {
     /// What providers saw in its place.
     pub placeholder: String,
     /// Seconds since it was first hidden.
+    pub age: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DonationRow {
+    pub key: String,
+    /// Where the key works, as its donor says.
+    pub url: String,
+    pub notes: String,
+    /// Seconds since it was donated.
     pub age: u64,
 }
 

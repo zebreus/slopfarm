@@ -1,5 +1,5 @@
 //! The server: command line, logging, and serving the API next to the dashboard and the
-//! farm.
+//! farm, where visitors can donate keys.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,22 +8,22 @@ use std::time::{Duration, Instant, SystemTime};
 use axum::extract::{Path, Request};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
-use axum::{Extension, Router};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Form, Router};
 use dioxus::cli_config;
 use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Password,
-    Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, Donation, FetchedPrices, Gateway, Limits, ModelTotals,
+    Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
-    Dashboard, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow,
-    SecretRow, Setup, Totals, WindowRow,
+    Dashboard, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestDetail,
+    RequestRow, SecretRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -142,10 +142,12 @@ async fn serve(config: Config, source: Source) -> Result<(), BoxError> {
     Ok(())
 }
 
-/// The farm at `/` with its photos below `/farm/`, the API below `/v1` and the dashboard
-/// at `/stats`. The dashboard and the data and code that it loads ask for the password.
+/// The farm at `/` with its photos below `/farm/` and its donations at `/donate`, the API
+/// below `/v1` and the dashboard at `/stats`. The dashboard and the data and code that it
+/// loads ask for the password.
 fn router(state: State, password: Password, gateway: Gateway) -> Router {
     let password = Arc::new(password);
+    let store = state.store.clone();
     let dashboard = Router::<FullstackState>::new()
         .register_server_functions()
         .serve_static_assets()
@@ -158,6 +160,7 @@ fn router(state: State, password: Password, gateway: Gateway) -> Router {
     Router::new()
         .route("/", get(|| async { Html(FARM) }))
         .route("/farm/{photo}", get(photo))
+        .route("/donate", post(donate).with_state(store))
         .merge(dashboard)
         .merge(slopfarm_downstream::router(gateway))
 }
@@ -172,6 +175,48 @@ async fn photo(Path(name): Path<String>) -> Response {
         (header::CACHE_CONTROL, "public, max-age=86400"),
     ];
     (headers, *photo).into_response()
+}
+
+/// The most characters of a donated key, its URL or its notes.
+const DONATION_LENGTH: usize = 10_000;
+
+/// A key that a visitor of the farm donates, as its form sends it.
+#[derive(serde::Deserialize)]
+struct DonationForm {
+    key: String,
+    url: String,
+    notes: String,
+}
+
+/// Keeps a donated key for the dashboard and sends the donor back to the farm's thanks.
+async fn donate(axum::extract::State(store): axum::extract::State<Store>, Form(form): Form<DonationForm>) -> Response {
+    let (key, url, notes) = (form.key.trim(), form.url.trim(), form.notes.trim());
+    let long = [key, url, notes]
+        .iter()
+        .any(|field| field.chars().count() > DONATION_LENGTH);
+    if key.is_empty() || url.is_empty() || long {
+        let ask =
+            format!("Bitte einen Schlüssel und seine URL angeben, mit höchstens {DONATION_LENGTH} Zeichen je Feld.");
+        return (StatusCode::BAD_REQUEST, ask).into_response();
+    }
+    let donation = Donation {
+        key: key.to_owned(),
+        url: url.to_owned(),
+        notes: notes.to_owned(),
+        at: SystemTime::now(),
+    };
+    match store.donate(&donation).await {
+        Ok(true) => Redirect::to("/#danke").into_response(),
+        Ok(false) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Die Saatgutbank ist für heute voll. Komm morgen wieder.",
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::warn!(%error, "cannot keep a donated key");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 /// Lets a request through that carries the password, with any user name, and else asks
@@ -404,6 +449,14 @@ impl State {
                     placeholder: h.placeholder,
                 })
                 .collect(),
+            donations: (self.store.donations().await?.into_iter())
+                .map(|d| DonationRow {
+                    age: secs(d.at, now),
+                    key: d.key,
+                    url: d.url,
+                    notes: d.notes,
+                })
+                .collect(),
             bodies: {
                 let usage = self.body_usage().await?;
                 BodiesView {
@@ -599,12 +652,10 @@ mod tests {
         assert_eq!(shown, served);
     }
 
-    /// The farm, its photos and the API are open; the dashboard and its data ask for the
-    /// password, with any user name.
-    #[tokio::test]
-    async fn the_dashboard_asks_for_the_password() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-password-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    /// The whole of slopfarm with the builtin configuration, its database in `dir` and the
+    /// password `secret`.
+    async fn app(dir: &std::path::Path) -> Router {
+        std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("password"), "secret\n").unwrap();
         let config = format!("password_file = \"{}/password\"", dir.display());
         let config = Config::parse(&config, Source::Builtin).unwrap();
@@ -614,7 +665,15 @@ mod tests {
         let state = State::new(&config, &Source::Builtin, store, &gateway);
         // Dioxus serves the dashboard's code from `public/` next to the executable.
         std::fs::create_dir_all(std::env::current_exe().unwrap().with_file_name("public")).unwrap();
-        let app = router(state, Password::new(&config.password_file()).unwrap(), gateway);
+        router(state, Password::new(&config.password_file()).unwrap(), gateway)
+    }
+
+    /// The farm, its photos and the API are open; the dashboard and its data ask for the
+    /// password, with any user name.
+    #[tokio::test]
+    async fn the_dashboard_asks_for_the_password() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-password-test-{}", std::process::id()));
+        let app = app(&dir).await;
         let get = |path: &str, user: Option<(&str, &str)>| {
             let mut request = axum::http::Request::get(path).body(Body::empty()).unwrap();
             if let Some((user, password)) = user {
@@ -650,6 +709,48 @@ mod tests {
         }
         let data = get("/api/dashboard", Some(("anyone", "secret"))).await.unwrap();
         assert_eq!(data.status(), StatusCode::OK);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The farm's form donates a key with its URL and notes to the dashboard, but neither
+    /// a key without its URL nor an overlong one.
+    #[tokio::test]
+    async fn donated_keys_reach_the_dashboard() {
+        let dir = std::env::temp_dir().join(format!("slopfarm-donation-test-{}", std::process::id()));
+        let app = app(&dir).await;
+        for sent in ["action=\"/donate\"", "name=\"key\"", "name=\"url\"", "name=\"notes\""] {
+            assert!(FARM.contains(sent), "{sent}");
+        }
+        let donate = |form: String| {
+            let request = axum::http::Request::post("/donate")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        // Spaces around a field are dropped.
+        let kept = donate("key=+sk-gift+&url=https%3A%2F%2Fapi.example.com%2Fv1&notes=Gie%C3%9Fen".into());
+        let kept = kept.await.unwrap();
+        assert_eq!(kept.status(), StatusCode::SEE_OTHER);
+        assert_eq!(kept.headers()[header::LOCATION], "/#danke");
+        for refused in [
+            "key=sk-gift&url=+&notes=".into(),
+            format!("key={}&url=a&notes=", "k".repeat(DONATION_LENGTH + 1)),
+        ] {
+            assert_eq!(donate(refused).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+
+        let mut request = axum::http::Request::get("/api/dashboard").body(Body::empty()).unwrap();
+        request
+            .headers_mut()
+            .typed_insert(Authorization::basic("anyone", "secret"));
+        let dashboard = app.oneshot(request).await.unwrap().into_body();
+        let dashboard = axum::body::to_bytes(dashboard, usize::MAX).await.unwrap();
+        let dashboard: Dashboard = serde_json::from_slice(&dashboard).unwrap();
+        let shown: Vec<_> = (dashboard.donations.iter())
+            .map(|d| (d.key.as_str(), d.url.as_str(), d.notes.as_str()))
+            .collect();
+        assert_eq!(shown, [("sk-gift", "https://api.example.com/v1", "Gießen")]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

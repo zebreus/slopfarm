@@ -6,8 +6,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, FetchedRow, LimitsRow,
-    ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
+    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, DonationRow, FetchedRow,
+    LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -78,6 +78,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         benchmarks,
         routing_models,
         hidden,
+        donations,
     } = dashboard;
     let image_networks = setup.image_networks.join(", ");
     rsx! {
@@ -109,6 +110,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             Providers { setup: setup.clone() }
             Prices { prices: setup.prices.clone(), fetched, providers: setup.providers.clone() }
             Secrets { on: setup.hide_secrets, hidden }
+            Donations { donations }
             if let Some(view) = benchmarks {
                 Benchmarks { view }
             }
@@ -618,6 +620,35 @@ fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
                                     td { class: "secret", code { "{secret}" } }
                                     td { class: "secret", code { "{placeholder}" } }
                                     td { "{kind}" }
+                                    td { class: "muted", "{age(seconds)} ago" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Donations(donations: Vec<DonationRow>) -> Element {
+    rsx! {
+        section { class: "card",
+            h2 { "Donations" }
+            if donations.is_empty() {
+                p { class: "muted", "No key has been donated yet. Visitors can donate keys at the bottom of the farm." }
+            } else {
+                p { {plural(donations.len() as u64, "key")} " donated at the bottom of the farm, newest first." }
+                div { class: "scroll",
+                    table {
+                        thead { tr { th { "Key" } th { "URL" } th { "Notes" } th { "Donated" } } }
+                        tbody {
+                            for DonationRow { key, url, notes, age: seconds } in donations {
+                                tr {
+                                    td { class: "secret", code { "{key}" } }
+                                    td { class: "secret", code { "{url}" } }
+                                    td { class: "secret", "{notes}" }
                                     td { class: "muted", "{age(seconds)} ago" }
                                 }
                             }
