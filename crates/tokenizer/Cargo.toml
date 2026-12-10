@@ -1,0 +1,18 @@
+[package]
+name = "slopfarm-tokenizer"
+description = "How many tokens Claude Opus 5 takes for a text"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish.workspace = true
+
+[dependencies]
+# Pinned to Unicode 16.0, which the counts were measured with.
+unicode-normalization = "=0.1.24"
+unicode-properties = { version = "=0.1.3", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

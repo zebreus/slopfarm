@@ -202,8 +202,8 @@ mod tests {
             starts(&json!({"model": "m", "tools": tools, "messages": all, "temperature": 1}))
         };
         let first = chat(&tools, &["Hi"]);
-        // The tools take 3 tokens, the system message 1,202 and the question 2 more.
-        assert_eq!(first.iter().map(|s| s.tokens).collect::<Vec<_>>(), [1_205, 1_207]);
+        // The tools take 5 tokens, the system message 2,103 and the question 6 more.
+        assert_eq!(first.iter().map(|s| s.tokens).collect::<Vec<_>>(), [2_108, 2_114]);
         let next = chat(&tools, &["Hi", "And then?"]);
         assert_eq!((next.len(), &next[..2]), (3, &first[..]));
         let other = chat(&tools, &["Hello"]);

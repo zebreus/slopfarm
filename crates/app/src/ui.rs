@@ -419,7 +419,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for a request of {count(view.tokens)} input tokens, as the latest." }
+            p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for the latest request, of {count(view.tokens)} input tokens as Claude Opus 5's tokenizer counts them." }
             if !view.usage.is_empty() {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }

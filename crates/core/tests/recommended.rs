@@ -221,7 +221,7 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
     Setup::new(seen, dir, &config).await
 }
 
-/// A request of a conversation, whose system prompt of 1,600 tokens a provider can cache.
+/// A request of a conversation, whose system prompt of 2,800 tokens a provider can cache.
 fn ask(conversation: &str, effort: Option<&str>) -> Value {
     let system = format!("{conversation}: {}", "Answer briefly. ".repeat(400));
     let mut body = json!({"model": RECOMMENDED,
@@ -798,7 +798,7 @@ async fn images_go_only_to_models_that_take_them() {
 async fn long_inputs_are_refused_before_any_provider() {
     let setup = setup(benchmarks(), &[], false, BUDGET).await;
     let mut long = ask("one", None);
-    long["messages"][1]["content"] = "word ".repeat(300_000).into();
+    long["messages"][1]["content"] = "word ".repeat(400_000).into();
     let response = setup.post(None, &long).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error = json(response).await;

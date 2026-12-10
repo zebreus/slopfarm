@@ -13,6 +13,7 @@ slopfarm-types = { path = "crates/types" }
 slopfarm-upstream = { path = "crates/upstream" }
 slopfarm-downstream = { path = "crates/downstream" }
 slopfarm-core = { path = "crates/core" }
+slopfarm-tokenizer = { path = "crates/tokenizer" }
 
 axum = { version = "0.8", default-features = false }
 bytes = "1"

@@ -1,31 +1,67 @@
 //! How many tokens a part of a request takes: the unit in which routing measures requests,
-//! the starts of their prompts and what models take.
+//! the starts of their prompts and what models take. A text takes as many as Claude Opus
+//! 5's tokenizer counts (`slopfarm-tokenizer`), which counts more for most texts than the
+//! tokenizers of other models, so that routing seldom takes a request for smaller than it is.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::{LazyLock, Mutex};
 
 use slopfarm_types::Value;
+
+use crate::lock;
 
 /// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
 /// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
 /// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
 const MEDIA_TOKENS: u64 = 1_600;
+/// The shortest text whose count is kept: agents send the messages of a conversation again
+/// with each turn, and a longer text takes long enough to count to be worth keeping.
+const KEPT_BYTES: usize = 1_000;
+/// How many counts are kept at most; then all are dropped.
+const KEPT: usize = 100_000;
 
-/// About how many tokens a part of a request takes: one for four ASCII characters or for
-/// any other character, and 1,600 for each image, audio or file part.
+/// The counts of the long texts counted lately, by a hash of the text.
+static COUNTS: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
+
+/// How many tokens a part of a request takes: as many as its texts, the names of its fields
+/// among them, and 1,600 for each image, audio or file part.
 pub(crate) fn count(value: &Value) -> u64 {
     match value {
-        Value::String(text) => {
-            let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
-            ascii.div_ceil(4) + text.chars().filter(|c| !c.is_ascii()).count() as u64
-        }
+        Value::String(text) => tokens(text),
         Value::Array(items) => items.iter().map(count).sum(),
-        Value::Object(fields) => fields
-            .iter()
+        Value::Object(fields) => (fields.iter())
             .map(|(name, value)| match name.as_str() {
                 "image_url" | "input_audio" | "file" => MEDIA_TOKENS,
-                _ => count(value),
+                _ => tokens(name) + count(value),
             })
             .sum(),
         _ => 0,
     }
+}
+
+/// How many tokens a text takes. A long one counted lately is not counted again.
+fn tokens(text: &str) -> u64 {
+    if text.len() < KEPT_BYTES {
+        return slopfarm_tokenizer::count(text);
+    }
+    let hash = hash(text);
+    if let Some(&tokens) = lock(&COUNTS).get(&hash) {
+        return tokens;
+    }
+    let tokens = slopfarm_tokenizer::count(text);
+    let mut counts = lock(&COUNTS);
+    if counts.len() >= KEPT {
+        counts.clear();
+    }
+    counts.insert(hash, tokens);
+    tokens
+}
+
+fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(text.as_bytes());
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -36,15 +72,20 @@ mod tests {
 
     #[test]
     fn input_is_counted_in_tokens() {
-        let request = json!({"model": "m", "messages": [
-            {"role": "user", "content": [
-                {"type": "text", "text": "a".repeat(4000)},
-                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", "A".repeat(100_000))}},
-            ]},
-            {"role": "user", "content": "äöü"},
-        ]});
-        // 1,000 for the text, 1,600 for the image, 3 for the umlauts, and a few for names.
-        let tokens = count(&request);
-        assert!((2603..2620).contains(&tokens), "{tokens}");
+        let image = format!("data:image/png;base64,{}", "A".repeat(100_000));
+        let request = json!({"messages": [{"role": "user", "content": [
+            {"type": "text", "text": "The quick brown fox jumps over the lazy dog."},
+            {"type": "image_url", "image_url": {"url": image}},
+        ]}]});
+        // 18 for the sentence, 1,600 for the image however large, and 12 for the names
+        // and the other values.
+        assert_eq!(count(&request), 1_630);
+    }
+
+    #[test]
+    fn a_long_text_is_counted_once() {
+        let text = "Thanks, that works. ".repeat(100);
+        assert_eq!(tokens(&text), 800);
+        assert_eq!(lock(&COUNTS).get(&hash(&text)), Some(&800));
     }
 }

@@ -464,6 +464,12 @@ as their provider's model list or the configuration says (`context`):
 aliases should reach. A routing model that no provider names does not exist. Each has
 its own candidates and budgets; everything else below applies to both.
 
+Routing counts the tokens of a request as Claude Opus 5's tokenizer counts its texts,
+the names of its fields among them, and 1,600 tokens for each image, audio or file part
+([`slopfarm-tokenizer`](crates/tokenizer)). That tokenizer takes more tokens for most
+texts than those of other models, so that a request is seldom taken for smaller than it
+is: 350,000 of its tokens are about 280,000 of theirs.
+
 A provider's model is the one that Artificial Analysis lists by the same name: the last
 part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
 `-free` and `-contributor`, and without the date of a version, such as the `1017` of
@@ -592,9 +598,8 @@ cost, as upstream budgets do, and a free model at its list price, so that consum
 cannot use up free models at once: Artificial Analysis's price, with its price of cached
 input. A model is left out whose cost a budget would count but slopfarm cannot tell,
 without a price and from a provider that reports none, and so is a free one without a
-list price, while the routing model or the client has a budget. Larger inputs, at four
-characters a token and 1,600 tokens an image, audio or file part, get `400` with `code:
-"context_length_exceeded"`; without a model, requests get `503` with `code:
+list price, while the routing model or the client has a budget. Larger inputs get `400`
+with `code: "context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes, and after a minute while a list is missing. At start, slopfarm
 works out the candidates from the lists and benchmarks that the database kept, and waits
@@ -842,6 +847,7 @@ sum by (slopfarm_provider) (increase(gen_ai_client_operation_cost_sum[1d]))
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
 | [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, web search, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |
 | [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging and OTLP export, server, dashboard and farm page. |
+| [`slopfarm-tokenizer`](crates/tokenizer) | How many tokens Claude Opus 5 takes for a text, offline, as [ctok](https://github.com/sanderland/ctok)'s reconstruction of its tokenizer counts: the Rust port of Oh My Pi in cortexkit-tokens, cut down to Opus 5 and 1.5 to 2 times as fast. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or
 channels on the way: hyper body → `EventStream` (SSE decoding, normalization) →
@@ -961,4 +967,6 @@ On NixOS, the site's body goes in
 ## License
 
 slopfarm is free software under the [GNU Affero General Public License](LICENSE),
-version 3 or any later version.
+version 3 or any later version. The tokenizer in [crates/tokenizer](crates/tokenizer) is
+code and data of cortexkit-tokens, Oh My Pi and ctok under the MIT license, as its
+[NOTICE.md](crates/tokenizer/NOTICE.md) says.
