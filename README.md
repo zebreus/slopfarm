@@ -149,10 +149,10 @@ runs between them, of at least 12 and 6 letters and digits, or three of 6. Names
 words, maybe numbered, numbers and UUIDs, such as `user-<uuid>-v2`, are no keys. Nor
 are MCP tool names, `mcp__<server>__<tool>`, ids after `id`, such as `"id": "call_…"`
 or `<tool-use-id>toolu_…`, hashes named by their algorithm, such as `sha256-<hash>`,
-names in paths, after a `/` or `\`, and names of files and hosts, before a `.` and a
-letter or digit, such as the hash in `pack-<hash>.pack`. A name without any of these,
-such as `cache-<hash>`, looks like a key and is hidden. Elsewhere an API id such as
-`call_…` looks the same: in text it is hidden too and put back like a key, and the
+names that start with `tmp` or `temp`, such as `tmp_<random>`, names in paths, after a
+`/` or `\`, and names of files and hosts, before a `.` and a letter or digit, such as
+the hash in `pack-<hash>.pack`. A name without any of these, such as `cache-<hash>`,
+looks like a key and is hidden. Elsewhere an API id such as `call_…` looks the same: in text it is hidden too and put back like a key, and the
 dashboard lists it as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
 a URL path, is not found there, since it looks like base64 data. A password or token
 that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole.

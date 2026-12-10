@@ -1131,6 +1131,8 @@ mod tests {
                 "owm_",
             ),
             ("prefixed_key", p("s", "f-") + &fill(HEX, 48, 42), "sf-"),
+            // A temporary key is still a key: only a name that starts with `tmp` is none.
+            ("prefixed_key", p("sk_t", "mp_") + &fill(B62, 32, 121), "sk_tmp_"),
         ]
     }
 
@@ -1430,9 +1432,9 @@ mod tests {
                 "![avatar](https://img.example.com/?url=avatar.png&sig={})",
                 fill(HEX, 64, 107)
             ),
-            // MCP tool names with ids of any shape, hashes named by their algorithm, files
-            // with extensions in capitals or with digits, and paths of Windows, also in
-            // JSON text.
+            // MCP tool names with ids of any shape, hashes named by their algorithm,
+            // temporary names, files with extensions in capitals or with digits, and paths
+            // of Windows, also in JSON text.
             format!(
                 "mcp__{}__search\nmcp__{}__search",
                 fill(HEX, 32, 108),
@@ -1449,6 +1451,11 @@ mod tests {
             ),
             format!("{{\"tool\": \"mcp__{}__search\"}}", fill(B62, 22, 113)),
             format!("the blob sha256-{} is missing", fill(HEX, 64, 114)),
+            format!(
+                "wrote tmp_{} and temp-{} to disk",
+                fill(B62, 24, 119),
+                fill(B62, 24, 120)
+            ),
             format!("photo-{}.JPG, archive-{}.7z", fill(HEX, 32, 115), fill(HEX, 40, 116)),
             format!(
                 "C:\\Users\\me\\AppData\\Local\\pip-build-{}\\setup.py",
