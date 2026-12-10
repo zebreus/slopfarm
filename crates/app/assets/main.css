@@ -111,4 +111,14 @@ footer { border-top: 1px solid var(--line); margin-top: 24px; padding: 18px 0 28
   .connect { grid-template-columns: minmax(0, 1fr); }
   .tagline { display: none; }
   .wrap { padding: 0 16px; }
+  /* Budgets and limits put each cell below the one before, and each window's name and
+     amount above its meter, so that phones show the amounts; a wide table in a cell
+     scrolls by itself. */
+  table.stacks, table.stacks > tbody, table.stacks > tbody > tr { display: block; }
+  table.stacks > thead { display: none; }
+  table.stacks > tbody > tr > td { display: block; white-space: normal; }
+  table.stacks > tbody > tr > td:not(:last-child) { border-bottom: 0; padding-bottom: 0; }
+  table.stacks details { overflow-x: auto; }
+  .window, .limits .window { grid-template-columns: minmax(0, 1fr) auto; }
+  .window > .meter { grid-row: 2; grid-column: 1; }
 }
