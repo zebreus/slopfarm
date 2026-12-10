@@ -2,9 +2,10 @@
 //!
 //! A request names a model as `<provider>/<model>`, by an alias, as a routing model or
 //! as `internal/<provider>/<model>`. The gateway adapts
-//! the request to the provider, emulates what the provider lacks, hides secrets, keeps
-//! models within their budgets and the limits that providers report, skips targets
-//! that failed recently, and passes the answer back. Each request leaves a log
+//! the request to the provider, emulates what the provider lacks, hides secrets, searches
+//! the web for the model where a provider searches, keeps models within their budgets
+//! and the limits that providers report, skips targets that failed recently, and passes
+//! the answer back. Each request leaves a log
 //! line, a [`Record`] in the turso database, metrics and a trace.
 
 mod benchmarks;
@@ -25,6 +26,7 @@ mod prefixes;
 mod pricing;
 mod quota;
 mod recommend;
+mod search;
 mod secret;
 mod trace;
 

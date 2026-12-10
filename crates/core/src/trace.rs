@@ -4,18 +4,21 @@
 //! provider that the request goes to, a client. The request has a span of kind server with
 //! the gateway's attributes, and the measurements of model servers, `gen_ai.server.*`. Each
 //! attempt has an inference span of kind client and the measurements of inference clients,
-//! `gen_ai.client.*`, which share its attributes. Only the inference spans carry tokens and
-//! costs, so that tools that read the conventions count each call once. What the
+//! `gen_ai.client.*`, which share its attributes. A web search that slopfarm runs for the
+//! model is a tool's span, measured as the conventions measure tools. Only the inference
+//! spans carry tokens and costs, so that tools that read the conventions count each call
+//! once. What the
 //! conventions have no names for, such as the provider as configured and the budgets, is
 //! under `slopfarm.*`. The spans come from the global tracer provider, which the
 //! application sets up; without one, they record nothing.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use opentelemetry::global::{self, BoxedSpan};
 use opentelemetry::trace::{Span, SpanKind, Status, TraceContextExt, Tracer};
 use opentelemetry::{Array, Context, ContextGuard, KeyValue, StringValue, Value};
+use slopfarm_downstream::Error;
 use slopfarm_types::Reported;
 use slopfarm_upstream::Dialect;
 
@@ -104,6 +107,34 @@ impl Trace {
             first_token: None,
             attempt: None,
         }
+    }
+
+    /// Records a web search that slopfarm ran for the model since `started`, as a tool of
+    /// the gateway's own: the provider that searched, or why none could.
+    pub(crate) fn searched(&self, started: SystemTime, result: Result<&str, &Error>) {
+        let mut attributes = vec![
+            KeyValue::new("gen_ai.tool.name", "web_search"),
+            KeyValue::new("gen_ai.tool.type", "extension"),
+            match result {
+                Ok(provider) => KeyValue::new("slopfarm.provider", provider.to_owned()),
+                Err(error) => KeyValue::new("error.type", error.status.as_u16().to_string()),
+            },
+        ];
+        attributes.extend(self.consumer.iter().cloned());
+        let tracer = global::tracer("slopfarm");
+        let mut span = (tracer.span_builder("execute_tool web_search"))
+            .with_kind(SpanKind::Internal)
+            .with_start_time(started)
+            .with_attributes(attributes.clone())
+            .start_with_context(&tracer, &self.request);
+        span.set_attribute(KeyValue::new("gen_ai.operation.name", "execute_tool"));
+        if let Err(error) = result {
+            span.set_status(Status::error(error.body.message.clone()));
+        }
+        let ended = SystemTime::now();
+        span.end_with_timestamp(ended);
+        let took = ended.duration_since(started).unwrap_or_default();
+        self.metrics.tool.record(took.as_secs_f64(), &attributes);
     }
 
     /// Starts the inference span of an attempt with a provider's model.

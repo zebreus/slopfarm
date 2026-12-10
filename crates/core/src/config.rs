@@ -179,11 +179,12 @@ pub struct Database {
     pub body_limit_mb: Option<u64>,
 }
 
-/// An OpenAI-compatible API.
+/// An OpenAI-compatible API, or an API that searches the web.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
-    /// The URL below which `/chat/completions` is, such as `https://api.openai.com/v1`.
+    /// The URL below which `/chat/completions` is, such as `https://api.openai.com/v1`;
+    /// for a provider that only searches, that of its API, such as `https://api.tavily.com`.
     pub base_url: String,
     /// The file that holds the API key. slopfarm reads it again when it changes.
     pub api_key_file: Option<PathBuf>,
@@ -546,7 +547,15 @@ mod tests {
             .collect();
         let examples = Config::parse(&examples, Source::Builtin).unwrap();
         let providers: Vec<_> = examples.providers.keys().collect();
-        assert_eq!(providers, ["ablitron", "ollama", "openlux"]);
+        assert_eq!(
+            providers,
+            ["ablitron", "exa", "firecrawl", "ollama", "openlux", "tavily"]
+        );
+        let dialect = |name: &str| examples.providers[name].dialect().to_string();
+        assert_eq!(
+            ["exa", "firecrawl", "tavily"].map(dialect),
+            ["exa", "firecrawl", "tavily"]
+        );
         assert_eq!(
             examples.providers["ablitron"].models["ablitron-pro"].lacks,
             [slopfarm_upstream::Feature::Images]

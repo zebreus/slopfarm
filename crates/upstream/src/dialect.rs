@@ -1,4 +1,5 @@
-//! The providers slopfarm knows: what each lacks and how each spells the OpenAI API.
+//! The providers slopfarm knows: what each lacks and how each spells the OpenAI API, and
+//! the providers that only search the web.
 //!
 //! A feature counts as lacking when the provider documents it as unsupported or
 //! ignored, when its source code shows it (Ollama), when the provider publishes a list
@@ -11,7 +12,7 @@ use slopfarm_types::{ChatRequest, Message, ReasoningEffort, ResponseFormat, Role
 use crate::features::forces_a_call;
 use crate::{Capabilities, Feature};
 
-/// How a provider speaks the OpenAI API.
+/// How a provider speaks: the OpenAI API for its models, and its own API for web search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
@@ -63,6 +64,12 @@ pub enum Dialect {
     KoboldCpp,
     /// mistral.rs, which is not Mistral's API.
     MistralRs,
+    /// Exa's web search, without models.
+    Exa,
+    /// Tavily's web search, without models.
+    Tavily,
+    /// Firecrawl's web search, without models.
+    Firecrawl,
 }
 
 /// The name in configuration files, such as `openrouter`.
@@ -111,6 +118,9 @@ impl Dialect {
                 Self::Cloudflare
             }
             _ if on("api.portkey.ai") => Self::Portkey,
+            _ if on("api.exa.ai") => Self::Exa,
+            _ if on("api.tavily.com") => Self::Tavily,
+            _ if on("api.firecrawl.dev") => Self::Firecrawl,
             _ if uri.port_u16() == Some(11434) => Self::Ollama,
             _ if uri.port_u16() == Some(1234) => Self::LmStudio,
             _ if uri.port_u16() == Some(30000) => Self::SgLang,
@@ -400,6 +410,8 @@ impl Dialect {
                 PromptCaching,
             ],
             Self::Gemini | Self::Requesty | Self::Cloudflare | Self::Portkey => &[],
+            // They serve no models, so nothing reaches them that could lack anything.
+            Self::Exa | Self::Tavily | Self::Firecrawl => &[],
         };
         // Stored completions and moderation exist only on the OpenAI platform, and only
         // OpenAI and Fireworks document allowed tools, which the gateway emulates exactly.
@@ -427,6 +439,11 @@ impl Dialect {
                 .find_map(|(says, feature)| message.contains(says).then_some(feature)),
             _ => None,
         }
+    }
+
+    /// Whether the provider serves models; those that only search the web serve none.
+    pub fn serves_models(self) -> bool {
+        !matches!(self, Self::Exa | Self::Tavily | Self::Firecrawl)
     }
 
     /// Whether answers report what they cost, as `usage.cost`.
@@ -693,6 +710,9 @@ mod tests {
                 Dialect::Cloudflare,
             ),
             ("https://api.portkey.ai/v1", Dialect::Portkey),
+            ("https://api.exa.ai", Dialect::Exa),
+            ("https://api.tavily.com", Dialect::Tavily),
+            ("https://api.firecrawl.dev/v2", Dialect::Firecrawl),
             ("http://127.0.0.1:11434/v1", Dialect::Ollama),
             ("http://localhost:1234/v1", Dialect::LmStudio),
             ("http://127.0.0.1:30000/v1", Dialect::SgLang),

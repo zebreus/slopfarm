@@ -1,0 +1,199 @@
+//! Web search for every model, with providers that search in front of mock search APIs:
+//! what reaches the search provider and the model, the order of the providers, falling
+//! back, and their credits as the dashboard shows them.
+
+mod common;
+
+use std::time::{Duration, SystemTime};
+
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+use common::{Seen, Setup, completion, json, secrets, serve, temp_dir};
+
+/// A model that answers `ok`, and notes what it got.
+fn model(seen: Seen) -> Router {
+    let answer = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+        seen.push(headers, body.clone());
+        completion(
+            &body["model"],
+            "ok",
+            json!({"prompt_tokens": 9, "completion_tokens": 1, "total_tokens": 10}),
+        )
+    };
+    Router::new().route("/v1/chat/completions", post(answer))
+}
+
+/// Firecrawl with `left` of 1,000 credits until its billing period ends in `days`, which
+/// finds one page, or fails with `status`.
+fn firecrawl(seen: Seen, left: u32, days: u64, status: StatusCode) -> Router {
+    let now = SystemTime::now();
+    let end = chrono::DateTime::<chrono::Utc>::from(now + Duration::from_secs(days * 86_400)).to_rfc3339();
+    let start = chrono::DateTime::<chrono::Utc>::from(now - Duration::from_secs(86_400)).to_rfc3339();
+    let usage = json!({"success": true, "data": {"remainingCredits": left, "planCredits": 1000,
+        "billingPeriodStart": start, "billingPeriodEnd": end}});
+    let search = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+        seen.push(headers, body);
+        let found = json!({"success": true, "creditsUsed": 2, "data": {"web": [
+            {"title": "Announcing Rust 1.100.1", "url": "https://blog.rust-lang.org/releases/latest/", "position": 1,
+             "description": "The Rust team has published a new point release of Rust, 1.100.1."}]}});
+        match status {
+            StatusCode::OK => axum::Json(found).into_response(),
+            status => (status, axum::Json(json!({"success": false, "error": "down"}))).into_response(),
+        }
+    };
+    Router::new()
+        .route("/v1/search", post(search))
+        .route("/v1/team/credit-usage", get(move || async move { axum::Json(usage) }))
+}
+
+/// A configuration with the model at `model` and Firecrawl at each base URL, by name.
+fn config(model: &str, searchers: &[(&str, &str)]) -> String {
+    let mut config = format!("[providers.full]\nbase_url = \"{model}\"\n");
+    for (name, base) in searchers {
+        config += &format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"firecrawl\"\n");
+    }
+    config
+}
+
+fn asking(content: &str, options: Value) -> Value {
+    json!({"model": "full/m", "messages": [{"role": "user", "content": content}], "web_search_options": options})
+}
+
+#[tokio::test]
+async fn a_model_gets_what_a_search_found_with_the_question() {
+    let (llm, found) = (Seen::default(), Seen::default());
+    let (model, fc) = (
+        serve(model(llm.clone())).await,
+        serve(firecrawl(found.clone(), 900, 20, StatusCode::OK)).await,
+    );
+    let setup = Setup::new((), temp_dir(), &config(&model, &[("fc", &fc)])).await;
+
+    let response = setup
+        .post(
+            None,
+            &asking("What is the  latest\nRust?", json!({"search_context_size": "low"})),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (_, search) = found.last();
+    assert_eq!(search["query"], "What is the latest Rust?", "on one line");
+    assert_eq!(search["limit"], 3, "low context");
+    let (_, sent) = llm.last();
+    assert!(sent.get("web_search_options").is_none(), "slopfarm searched instead");
+    let content = sent["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("What is the  latest\nRust?\n\nResults of a web search"),
+        "{content}"
+    );
+    assert!(
+        content.contains("1. Announcing Rust 1.100.1\nhttps://blog.rust-lang.org/releases/latest/\n"),
+        "{content}"
+    );
+
+    // A conversation that ends with a tool's answer gets the results after it.
+    let body = json!({"model": "full/m", "web_search_options": {}, "messages": [
+        {"role": "user", "content": "Look it up"},
+        {"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c", "content": "nothing"}]});
+    assert_eq!(setup.post(None, &body).await.status(), StatusCode::OK);
+    let (_, sent) = llm.last();
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[3]["role"], "user");
+    assert_eq!(found.last().1["limit"], 5, "medium context by default");
+}
+
+#[tokio::test]
+async fn secrets_never_reach_a_search_provider() {
+    let (llm, found) = (Seen::default(), Seen::default());
+    let (model, fc) = (
+        serve(model(llm.clone())).await,
+        serve(firecrawl(found.clone(), 900, 20, StatusCode::OK)).await,
+    );
+    let setup = Setup::new((), temp_dir(), &config(&model, &[("fc", &fc)])).await;
+    let secret = &secrets()[1];
+    let response = setup
+        .post(None, &asking(&format!("Why does {secret} fail?"), json!({})))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let query = found.last().1["query"].as_str().unwrap().to_owned();
+    assert!(
+        !query.contains(secret.as_str()) && query.starts_with("Why does "),
+        "{query}"
+    );
+}
+
+#[tokio::test]
+async fn searches_go_to_the_provider_whose_credits_reset_first_and_fall_back() {
+    let (llm, soon, late, spent) = (Seen::default(), Seen::default(), Seen::default(), Seen::default());
+    let model = serve(model(llm.clone())).await;
+    let failing = serve(firecrawl(soon.clone(), 900, 2, StatusCode::INTERNAL_SERVER_ERROR)).await;
+    let later = serve(firecrawl(late.clone(), 100, 20, StatusCode::OK)).await;
+    let used_up = serve(firecrawl(spent.clone(), 0, 1, StatusCode::OK)).await;
+    let searchers = [
+        ("soon", failing.as_str()),
+        ("late", later.as_str()),
+        ("spent", used_up.as_str()),
+    ];
+    let setup = Setup::new((), temp_dir(), &config(&model, &searchers)).await;
+
+    let response = setup.post(None, &asking("What is new in Rust?", json!({}))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(spent.0.lock().unwrap().len(), 0, "used up, so left out");
+    assert_eq!(soon.0.lock().unwrap().len(), 1, "resets first, so tried first");
+    assert_eq!(late.0.lock().unwrap().len(), 1, "after the first failed");
+    let cooling: Vec<_> = setup.limits.cooldowns().into_iter().map(|c| c.target).collect();
+    assert_eq!(cooling, ["soon/search"]);
+
+    // The dashboard shows each provider's credits of the month.
+    let limits = setup.limits.status().await;
+    let late = limits.iter().find(|p| p.provider == "late").unwrap();
+    let (_, windows) = late.windows.as_ref().unwrap();
+    assert_eq!(windows[0].name, "month");
+    assert_eq!(windows[0].detail.as_deref(), Some("900 of 1000 credits"));
+}
+
+#[tokio::test]
+async fn without_a_provider_that_can_search_the_request_fails_with_when_to_try_again() {
+    let (llm, spent) = (Seen::default(), Seen::default());
+    let model = serve(model(llm.clone())).await;
+    let used_up = serve(firecrawl(spent.clone(), 0, 1, StatusCode::OK)).await;
+    let setup = Setup::new((), temp_dir(), &config(&model, &[("spent", &used_up)])).await;
+    let response = setup.post(None, &asking("What is new?", json!({}))).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let wait: u64 = response.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((86_000..=86_400).contains(&wait), "until the credits reset: {wait}");
+    let body = json(response).await;
+    assert_eq!(body["error"]["code"], "web_search_unavailable");
+    assert_eq!(llm.0.lock().unwrap().len(), 0, "no model answers without the search");
+
+    // A provider that fails cools down for 10 minutes, when it searches again.
+    let failing = serve(firecrawl(Seen::default(), 900, 20, StatusCode::INTERNAL_SERVER_ERROR)).await;
+    let setup = Setup::new((), temp_dir(), &config(&model, &[("failing", &failing)])).await;
+    let response = setup.post(None, &asking("What is new?", json!({}))).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let wait = &response.headers()[header::RETRY_AFTER];
+    assert!(
+        (590..=600).contains(&wait.to_str().unwrap().parse::<u64>().unwrap()),
+        "{wait:?}"
+    );
+}
+
+#[tokio::test]
+async fn providers_that_only_search_list_no_models() {
+    let (llm, found) = (Seen::default(), Seen::default());
+    let (model, fc) = (
+        serve(model(llm.clone())).await,
+        serve(firecrawl(found, 900, 20, StatusCode::OK)).await,
+    );
+    let setup = Setup::new((), temp_dir(), &config(&model, &[("fc", &fc)])).await;
+    assert!(setup.model_ids(None).await.iter().all(|id| !id.starts_with("fc/")));
+}

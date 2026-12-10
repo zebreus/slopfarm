@@ -1,4 +1,4 @@
-//! Client for OpenAI-compatible endpoints.
+//! Client for OpenAI-compatible endpoints, and for the web search of providers that search.
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), slopfarm_upstream::Error> {
@@ -24,6 +24,7 @@ mod normalize;
 mod offer;
 mod price;
 mod quota;
+mod search;
 mod sse;
 mod stream;
 mod tape;
@@ -37,5 +38,6 @@ pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
 pub use quota::Window;
+pub use search::{Found, Search};
 pub use stream::Chunks;
 pub use tape::{Exchange, Tape};

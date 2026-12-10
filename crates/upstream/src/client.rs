@@ -18,7 +18,7 @@ use crate::error::error_body;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
-use crate::{Capabilities, Chunks, Dialect, Error, Price, Tape, Window, Wire, price};
+use crate::{Capabilities, Chunks, Dialect, Error, Found, Price, Search, Tape, Window, Wire, price};
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
@@ -268,9 +268,24 @@ impl Client {
         .await
     }
 
-    /// Lists the models of the API.
+    /// Lists the models of the API; none for a provider that only searches the web.
     pub async fn models(&self) -> Result<ModelList, Error> {
+        if !self.dialect.serves_models() {
+            return Ok(ModelList::new(Vec::new()));
+        }
         timed(LOOKUP, async { parse(&self.get(&self.url("/models")).await?) }).await
+    }
+
+    /// What a web search finds, where the provider [searches](Dialect::searches) with the key.
+    pub async fn search(&self, search: &Search) -> Result<Vec<Found>, Error> {
+        let (path, body) = (self.dialect.spell_search(search))
+            .ok_or_else(|| Error::Config(format!("{} does not search the web", self.dialect)))?;
+        let url = self.url(path);
+        timed(LOOKUP, async {
+            let answer = self.fetch(Method::POST, &url, Bytes::from(body.to_string())).await?;
+            self.dialect.read_found(&answer, search)
+        })
+        .await
     }
 
     /// The usage limits of the key, if the provider reports them, on a plan that costs

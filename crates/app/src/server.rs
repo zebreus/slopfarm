@@ -259,6 +259,8 @@ impl State {
                         .filter(|m| routers.iter().any(|router| router.model() == **m))
                         .map(|m| m.name().into())
                         .collect(),
+                    searches: p.dialect().searches(p.on_plan()),
+                    serves_models: p.dialect().serves_models(),
                 })
                 .collect(),
             aliases: config

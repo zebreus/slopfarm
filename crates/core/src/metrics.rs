@@ -1,5 +1,6 @@
-//! What slopfarm measures for OpenTelemetry: each request and each of its attempts with the
-//! instruments of the GenAI semantic conventions, and what each attempt cost with the
+//! What slopfarm measures for OpenTelemetry: each request, each of its attempts and each
+//! web search for it with the instruments of the GenAI semantic conventions, and what each
+//! attempt cost with the
 //! instrument of their proposal for costs, which [`Trace`](crate::trace::Trace) records;
 //! and whenever metrics are collected, the budgets, the providers' limits, the points of
 //! plans' windows that requests used and the cooldowns. The instruments come from the
@@ -46,6 +47,8 @@ pub(crate) struct Metrics {
     pub(crate) request: Histogram<f64>,
     pub(crate) first_token: Histogram<f64>,
     pub(crate) output_token: Histogram<f64>,
+    /// How long each web search for a request took.
+    pub(crate) tool: Histogram<f64>,
 }
 
 impl Metrics {
@@ -210,6 +213,11 @@ impl Metrics {
                 "gen_ai.server.time_per_output_token",
                 "How long each stream that was answered took per output token after the first.",
                 &PER_TOKEN,
+            ),
+            tool: seconds(
+                "gen_ai.execute_tool.duration",
+                "How long each web search that slopfarm ran for a request took.",
+                &SECONDS,
             ),
         }
     }

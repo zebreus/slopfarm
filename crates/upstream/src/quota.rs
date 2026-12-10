@@ -72,6 +72,10 @@ impl Dialect {
             Self::Ablitron => Some(format!("{base}/usage")),
             // What the key spent, of its limit if it has one.
             Self::OpenLux => Some(format!("{}/api/usage/token/", origin(base))),
+            // The credits of the account's plan, and the key's own limit.
+            Self::Tavily => Some(format!("{base}/usage")),
+            // The credits of the team's plan in its billing month.
+            Self::Firecrawl => Some(format!("{base}/team/credit-usage")),
             _ => None,
         }
     }
@@ -168,6 +172,39 @@ impl Dialect {
                     limits: |_| true,
                 }]
             }
+            // The plan's credits come again on the first of each month. Past them, credits
+            // paid as you go cost money, so the plan counts as used up there.
+            Self::Tavily => {
+                let TavilyUsage { key, account } = parse(body)?;
+                let credits = |name: &str, used: f64, limit: f64, resets_at| Window {
+                    name: name.into(),
+                    used: share(used, limit),
+                    detail: Some(format!("{used} of {limit} credits")),
+                    starts_at: None,
+                    resets_at,
+                    exhausted: used >= limit,
+                    holds: None,
+                    limits: |_| true,
+                };
+                let month =
+                    (account.plan_limit).map(|limit| credits("month", account.plan_usage, limit, next_month(now)));
+                let own = (key.limit).map(|limit| credits("key limit", key.usage, limit, None));
+                month.into_iter().chain(own).collect()
+            }
+            Self::Firecrawl => {
+                let FirecrawlUsage { data } = parse(body)?;
+                let used = data.plan_credits - data.remaining_credits;
+                vec![Window {
+                    name: "month".into(),
+                    used: share(used, data.plan_credits),
+                    detail: Some(format!("{used} of {} credits", data.plan_credits)),
+                    starts_at: data.billing_period_start.as_deref().and_then(rfc3339),
+                    resets_at: data.billing_period_end.as_deref().and_then(rfc3339),
+                    exhausted: data.remaining_credits <= 0.0,
+                    holds: None,
+                    limits: |_| true,
+                }]
+            }
             _ => Vec::new(),
         };
         for window in windows.iter_mut().filter(|window| window.exhausted) {
@@ -205,10 +242,10 @@ struct Remains {
 }
 
 #[derive(Deserialize)]
-struct BaseResp {
-    status_code: i64,
+pub(crate) struct BaseResp {
+    pub(crate) status_code: i64,
     #[serde(default)]
-    status_msg: String,
+    pub(crate) status_msg: String,
 }
 
 /// The windows of a group of MiniMax models; times in milliseconds since 1970, and a
@@ -368,6 +405,41 @@ struct TokenUsage {
     unlimited_quota: bool,
 }
 
+/// What Tavily's `/usage` reports: the credits of the key, and of the account's plan
+/// in the month.
+#[derive(Deserialize)]
+struct TavilyUsage {
+    key: TavilyCredits,
+    account: TavilyPlan,
+}
+
+#[derive(Deserialize)]
+struct TavilyCredits {
+    usage: f64,
+    limit: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct TavilyPlan {
+    plan_usage: f64,
+    plan_limit: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct FirecrawlUsage {
+    data: FirecrawlCredits,
+}
+
+/// The credits of a Firecrawl team's plan in its billing month.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FirecrawlCredits {
+    remaining_credits: f64,
+    plan_credits: f64,
+    billing_period_start: Option<String>,
+    billing_period_end: Option<String>,
+}
+
 /// `used` of `limit`, from 0 to 1; all of a limit of 0.
 fn share(used: f64, limit: f64) -> f64 {
     if limit > 0.0 { (used / limit).min(1.0) } else { 1.0 }
@@ -375,6 +447,14 @@ fn share(used: f64, limit: f64) -> f64 {
 
 fn rfc3339(text: &str) -> Option<SystemTime> {
     chrono::DateTime::parse_from_rfc3339(text).ok().map(SystemTime::from)
+}
+
+/// The start of the next month, in UTC.
+fn next_month(now: SystemTime) -> Option<SystemTime> {
+    use chrono::Datelike;
+    let today = chrono::DateTime::<chrono::Utc>::from(now).date_naive();
+    let next = today.checked_add_months(chrono::Months::new(1))?.with_day(1)?;
+    Some(next.and_hms_opt(0, 0, 0)?.and_utc().into())
 }
 
 fn next_utc_midnight(now: SystemTime) -> Option<SystemTime> {
@@ -421,6 +501,14 @@ mod tests {
         assert_eq!(
             url(Dialect::OpenLux, "https://api.openlux.ai/v1").as_deref(),
             Some("https://api.openlux.ai/api/usage/token/")
+        );
+        assert_eq!(
+            url(Dialect::Tavily, "https://api.tavily.com").as_deref(),
+            Some("https://api.tavily.com/usage")
+        );
+        assert_eq!(
+            url(Dialect::Firecrawl, "https://api.firecrawl.dev/v2").as_deref(),
+            Some("https://api.firecrawl.dev/v2/team/credit-usage")
         );
         assert_eq!(url(Dialect::OpenAi, "https://api.openai.com/v1"), None);
     }
@@ -594,5 +682,58 @@ mod tests {
         );
         let windows = read(Dialect::OpenLux, token(false, 500_000, 500_000, 0));
         assert!(windows[0].exhausted && windows[0].used == 1.0);
+    }
+
+    // As seen live on 2026-12-10, and with a key that has a limit of its own.
+    #[test]
+    fn tavily_reports_the_credits_of_the_month() {
+        let usage = |used: u32, key_limit: Option<u32>| {
+            serde_json::json!({"key": {"usage": used, "limit": key_limit, "search_usage": used},
+                "account": {"current_plan": "Researcher", "plan_usage": used, "plan_limit": 1000,
+                    "paygo_usage": 0, "paygo_limit": null}})
+        };
+        let windows = read(Dialect::Tavily, usage(250, None));
+        let month = &windows[0];
+        assert_eq!(
+            (
+                month.name.as_str(),
+                month.used,
+                month.detail.as_deref(),
+                month.exhausted
+            ),
+            ("month", 0.25, Some("250 of 1000 credits"), false)
+        );
+        let first = UNIX_EPOCH + Duration::from_secs(1_798_761_600);
+        assert_eq!(
+            month.resets_at,
+            Some(first),
+            "on 2027-01-01, the first of the next month"
+        );
+        assert!(month.limits("search"));
+        let windows = read(Dialect::Tavily, usage(1000, Some(1000)));
+        let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
+        assert_eq!(seen, [("month", true), ("key limit", true)]);
+    }
+
+    // As seen live on 2026-12-10.
+    #[test]
+    fn firecrawl_reports_the_credits_of_its_billing_month() {
+        let usage = |left: u32| {
+            serde_json::json!({"success": true, "data": {"remainingCredits": left, "planCredits": 1000,
+                "billingPeriodStart": "2026-12-09T23:22:15.053Z", "billingPeriodEnd": "2027-01-09T23:22:15.053Z"}})
+        };
+        let windows = read(Dialect::Firecrawl, usage(750));
+        let month = &windows[0];
+        assert_eq!(
+            (
+                month.name.as_str(),
+                month.used,
+                month.detail.as_deref(),
+                month.exhausted
+            ),
+            ("month", 0.25, Some("250 of 1000 credits"), false)
+        );
+        assert_eq!(month.resets_at, rfc3339("2027-01-09T23:22:15.053Z"));
+        assert!(read(Dialect::Firecrawl, usage(0))[0].exhausted);
     }
 }

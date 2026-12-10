@@ -2,7 +2,8 @@
 //! their proposals for costs and gateways: each request as a gateway and model server and
 //! each attempt as an inference client, in spans and metrics that share their attributes;
 //! the costs of attempts, and the budgets and the cooldowns when metrics are collected. The
-//! request's log line carries its trace. The Grafana dashboard queries the metrics and
+//! request's log line carries its trace, and a web search for the model is a tool's span
+//! in it. The Grafana dashboard queries the metrics and
 //! their attributes by their names in Prometheus. A binary of its own, since the
 //! instruments come from the global providers.
 
@@ -207,6 +208,30 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     );
     let first_token = points(&exported, "gen_ai.server.time_to_first_token");
     assert_eq!(first_token, [(served.into(), 1.0)]);
+
+    // A web search that slopfarm runs for the model is a tool's span in the request's trace.
+    let searching = json!({"model": "plan/MiniMax-M4", "web_search_options": {},
+        "messages": [{"role": "user", "content": "News?"}]});
+    text(setup.post(Some(&setup.key("agent")), &searching).await).await;
+    let finished = spans.get_finished_spans().unwrap();
+    let request = finished
+        .iter()
+        .rev()
+        .find(|span| span.span_kind == SpanKind::Server)
+        .unwrap();
+    let search = finished
+        .iter()
+        .find(|span| span.name == "execute_tool web_search")
+        .unwrap();
+    assert_eq!(search.parent_span_id, request.span_context.span_id());
+    assert!(request.start_time <= search.start_time && search.end_time <= request.end_time);
+    let tool = "gen_ai.gateway.app.id=agent gen_ai.gateway.request.model=plan/MiniMax-M4 gen_ai.tool.name=web_search \
+                gen_ai.tool.type=extension slopfarm.provider=plan";
+    let traced = sorted(&format!("gen_ai.operation.name=execute_tool {tool}"));
+    assert_eq!(label(search.attributes.iter()), traced);
+    meters.force_flush().unwrap();
+    let exported = exporter.get_finished_metrics().unwrap();
+    assert_eq!(points(&exported, "gen_ai.execute_tool.duration"), [(tool.into(), 1.0)]);
 
     // The dashboard queries only metrics and attributes that slopfarm exports.
     let mut names = HashSet::new();

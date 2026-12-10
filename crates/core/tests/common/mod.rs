@@ -170,10 +170,17 @@ pub fn minimax(used: Arc<Mutex<(u32, u32)>>) -> Router {
             completion(&body["model"], "ok", usage)
         }
     };
+    let search = || async {
+        axum::Json(
+            json!({"organic": [{"title": "News", "link": "https://news.example/", "snippet": "None",
+            "date": ""}], "base_resp": {"status_code": 0, "status_msg": "success"}}),
+        )
+    };
     use axum::routing::{get, post};
     Router::new()
         .route("/v1/token_plan/remains", get(remains))
         .route("/v1/chat/completions", post(answer))
+        .route("/v1/coding_plan/search", post(search))
 }
 
 /// Makes the model lists that the database in `dir` keeps an hour old, so that they are

@@ -258,6 +258,10 @@ pub struct ProviderRow {
     pub reports_costs: bool,
     /// The routing models that may pick its models, of those that exist.
     pub routing_models: Vec<String>,
+    /// Whether slopfarm searches the web with it.
+    pub searches: bool,
+    /// Whether it serves models; those that only search serve none.
+    pub serves_models: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

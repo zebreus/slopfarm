@@ -37,7 +37,9 @@ the request on the dashboard: slopfarm keeps the bodies for `keep_days_body` day
      target, the gateway leaves out those of an alias or a routing model that cannot
      serve the request, and refuses it only when none can. Routing models count every
      model as lacking what few models give: `logprobs`, `logit_bias`, `store`,
-     `moderation`, `web_search`, `audio_output` and `text_completions`.
+     `moderation`, `web_search`, `audio_output` and `text_completions`. Where a provider
+     searches the web, slopfarm searches itself for every model (see
+     [web search](#web-search)).
 3. The client spells the request the provider's way and brings the answer into the
    OpenAI shape (see [answers](#answers)). Requests carry `User-Agent: slopfarm/<version>`
    unless `headers` sets another.
@@ -364,7 +366,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   query as `q` and the plan's key, which every tier includes
   ([FAQ](https://platform.minimax.io/docs/token-plan/faq)). It answered with 8 results
   (`title`, `link`, `snippet`, `date`) and related searches in about 2 s, and 11
-  searches moved neither window. The docs name no limit or price for it.
+  searches moved neither window. The docs name no limit or price for it. slopfarm
+  searches with it (see [web search](#web-search)). Seen live on 2026-12-10, errors come
+  with status 200 in `base_resp`, such as code 1004 for a wrong key.
 - Seen live with MiniMax-M4 on 2026-12-04: `stop`, `logprobs`, `tool_choice`
   (`required` and named), `functions` and `json_schema` are ignored without an error;
   effort `minimal` passes; `n: 2` and effort `none` get 400. Usage has `cached_tokens`
@@ -892,6 +896,70 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   field.
 - Tool calls that do not match the schema are dropped.
 - Reasoning as `reasoning_content`.
+
+## Web search
+
+Where a provider searches the web, slopfarm searches for each request with
+`web_search_options` itself, for every model (see the README). Exa, Tavily and Firecrawl
+serve no models, and a MiniMax provider on a plan (`plan_price`) searches beside its
+models. Each takes the key as `Authorization: Bearer`, and the dialect is detected from
+the host.
+
+| Dialect | Host | Search | A search of 5 pages | Free plan | Usage API |
+|---|---|---|---|---|---|
+| `exa` | `api.exa.ai` | `POST /search`, with passages (`highlights`) of each page | 0.007 USD | 10 USD, again on the 1st of each month | none for a key |
+| `tavily` | `api.tavily.com` | `POST /search`, `basic` | 1 credit | 1,000 credits, again on the 1st of each month | `GET /usage` |
+| `firecrawl` | `api.firecrawl.dev/v2` | `POST /search`, with passages of each page | 2 credits | 1,000 credits a billing month | `GET /team/credit-usage` |
+| `minimax` | `api.minimax.io/v1` | `POST /coding_plan/search` | nothing seen | in each plan | none for search |
+
+The free plans refuse requests once their credit is used up: none bills. slopfarm
+shows Tavily's and Firecrawl's credits as a window `month`, and skips a provider whose
+window is used up. A query is cut to 400 characters, since Firecrawl takes at most 500.
+
+### Exa — [search](https://exa.ai/docs/reference/search), [pricing](https://exa.ai/docs/admin/pricing), [billing](https://exa.ai/docs/admin/billing), [errors](https://exa.ai/docs/admin/error-codes), [credits](https://exa.ai/docs/reference/team-management/get-team-credits)
+
+- `numResults` from 1 to 100; `contents.highlights: true` adds passages of each page
+  that fit the query, at no extra cost. `type` is `auto` unless set: 7 USD per 1,000
+  searches, `lite` 4 USD but only cached pages.
+- Answers have `results` with `title` (may be null), `url`, `publishedDate` and
+  `highlights`, and what the search cost as `costDollars.total`. Seen live on 2026-12-10:
+  0.007 USD for 5 pages with passages.
+- The free Starter plan has 10 USD, reset to 10 USD on the first day of each calendar
+  month, and a one-time 10 USD for the dashboard's onboarding. Past it, requests get 402
+  `NO_MORE_CREDITS`; rate limits get 429 `RATE_LIMIT_EXCEEDED`, at 10 searches a second.
+- The balance is only at `GET https://admin-api.exa.ai/team-management/credits`, with a
+  service key of the Team Management API, which Exa enables per team on request. So
+  slopfarm shows no credits for Exa.
+- Without a key, a search gets 402 with an x402 payment offer (seen live).
+
+### Tavily — [search](https://docs.tavily.com/documentation/api-reference/endpoint/search), [usage](https://docs.tavily.com/documentation/api-reference/endpoint/usage), [credits](https://docs.tavily.com/documentation/api-credits), [rate limits](https://docs.tavily.com/documentation/rate-limits), [FAQ](https://docs.tavily.com/faq/faq)
+
+- `max_results` from 0 to 20; `content` holds up to 3 passages of about 500 characters
+  each, joined by `[...]`. `basic` costs a credit, `advanced` two. `include_published_date`
+  adds `published_date` (in beta). `country` takes an English country name, not a code.
+- The free Researcher plan has 1,000 credits a month, again on the first day of each
+  month whatever the billing date; past them requests get 432, or cost credits paid as you
+  go where that is turned on. slopfarm counts the plan's credits as used up there, so
+  that a search never costs money.
+- `/usage` answers 10 times per 10 minutes. Seen live on 2026-12-10:
+  `{"key": {"usage": 0, "limit": null, …}, "account": {"current_plan": "Researcher",
+  "plan_usage": 0, "plan_limit": 1000, "paygo_usage": 0, "paygo_limit": null, …}}`, and a
+  search of 5 pages reported `usage.credits` 1. `/usage` lags: 45 minutes after the
+  first search it still said 0, so the dashboard's bar for Tavily runs behind.
+
+### Firecrawl — [search](https://docs.firecrawl.dev/api-reference/endpoint/search), [credit usage](https://docs.firecrawl.dev/api-reference/endpoint/credit-usage), [billing](https://docs.firecrawl.dev/billing), [rate limits](https://docs.firecrawl.dev/rate-limits)
+
+- `limit` from 1 to 100; with `highlights`, on by default, `description` holds passages
+  of the page that fit the query, sometimes several thousand characters (seen live). Web
+  pages have no date. A search costs 2 credits per 10 pages.
+- The free plan has 1,000 credits a month and 10 searches a minute; past the credits,
+  requests get 402 until the next billing month.
+- Seen live on 2026-12-10: `{"success": true, "data": {"remainingCredits": 1000,
+  "planCredits": 1000, "billingPeriodStart": "2026-12-09T23:22:15.053Z",
+  "billingPeriodEnd": "2027-01-09T23:22:15.053Z"}}`, so the free month starts at signup,
+  and a search of 5 pages reported `creditsUsed` 2.
+
+MiniMax's search is under [MiniMax](#minimax).
 
 ## Tests
 

@@ -29,10 +29,12 @@ files changed, and asks once per set of changes to fit them into the project.
   provider lacks, how it spells the API and whether it reports costs, `quota.rs` reads
   the usage limits a provider reports, `offer.rs` what its model list says about each
   model, `price.rs` what models cost and the price lists a provider publishes for a key,
+  `search.rs` the web search of providers that search, some of which serve no models,
   and `tape.rs` records what goes over the wire. Provider-specific APIs stay in
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
-  emulation of what providers lack, secret hiding, budgets, pricing, the providers' limits
+  emulation of what providers lack, web search for every model (`search.rs`), secret
+  hiding, budgets, pricing, the providers' limits
   and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
   targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
   the benchmarks of Artificial Analysis, the routing
@@ -55,8 +57,8 @@ files changed, and asks once per set of changes to fit them into the project.
 
 - Less code is better. Fix root causes. No compatibility shims unless asked.
 - Every consumer request that reaches a provider takes one path, `Gateway::generate`:
-  permission, routing, budgets, the providers' limits, cooldowns, secret hiding,
-  emulation, metering and the journal. New ways to name or pick models (aliases,
+  permission, routing, budgets, the providers' limits, cooldowns, secret hiding, web
+  search, emulation, metering and the journal. New ways to name or pick models (aliases,
   `internal/`, the routing models) change only routing: the targets to try, each with
   what its model lacks and, for a routing model, the effort to send, the
   model's name for answers and the list price its budgets count.

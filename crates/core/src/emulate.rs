@@ -50,6 +50,9 @@ pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> 
 
     /// Sets the effort, or none; whether the endpoint takes an effort.
     fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool;
+
+    /// The request as a chat, for what only chats have, such as web search.
+    fn chat(&mut self) -> Option<&mut ChatRequest>;
 }
 
 /// How providers spell reasoning settings besides `reasoning_effort`: OpenRouter,
@@ -236,6 +239,10 @@ impl Emulate for ChatRequest {
     fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
         self.reasoning_effort = effort;
         true
+    }
+
+    fn chat(&mut self) -> Option<&mut ChatRequest> {
+        Some(self)
     }
 
     fn remote_images(&mut self) -> Vec<&mut String> {
@@ -452,6 +459,10 @@ impl Emulate for CompletionRequest {
 
     fn set_effort(&mut self, _: Option<ReasoningEffort>) -> bool {
         false
+    }
+
+    fn chat(&mut self) -> Option<&mut ChatRequest> {
+        None
     }
 
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {

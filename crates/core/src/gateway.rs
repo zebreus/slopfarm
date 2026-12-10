@@ -28,6 +28,7 @@ use crate::prefixes::{self, Prefixes};
 use crate::pricing::{FetchedPrices, Prices, Pricing};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
+use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
 
 /// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
@@ -45,6 +46,8 @@ pub struct Gateway {
     store: Store,
     /// Fetches images for providers that take them only inline.
     web: Web,
+    /// Searches the web for every model; `None` where no provider searches.
+    searcher: Option<Searcher>,
     /// `None` if secrets are not hidden.
     secrets: Option<Secrets>,
     budgets: Arc<Budgets>,
@@ -266,6 +269,7 @@ impl Gateway {
             false => None,
         };
         let gateway = Self {
+            searcher: Searcher::new(&providers, quotas.clone(), cooldowns.clone()),
             providers,
             aliases: aliases(config)?,
             clients: clients(config)?,
@@ -732,6 +736,9 @@ impl<E: Emulate> Generate<E> for Gateway {
                 error.body.param = Some("n".into());
                 return Err(error);
             }
+            // Where a provider searches the web, slopfarm searches itself, the same for
+            // every model, so that no model is asked to.
+            let search = (self.searcher.as_ref()).and_then(|_| request.chat()?.web_search_options.take());
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
             // The targets are those that can serve the request.
@@ -754,6 +761,15 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
             };
             let (pace, hidden) = self.prepare(caller.as_deref(), &model, &targets, &mut request).await?;
+            // The secrets are hidden by now, so that none reaches a search provider.
+            if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {
+                let started = SystemTime::now();
+                let searched = searcher.answer(chat, options).await;
+                if let Some(result) = searched.as_ref().copied().transpose() {
+                    ticket.searched(started, result);
+                }
+                searched?;
+            }
             Ok((targets, asked, pace, hidden))
         };
         let (targets, asked, pace, hidden) = match prepared.await {

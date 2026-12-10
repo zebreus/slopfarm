@@ -97,6 +97,24 @@ with its own seed if the request has one; when one fails, the copies that answer
 count against budgets, for the target they went to.
 [docs/providers.md](docs/providers.md) has the details and the sources.
 
+Where a provider searches the web, slopfarm searches for requests with
+`web_search_options` itself, for every model: Exa, Tavily and Firecrawl, which serve no
+models, and MiniMax's plans. Each key is a provider of its own, such as
+`[providers.tavily-2]`, with its own credits. Searches cost nothing on their free plans
+and count against no budget, while models that search on their own, such as
+OpenRouter's, bill for it. slopfarm searches for
+the last user message, with its secrets hidden and cut to 400 characters, and finds 3, 5
+or 10 pages for a `search_context_size` of `low`, `medium` (the default) or `high`. It
+adds what it found at the end of the prompt, after what a provider may have cached: to
+the last user message, or as a user message after the others. The model cites the pages
+it uses as markdown links; answers carry no `annotations`. slopfarm searches with the
+provider whose limits reset first, since what is left of them is lost then, and with the
+next if that one fails. Like a model, a provider's search, `<provider>/search`, is left
+out while one of its limits is used up, or while it cools down after failing. When no
+provider can search, the request gets 503 with `code: "web_search_unavailable"`, and a
+`Retry-After` where slopfarm knows when one can again. Without a provider that searches,
+web search goes only to models that search on their own.
+
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,
 OpenRouter, GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana,
@@ -215,6 +233,17 @@ api_key_file = "/run/secrets/opencode-go-2"
 base_url = "https://api.openlux.ai/v1"
 api_key_file = "/run/secrets/openlux"
 routing_models = []                         # in no routing model
+
+# Web search without models, on free plans; MiniMax's plan searches too.
+[providers.tavily]
+base_url = "https://api.tavily.com"
+api_key_file = "/run/secrets/tavily"
+[providers.firecrawl]
+base_url = "https://api.firecrawl.dev/v2"
+api_key_file = "/run/secrets/firecrawl"
+[providers.exa]
+base_url = "https://api.exa.ai"
+api_key_file = "/run/secrets/exa"
 
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
@@ -578,6 +607,7 @@ without a restart; other changes need one.
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |
+| No provider can search the web for a request with `web_search_options` | 503 with `code: "web_search_unavailable"`, naming why each could not, and a `Retry-After` where slopfarm knows when one can again. |
 | A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
@@ -697,6 +727,11 @@ Each request leaves a trace. The span kind tells the two sides apart:
   `gen_ai.usage.cost.amount` in the `gen_ai.usage.cost.currency` `USD`, with the
   `gen_ai.usage.cost.source` `provider` if the provider reported it, or `local` if
   slopfarm estimated it from the price. It counts against the upstream budgets.
+- Before them, a web search that slopfarm ran for the model is a
+  [tool's span](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/execute-tool.md),
+  `execute_tool web_search` of kind internal, with `gen_ai.tool.name` `web_search`,
+  `gen_ai.tool.type` `extension`, and the `slopfarm.provider` that searched. If none
+  could, it has the status error and the `error.type` 503.
 
 Only the provider spans carry tokens and costs, so tools that read the conventions count
 each call once. A failed attempt has the status error and its HTTP status as
@@ -737,6 +772,7 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 | `gen_ai_client_inference_usage_input_tokens_total`, `gen_ai_client_inference_usage_output_tokens_total` | counter | The input and output tokens of answers. |
 | `gen_ai_client_inference_usage_cache_read_input_tokens_total`, `gen_ai_client_inference_usage_cache_write_input_tokens_total`, `gen_ai_client_inference_usage_reasoning_output_tokens_total` | counter | The parts of them read from the cache, written to it, and spent on reasoning. |
 | `gen_ai_client_inference_operation_input_tokens`, `gen_ai_client_inference_operation_output_tokens` | histogram | The input and output tokens of each answer. |
+| `gen_ai_execute_tool_duration_seconds` | histogram | Each web search that slopfarm ran for a request. |
 | `gen_ai_client_operation_cost` | histogram | What each attempt cost in USD: as the provider reported it, or by its price, times the provider's cost multiplier. Its `_sum` adds up the costs. |
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
@@ -751,7 +787,8 @@ attempts carry the attributes of their spans: the provider, its server, the prov
 model as `gen_ai.request.model` and `gen_ai.response.model`, the
 `gen_ai.response.service_tier`, `gen_ai.gateway.request.model`,
 `gen_ai.gateway.app.id`, and for an attempt that failed, `error.type`. Their costs also
-carry the `gen_ai.usage.cost.currency` and `source`. The token counters carry
+carry the `gen_ai.usage.cost.currency` and `source`. Those of web searches carry the
+attributes of their spans too. The token counters carry
 `gen_ai.token.modality`, `unknown` since providers rarely tell it, except the reasoning
 tokens. The histograms have the buckets of the conventions: up to 60 seconds for
 durations and 10 seconds for times to the first token, so longer ones count only as
@@ -769,9 +806,9 @@ sum by (slopfarm_provider) (increase(gen_ai_client_operation_cost_sum[1d]))
 | Crate | Purpose |
 | --- | --- |
 | [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
-| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports in one shape for all. |
+| [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports and the pages that its web search finds in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
-| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |
+| [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, web search, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |
 | [`slopfarm`](crates/app) | The Dioxus fullstack application: command line, logging and OTLP export, server, dashboard and farm page. |
 
 A streamed answer flows through poll-based state machines only, with no tasks or

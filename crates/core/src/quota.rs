@@ -131,6 +131,13 @@ impl Quotas {
             .max_by_key(|window| (window.resets_at.is_none(), window.resets_at))
     }
 
+    /// When the first of the provider's limits for the model resets, as last known.
+    pub(crate) fn resets(&self, provider: &Arc<Provider>, model: &str) -> Option<SystemTime> {
+        (self.windows(provider, model).iter())
+            .filter_map(|window| window.resets_at)
+            .min()
+    }
+
     /// The provider's limits for the model, as consumers of the model see them.
     pub(crate) fn limits(&self, provider: &Arc<Provider>, model: &str) -> Vec<Limit> {
         let now = SystemTime::now();
