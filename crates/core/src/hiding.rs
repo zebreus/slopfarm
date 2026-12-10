@@ -1430,6 +1430,31 @@ mod tests {
                 "![avatar](https://img.example.com/?url=avatar.png&sig={})",
                 fill(HEX, 64, 107)
             ),
+            // MCP tool names with ids of any shape, hashes named by their algorithm, files
+            // with extensions in capitals or with digits, and paths of Windows, also in
+            // JSON text.
+            format!(
+                "mcp__{}__search\nmcp__{}__search",
+                fill(HEX, 32, 108),
+                fill(HEX, 12, 109)
+            ),
+            format!(
+                "Call mcp__{}__list_items with a query.",
+                fill(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ", 26, 110)
+            ),
+            format!(
+                "mcp__srv_{}__search and mcp__my-server-{}__get_issue",
+                fill(B62, 16, 111),
+                fill(HEX, 12, 112)
+            ),
+            format!("{{\"tool\": \"mcp__{}__search\"}}", fill(B62, 22, 113)),
+            format!("the blob sha256-{} is missing", fill(HEX, 64, 114)),
+            format!("photo-{}.JPG, archive-{}.7z", fill(HEX, 32, 115), fill(HEX, 40, 116)),
+            format!(
+                "C:\\Users\\me\\AppData\\Local\\pip-build-{}\\setup.py",
+                fill(B62, 24, 117)
+            ),
+            format!("{{\"path\": \"C:\\\\Temp\\\\tmp-{}\\\\file.txt\"}}", fill(B62, 24, 118)),
         ];
         let hidden = [
             "MAX_TOKENS=100000000",

@@ -146,12 +146,14 @@ Keys of providers that the list does not name are found by their shape: a prefix
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random
 letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
 runs between them, of at least 12 and 6 letters and digits, or three of 6. Names of
-words, maybe numbered, numbers and UUIDs, such as `mcp__<uuid>__search`, are no keys.
-Nor are ids after `id`, such as `"id": "call_…"` or `<tool-use-id>toolu_…`, names in
-paths, after a `/`, and names of files and hosts, before a `.` and a small letter, such
-as the hash in `pack-<hash>.pack`. Elsewhere an API id such as `call_…` looks the same:
-in text it is hidden too and put back like a key, and the dashboard lists it as
-`prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
+words, maybe numbered, numbers and UUIDs, such as `user-<uuid>-v2`, are no keys. Nor
+are MCP tool names, `mcp__<server>__<tool>`, ids after `id`, such as `"id": "call_…"`
+or `<tool-use-id>toolu_…`, hashes named by their algorithm, such as `sha256-<hash>`,
+names in paths, after a `/` or `\`, and names of files and hosts, before a `.` and a
+letter or digit, such as the hash in `pack-<hash>.pack`. A name without any of these,
+such as `cache-<hash>`, looks like a key and is hidden. Elsewhere an API id such as
+`call_…` looks the same: in text it is hidden too and put back like a key, and the
+dashboard lists it as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
 a URL path, is not found there, since it looks like base64 data. A password or token
 that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole.
 But when a value is just a key after lowercase words, which may hold digits, the words
