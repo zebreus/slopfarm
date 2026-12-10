@@ -1113,6 +1113,11 @@ mod tests {
                     + &guid(41),
                 "https://acme.webhook.office.com/webhookb2/",
             ),
+            (
+                "azure_sas",
+                p("https://acme.blob.core.windows.net/c/b?sv=2022-11-02&s", "ig=") + &fill(B64, 43, 93) + "%3D",
+                "https://acme.blob.core.windows.net/c/b?sv=2022-11-02&sig=",
+            ),
             // Keys of providers that no kind names, such as the owner's examples and
             // slopfarm's own.
             (
@@ -1395,8 +1400,38 @@ mod tests {
             format!("\"integrity\": \"sha512-{}==\"", fill(B64, 86, 50)),
             format!("\"narHash\": \"sha256-{}=\"", fill(B64, 43, 51)),
             format!("an opaque blob ab_{}", fill(B62, 297, 52)),
+            // Ids after `id`, names with numbers or UUIDs, and names of paths, files and
+            // hosts with hashes, all seen live.
+            format!(
+                "<task-id>b5t1l90d1</task-id>\n<tool-use-id>call_{}</tool-use-id>",
+                fill(HEX, 32, 94)
+            ),
+            format!("{{\"type\": \"tool_use\", \"id\": \"toolu_{}\"}}", fill(B62, 24, 95)),
+            format!("HTTP 429, request id req_{}, model sent", fill(B62, 24, 96)),
+            format!("\"sessionId\": \"ses_{}\",", fill(B62, 26, 97)),
+            format!(
+                "200  base  {{\"id\":\"gw-{}-{}\"}}",
+                fill(HEX, 12, 98),
+                fill(HEX, 7, 99)
+            ),
+            format!("WebSearch\nmcp__{}__search_docs\nmcp__{}__fetch", guid(51), guid(52)),
+            format!(
+                "-rwxr-xr-x 1 root root 474 Dec 10 01:55 nixos-{}.conf",
+                fill(HEX, 64, 100)
+            ),
+            format!("systemd-private-{}-chronyd.service-dsfOlE", fill(HEX, 32, 101)),
+            format!("(transcript_frr_config-{}.wasm)", fill(HEX, 16, 102)),
+            format!("api-{}.example.com", fill(HEX, 24, 103)),
+            format!("Running target/debug/deps/transcript_frr_config-{}", fill(HEX, 16, 104)),
+            format!("src/app/.git/objects/pack/pack-{}.pack", fill(HEX, 40, 105)),
+            format!("ControlSocket /tmp/ssh_control_{} already exists", fill(HEX, 40, 106)),
+            format!("/tmp/rn_image_picker_lib_temp_{}.png", guid(53)),
+            format!(
+                "![avatar](https://img.example.com/?url=avatar.png&sig={})",
+                fill(HEX, 64, 107)
+            ),
         ];
-        for text in [
+        let hidden = [
             "MAX_TOKENS=100000000",
             "the bearer of the news",
             "see https://example.com:8080/path",
@@ -1430,14 +1465,18 @@ mod tests {
             "mysql -u root -p app",
             "docker login --password-stdin",
             "gh auth login --token $GITHUB_TOKEN",
+            "\"anthropic-beta\": \"mid-conversation-model-switch-2026-03-04\"",
+            "async fn sync_restarts_after_every_failed_fetch_within_10000_ms_again() {",
+            "  api_key: os.environ/SLOPFARM_KEY",
+            "/tmp/tool-results/mcp-Claude_Browser-shot-1765400000000-x7k2p9.jpg",
+            "cannot remove `incremental/default_free_core-2ac0bl1rjcbfc/s-hcx8rqb0fe-1y2v3k5-working`",
         ]
         .map(str::to_owned)
         .into_iter()
         .chain(made)
-        {
-            let mut value = json!(text);
-            assert!(!secrets.hide_value(&mut value, &mut Hidden::default()), "{text}");
-        }
+        .filter(|text| secrets.hide_value(&mut json!(text), &mut Hidden::default()))
+        .collect::<Vec<_>>();
+        assert!(hidden.is_empty(), "{hidden:#?}");
     }
 
     #[tokio::test]
@@ -1495,6 +1534,7 @@ mod tests {
             format!("It sends Authorization: Bearer {key}."),
             format!("export OWM_API_KEY={key}; make"),
             format!("{key} {other}"),
+            format!("{{\"id\": \"weather\", \"apiKey\": \"{key}\"}}"),
             serde_json::to_string(&json!({"path": ".env", "content": format!("A=1\nOWM_API_KEY={key}\n")})).unwrap(),
         ] {
             let mut value = json!(text);

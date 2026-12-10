@@ -143,10 +143,13 @@ secret by these rules, slopfarm forgets at start; every secret keeps its placeho
 Keys of providers that the list does not name are found by their shape: a prefix of
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random
 letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
-runs between them, of at least 12 and 6 letters and digits, or three of 6. Names, their
-words maybe numbered, and UUIDs are no keys. API ids such as `call_…` and some names of
-hashes look the same. In text they are hidden too and put back like keys, and the
-dashboard lists them as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
+runs between them, of at least 12 and 6 letters and digits, or three of 6. Names of
+words, maybe numbered, numbers and UUIDs, such as `mcp__<uuid>__search`, are no keys.
+Nor are ids after `id`, such as `"id": "call_…"` or `<tool-use-id>toolu_…`, names in
+paths, after a `/`, and names of files and hosts, before a `.` and a small letter, such
+as the hash in `pack-<hash>.pack`. Elsewhere an API id such as `call_…` looks the same:
+in text it is hidden too and put back like a key, and the dashboard lists it as
+`prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
 a URL path, is not found there, since it looks like base64 data. A password or token
 that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole.
 But when a value is just a key after lowercase words, which may hold digits, the words
