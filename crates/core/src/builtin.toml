@@ -101,10 +101,9 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Providers that search the web and serve no models: Exa, Tavily and Firecrawl, detected
 # from base_url. slopfarm searches with them for requests with `web_search_options`, the
-# same for every model, first with the provider whose limits reset first; MiniMax's plans
-# search too. Each key is a provider of its own. The dashboard shows Tavily's and
-# Firecrawl's credits of the month, and of Exa's 10 USD of the month, what slopfarm's
-# searches cost.
+# same for every model, with the providers in a random order; MiniMax's plans search too.
+# Each key is a provider of its own. The dashboard shows Tavily's and Firecrawl's credits
+# of the month, and of Exa's 10 USD of the month, what slopfarm's searches cost.
 # [providers.tavily]
 # base_url = "https://api.tavily.com"
 # api_key_file = "/run/secrets/tavily"

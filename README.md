@@ -109,13 +109,13 @@ the last user message, with its secrets hidden and cut to 400 characters, and fi
 or 10 pages for a `search_context_size` of `low`, `medium` (the default) or `high`. It
 adds what it found at the end of the prompt, after what a provider may have cached: to
 the last user message, or as a user message after the others. The model cites the pages
-it uses as markdown links; answers carry no `annotations`. slopfarm searches with the
-provider whose limits reset first, since what is left of them is lost then, and with the
-next if that one fails. Like a model, a provider's search, `<provider>/search`, is left
-out while one of its limits is used up, or while it cools down after failing. When no
-provider can search, the request gets 503 with `code: "web_search_unavailable"`, and a
-`Retry-After` where slopfarm knows when one can again. Without a provider that searches,
-web search goes only to models that search on their own.
+it uses as markdown links; answers carry no `annotations`. slopfarm tries the providers
+in a random order for each search, so that the searches spread over them, and the next
+if one fails. Like a model, a provider's search, `<provider>/search`, is left out while
+one of its limits is used up, or while it cools down after failing. When no provider can
+search, the request gets 503 with `code: "web_search_unavailable"`, and a `Retry-After`
+where slopfarm knows when one can again. Without a provider that searches, web search
+goes only to models that search on their own.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,

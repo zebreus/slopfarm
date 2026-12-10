@@ -136,31 +136,41 @@ async fn secrets_never_reach_a_search_provider() {
 }
 
 #[tokio::test]
-async fn searches_go_to_the_provider_whose_credits_reset_first_and_fall_back() {
-    let (llm, soon, late, spent) = (Seen::default(), Seen::default(), Seen::default(), Seen::default());
-    let model = serve(model(llm.clone())).await;
-    let failing = serve(firecrawl(soon.clone(), 900, 2, StatusCode::INTERNAL_SERVER_ERROR)).await;
-    let later = serve(firecrawl(late.clone(), 100, 20, StatusCode::OK)).await;
+async fn searches_spread_over_the_providers_in_a_random_order_and_fall_back() {
+    let (one, two, down, spent) = (Seen::default(), Seen::default(), Seen::default(), Seen::default());
+    let model = serve(model(Seen::default())).await;
+    let first = serve(firecrawl(one.clone(), 900, 20, StatusCode::OK)).await;
+    let second = serve(firecrawl(two.clone(), 100, 20, StatusCode::OK)).await;
+    let failing = serve(firecrawl(down.clone(), 900, 2, StatusCode::INTERNAL_SERVER_ERROR)).await;
     let used_up = serve(firecrawl(spent.clone(), 0, 1, StatusCode::OK)).await;
     let searchers = [
-        ("soon", failing.as_str()),
-        ("late", later.as_str()),
+        ("one", first.as_str()),
+        ("two", second.as_str()),
+        ("down", failing.as_str()),
         ("spent", used_up.as_str()),
     ];
     let setup = Setup::new((), temp_dir(), &config(&model, &searchers)).await;
 
-    let response = setup.post(None, &asking("What is new in Rust?", json!({}))).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(spent.0.lock().unwrap().len(), 0, "used up, so left out");
-    assert_eq!(soon.0.lock().unwrap().len(), 1, "resets first, so tried first");
-    assert_eq!(late.0.lock().unwrap().len(), 1, "after the first failed");
+    // The provider that fails comes before the other two in a third of the searches. It
+    // then cools down, so it is tried once, unless no search of 60 puts it first: less
+    // often than once in ten billion runs.
+    for _ in 0..60 {
+        let response = setup.post(None, &asking("What is new in Rust?", json!({}))).await;
+        assert_eq!(response.status(), StatusCode::OK, "another provider searched");
+    }
+    let count = |seen: &Seen| seen.0.lock().unwrap().len();
+    assert_eq!(count(&spent), 0, "used up, so left out");
+    assert_eq!(count(&down), 1, "tried once, then cooling down");
     let cooling: Vec<_> = setup.limits.cooldowns().into_iter().map(|c| c.target).collect();
-    assert_eq!(cooling, ["soon/search"]);
+    assert_eq!(cooling, ["down/search"]);
+    // A fixed order would give every search to one of them.
+    let (one, two) = (count(&one), count(&two));
+    assert!(one + two == 60 && one > 0 && two > 0, "{one} and {two}");
 
     // The dashboard shows each provider's credits of the month.
     let limits = setup.limits.status().await;
-    let late = limits.iter().find(|p| p.provider == "late").unwrap();
-    let (_, windows) = late.windows.as_ref().unwrap();
+    let two = limits.iter().find(|p| p.provider == "two").unwrap();
+    let (_, windows) = two.windows.as_ref().unwrap();
     assert_eq!(windows[0].name, "month");
     assert_eq!(windows[0].detail.as_deref(), Some("900 of 1000 credits"));
 }

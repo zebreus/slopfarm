@@ -1,7 +1,7 @@
 //! Web search for every model. Where a provider searches the web, slopfarm searches for the
 //! requests that ask, and gives the model what it found with the last user message. It
-//! searches with the provider whose limits reset first, since what is left of them is lost
-//! then, and with the next if that one fails. Like a model, a provider's search is left out
+//! tries the providers in a random order for each search, so that the searches spread over
+//! them, and the next if one fails. Like a model, a provider's search is left out
 //! while one of its limits is used up, or while it cools down after failing; both count
 //! the search as the provider's model `search`. What a search cost, where the provider
 //! reports it, counts against the provider's credit of the month.
@@ -40,11 +40,10 @@ impl Searcher {
         quotas: Arc<Quotas>,
         cooldowns: Arc<Cooldowns>,
     ) -> Option<Self> {
-        let mut providers: Vec<_> = (providers.values())
+        let providers: Vec<_> = (providers.values())
             .filter(|p| p.dialect.searches(p.plan))
             .cloned()
             .collect();
-        providers.sort_by(|a, b| a.name.cmp(&b.name));
         (!providers.is_empty()).then_some(Self {
             providers,
             quotas,
@@ -74,16 +73,14 @@ impl Searcher {
         Ok(Some((provider, found.cost)))
     }
 
-    /// The first provider that can search, and what it finds.
+    /// The first provider in a random order that can search, and what it finds.
     async fn find(&self, search: &Search) -> Result<(&Arc<str>, Found), Error> {
         let now = SystemTime::now();
-        let mut providers: Vec<_> = (self.providers.iter())
-            .map(|provider| (self.quotas.resets(provider, SEARCH), provider))
-            .collect();
-        providers.sort_by_key(|(resets, _)| (resets.is_none(), *resets));
+        let mut providers: Vec<_> = self.providers.iter().collect();
+        providers.sort_by_cached_key(|_| getrandom::u64().unwrap_or_default());
         // Why each provider did not search, and when those left out, or failing now, can again.
         let (mut reasons, mut again) = (Vec::new(), Vec::new());
-        for (_, provider) in providers {
+        for provider in providers {
             let target = format!("{}/{SEARCH}", provider.name);
             let unusable = match (self.quotas.used_up(provider, SEARCH), self.cooldowns.of(&target, now)) {
                 (Some(window), _) => Some((format!("its limit `{}` is used up", window.name), window.resets_at)),
