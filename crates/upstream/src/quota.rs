@@ -108,10 +108,7 @@ impl Dialect {
             }
             Self::MiniMax => {
                 let remains: Remains = parse(body)?;
-                if remains.base_resp.status_code != 0 {
-                    let message = remains.base_resp.status_msg;
-                    return Err(Error::Reported(Box::new(ErrorBody::new("api_error", message))));
-                }
+                remains.base_resp.check()?;
                 (remains.model_remains.into_iter())
                     .flat_map(|group| group.windows(plan_price))
                     .collect()
@@ -176,24 +173,24 @@ impl Dialect {
             // paid as you go cost money, so the plan counts as used up there.
             Self::Tavily => {
                 let TavilyUsage { key, account } = parse(body)?;
-                let credits = |name: &str, used: f64, limit: f64, resets_at| Window {
+                let credits = |name: &str, used: f64, limit: f64, period: Option<(SystemTime, SystemTime)>| Window {
                     name: name.into(),
                     used: share(used, limit),
                     detail: Some(format!("{used} of {limit} credits")),
-                    starts_at: None,
-                    resets_at,
+                    starts_at: period.map(|(start, _)| start),
+                    resets_at: period.map(|(_, end)| end),
                     exhausted: used >= limit,
                     holds: None,
                     limits: |_| true,
                 };
-                let month =
-                    (account.plan_limit).map(|limit| credits("month", account.plan_usage, limit, next_month(now)));
+                let plan = (account.plan_limit).map(|limit| credits("month", account.plan_usage, limit, month(now)));
                 let own = (key.limit).map(|limit| credits("key limit", key.usage, limit, None));
-                month.into_iter().chain(own).collect()
+                plan.into_iter().chain(own).collect()
             }
             Self::Firecrawl => {
                 let FirecrawlUsage { data } = parse(body)?;
-                let used = data.plan_credits - data.remaining_credits;
+                // Credits bought on top leave more than the plan grants.
+                let used = (data.plan_credits - data.remaining_credits).max(0.0);
                 vec![Window {
                     name: "month".into(),
                     used: share(used, data.plan_credits),
@@ -207,8 +204,12 @@ impl Dialect {
             }
             _ => Vec::new(),
         };
-        for window in windows.iter_mut().filter(|window| window.exhausted) {
-            window.used = 1.0;
+        for window in &mut windows {
+            window.used = if window.exhausted {
+                1.0
+            } else {
+                window.used.clamp(0.0, 1.0)
+            };
         }
         Ok(windows)
     }
@@ -222,12 +223,13 @@ impl Dialect {
             Self::Exa => 10.0,
             _ => return None,
         };
+        let (start, end) = month(now)?;
         Some(Window {
             name: "month".into(),
             used: share(spent, credit),
             detail: Some(format!("{spent:.2} of {credit:.2} USD")),
-            starts_at: None,
-            resets_at: next_month(now),
+            starts_at: Some(start),
+            resets_at: Some(end),
             exhausted: false,
             holds: None,
             limits: |_| true,
@@ -264,9 +266,19 @@ struct Remains {
 
 #[derive(Deserialize)]
 pub(crate) struct BaseResp {
-    pub(crate) status_code: i64,
+    status_code: i64,
     #[serde(default)]
-    pub(crate) status_msg: String,
+    status_msg: String,
+}
+
+impl BaseResp {
+    /// The error that MiniMax reports, if it reports one.
+    pub(crate) fn check(self) -> Result<(), Error> {
+        match self.status_code {
+            0 => Ok(()),
+            _ => Err(Error::Reported(Box::new(ErrorBody::new("api_error", self.status_msg)))),
+        }
+    }
 }
 
 /// The windows of a group of MiniMax models; times in milliseconds since 1970, and a
@@ -399,7 +411,7 @@ impl AblitronPlan {
                 let window = window?;
                 Some(Window {
                     name: name.into(),
-                    used: window.used.clamp(0.0, 1.0),
+                    used: window.used,
                     detail: None,
                     starts_at: None,
                     resets_at: window.resets_at.map(|at| UNIX_EPOCH + Duration::from_secs(at)),
@@ -470,12 +482,15 @@ fn rfc3339(text: &str) -> Option<SystemTime> {
     chrono::DateTime::parse_from_rfc3339(text).ok().map(SystemTime::from)
 }
 
-/// The start of the next month, in UTC.
-fn next_month(now: SystemTime) -> Option<SystemTime> {
+/// When the calendar month of `at` began, and when the next begins, in UTC.
+fn month(at: SystemTime) -> Option<(SystemTime, SystemTime)> {
     use chrono::Datelike;
-    let today = chrono::DateTime::<chrono::Utc>::from(now).date_naive();
-    let next = today.checked_add_months(chrono::Months::new(1))?.with_day(1)?;
-    Some(next.and_hms_opt(0, 0, 0)?.and_utc().into())
+    let first = chrono::DateTime::<chrono::Utc>::from(at).date_naive().with_day(1)?;
+    let midnight = |day: chrono::NaiveDate| Some(SystemTime::from(day.and_hms_opt(0, 0, 0)?.and_utc()));
+    Some((
+        midnight(first)?,
+        midnight(first.checked_add_months(chrono::Months::new(1))?)?,
+    ))
 }
 
 fn next_utc_midnight(now: SystemTime) -> Option<SystemTime> {
@@ -544,14 +559,15 @@ mod tests {
             serde_json::json!({"usage": {
                 "rolling": meter("rate-limited", 97, "2026-12-05T17:42:33.000Z"),
                 "weekly": meter("ok", 40, "2026-12-07T00:00:00.000Z"),
-                "monthly": meter("ok", 20, "2027-01-05T12:10:16.000Z"),
+                "monthly": meter("ok", 120, "2027-01-05T12:10:16.000Z"),
             }}),
         );
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.used, w.exhausted)).collect();
-        // A meter that is rate-limited is used up, whatever its percent.
+        // A meter that is rate-limited is used up, whatever its percent; one past 100
+        // percent is all used.
         assert_eq!(
             seen,
-            [("5 hours", 1.0, true), ("week", 0.4, false), ("month", 0.2, false)]
+            [("5 hours", 1.0, true), ("week", 0.4, false), ("month", 1.0, false)]
         );
         assert_eq!(
             windows[1].resets_at,
@@ -744,8 +760,20 @@ mod tests {
             (month.name.as_str(), month.used, month.detail.as_deref()),
             ("month", 0.25, Some("2.50 of 10.00 USD"))
         );
-        let first = UNIX_EPOCH + Duration::from_secs(1_798_761_600);
-        assert_eq!(month.resets_at, Some(first), "on 2027-01-01");
+        let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(
+            (month.starts_at, month.resets_at),
+            (at(1_796_083_200), at(1_798_761_600)),
+            "from 2026-12-01 to 2027-01-01, in UTC"
+        );
+        let last = Dialect::Exa
+            .credit(0.0, UNIX_EPOCH + Duration::from_secs(1_796_083_199))
+            .unwrap();
+        assert_eq!(
+            last.starts_at,
+            at(1_793_491_200),
+            "2026-11-01, a second before December"
+        );
         assert!(
             !Dialect::Exa.credit(12.0, now).unwrap().exhausted,
             "past it, Exa refuses"
@@ -773,5 +801,11 @@ mod tests {
         );
         assert_eq!(month.resets_at, rfc3339("2027-01-09T23:22:15.053Z"));
         assert!(read(Dialect::Firecrawl, usage(0))[0].exhausted);
+        let more = &read(Dialect::Firecrawl, usage(1200))[0];
+        assert_eq!(
+            (more.used, more.detail.as_deref()),
+            (0.0, Some("0 of 1000 credits")),
+            "credits bought on top"
+        );
     }
 }

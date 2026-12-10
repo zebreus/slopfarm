@@ -22,7 +22,8 @@ use crate::{Capabilities, Chunks, Dialect, Error, Found, Price, Search, Tape, Wi
 
 /// The largest error body that is read; the rest is cut off.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
-/// How long a lookup may take: the model list, or the limits or prices of the key.
+/// How long a lookup may take: the model list, a web search, or the limits or prices of
+/// the key.
 const LOOKUP: Duration = Duration::from_secs(30);
 /// How slopfarm names itself to the servers it asks.
 const AGENT: HeaderValue = HeaderValue::from_static(concat!("slopfarm/", env!("CARGO_PKG_VERSION")));
@@ -42,11 +43,12 @@ impl Default for Web {
 
 impl Web {
     /// The answer to a GET request with these headers, after up to 5 redirects, with its
-    /// body of at most `limit` bytes; all within `timeout`.
+    /// body of at most `limit` bytes; all within `timeout`. The headers, such as a key, go
+    /// only to the origin of the URL.
     pub async fn get(
         &self,
         url: &str,
-        headers: &[(&str, &str)],
+        mut headers: &[(&str, &str)],
         limit: usize,
         timeout: Duration,
     ) -> Result<Response<Bytes>, Error> {
@@ -67,6 +69,9 @@ impl Web {
                 let location = (response.headers().get(LOCATION)).and_then(|to| url.join(to.to_str().ok()?).ok());
                 match location {
                     Some(next) if response.status().is_redirection() && redirects < REDIRECTS => {
+                        if next.origin() != url.origin() {
+                            headers = &[];
+                        }
                         (url, redirects) = (next, redirects + 1);
                     }
                     _ => {
@@ -346,7 +351,7 @@ impl Client {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
         let url = self.url(E::PATH);
-        let session = self.dialect.session_header().zip(request.session());
+        let session = (self.dialect.session_header()).and_then(|name| Some((name, request.session()?)));
         let response = (self.execute(Method::POST, &url, Full::new(body), session, &track)).await?;
         Ok((response, track))
     }

@@ -573,8 +573,8 @@ pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
     })
 }
 
-/// DeepSeek takes the end user as `user_id`, system and assistant content only as
-/// strings, and, in requests with tools, the reasoning of every earlier assistant message.
+/// DeepSeek takes the end user as `user_id`, text only as strings, and, in requests with
+/// tools, the reasoning of every earlier assistant message.
 fn spell_deepseek(request: &mut ChatRequest) {
     end_user_as_user(request);
     if let Some(user) = request.user.take() {
@@ -582,10 +582,7 @@ fn spell_deepseek(request: &mut ChatRequest) {
     }
     // DeepSeek rejects a forced tool call while it thinks, which it does unless told not to.
     if forces_a_call(request.tool_choice.as_ref()) {
-        request.reasoning_effort = None;
-        request
-            .extra
-            .insert("thinking".into(), serde_json::json!({"type": "disabled"}));
+        without_thinking(request);
     }
     let tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
     for message in &mut request.messages {
@@ -612,15 +609,16 @@ fn spell_deepseek(request: &mut ChatRequest) {
 fn spell_minimax(request: &mut ChatRequest) {
     request.extra.entry("reasoning_split").or_insert(true.into());
     match request.reasoning_effort {
-        Some(ReasoningEffort::None) => {
-            request.reasoning_effort = None;
-            request
-                .extra
-                .insert("thinking".into(), serde_json::json!({"type": "disabled"}));
-        }
+        Some(ReasoningEffort::None) => without_thinking(request),
         Some(ReasoningEffort::Minimal) => request.reasoning_effort = Some(ReasoningEffort::Low),
         _ => {}
     }
+}
+
+/// Turns thinking off the way DeepSeek and MiniMax take it.
+fn without_thinking(request: &mut ChatRequest) {
+    request.reasoning_effort = None;
+    (request.extra).insert("thinking".into(), serde_json::json!({"type": "disabled"}));
 }
 
 /// The most output tokens Ablitron allows.

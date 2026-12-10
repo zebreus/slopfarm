@@ -3,7 +3,6 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use slopfarm_types::ErrorBody;
 
 use crate::quota::BaseResp;
 use crate::stream::parse;
@@ -113,10 +112,7 @@ impl Dialect {
             }
             Self::MiniMax => {
                 let MiniMaxAnswer { organic, base_resp } = parse(body)?;
-                if base_resp.status_code != 0 {
-                    let message = base_resp.status_msg;
-                    return Err(Error::Reported(Box::new(ErrorBody::new("api_error", message))));
-                }
+                base_resp.check()?;
                 (organic.into_iter())
                     .map(|page| Page {
                         title: page.title,

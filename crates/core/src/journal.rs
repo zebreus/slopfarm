@@ -296,21 +296,11 @@ impl Store {
         Ok(costs)
     }
 
-    /// What the searches with each provider cost since `since`, where it reported the costs.
-    pub(crate) async fn search_costs(&self, since: SystemTime) -> Result<Vec<(String, f64)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT search_provider, sum(search_cost) FROM requests \
-                 WHERE at >= ?1 AND search_cost IS NOT NULL GROUP BY search_provider",
-                (millis(since),),
-            )
-            .await?;
-        let mut costs = Vec::new();
-        while let Some(row) = rows.next().await? {
-            costs.push((row.get(0)?, row.get(1)?));
-        }
-        Ok(costs)
+    /// What the searches with the provider cost since `since`, where it reported the costs.
+    pub(crate) async fn search_cost(&self, provider: &str, since: SystemTime) -> Result<f64, turso::Error> {
+        let sql = "SELECT coalesce(sum(search_cost), 0.0) FROM requests WHERE search_provider = ?1 AND at >= ?2";
+        let row = first(&self.connect()?, sql, (provider, millis(since))).await?;
+        Ok(row.map(|row| row.get(0)).transpose()?.unwrap_or(0.0))
     }
 
     /// A journal and the writer that must run for its records to be stored. The

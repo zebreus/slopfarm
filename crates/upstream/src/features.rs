@@ -215,16 +215,13 @@ impl Wire for ChatRequest {
         uses(Verbosity, self.verbosity.is_some());
         uses(ServiceTier, self.service_tier.is_some());
         uses(Prediction, self.prediction.is_some());
-        let breakpoints = self
-            .messages
-            .iter()
-            .any(|m| parts(m.content.as_ref()).any(|part| part.prompt_cache_breakpoint().is_some()));
+        let all_parts = || self.messages.iter().flat_map(|m| parts(m.content.as_ref()));
         uses(
             PromptCaching,
             self.prompt_cache_key.is_some()
                 || self.prompt_cache_retention.is_some()
                 || self.prompt_cache_options.is_some()
-                || breakpoints,
+                || all_parts().any(|part| part.prompt_cache_breakpoint().is_some()),
         );
         uses(EndUserIds, self.user.is_some() || self.safety_identifier.is_some());
         uses(Metadata, self.metadata.as_ref().is_some_and(|m| !m.is_empty()));
@@ -248,7 +245,6 @@ impl Wire for ChatRequest {
         uses(AllowedTools, allows_tools(self.tool_choice.as_ref()));
         uses(ParallelToolCalls, self.parallel_tool_calls.is_some());
         uses(Functions, self.functions.is_some() || self.function_call.is_some());
-        let all_parts = || self.messages.iter().flat_map(|m| parts(m.content.as_ref()));
         uses(Images, all_parts().any(|p| matches!(p, ContentPart::ImageUrl { .. })));
         let remote = |p: &ContentPart| matches!(p, ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:"));
         uses(RemoteImages, all_parts().any(remote));

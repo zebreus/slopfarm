@@ -345,23 +345,34 @@ async fn unreachable_endpoint() {
     assert!(error.contains("refused"), "the error says why: {error}");
 }
 
-/// A GET to the web follows redirects, and gives up on a body that stalls.
+/// A GET to the web follows redirects, with its headers only within the origin, and gives
+/// up on a body that stalls.
 #[tokio::test]
 async fn web_requests_follow_redirects_and_give_up_on_stalled_bodies() {
     let stalled = || async { Body::from_stream(futures_util::stream::pending::<Result<Bytes, Infallible>>()) };
+    let key = |headers: HeaderMap| async move { format!("{:?}", headers.get("x-api-key")) };
+    let elsewhere = serve(Router::new().route("/v1/key", get(key))).await;
+    let away = format!("{elsewhere}/key");
     let app = Router::new()
         .route(
             "/v1/moved",
-            get(|| async { axum::response::Redirect::temporary("here") }),
+            get(|| async { axum::response::Redirect::temporary("key") }),
         )
-        .route("/v1/here", get(|| async { "here" }))
+        .route("/v1/key", get(key))
+        .route(
+            "/v1/away",
+            get(move || async move { axum::response::Redirect::temporary(&away) }),
+        )
         .route("/v1/stalled", get(stalled));
     let base = serve(app).await;
     let web = Web::default();
-    let moved = web
-        .get(&format!("{base}/moved"), &[], 100, Duration::from_secs(5))
-        .await;
-    assert_eq!(moved.unwrap().body(), "here");
+    let key = async |path: &str| {
+        let url = format!("{base}/{path}");
+        let answer = web.get(&url, &[("x-api-key", "k")], 100, Duration::from_secs(5));
+        answer.await.unwrap().into_body()
+    };
+    assert_eq!(key("moved").await, r#"Some("k")"#);
+    assert_eq!(key("away").await, "None", "the key stays with its origin");
     let stalled = web
         .get(&format!("{base}/stalled"), &[], 100, Duration::from_millis(200))
         .await;

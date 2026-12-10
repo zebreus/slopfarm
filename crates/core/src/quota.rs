@@ -43,8 +43,9 @@ pub(crate) struct Quotas {
     spent: HashMap<Arc<str>, Spent>,
 }
 
-/// What slopfarm spent with a provider in a calendar month, by the costs that its searches
-/// reported, for the credit that the provider grants each month where it reports none.
+/// What slopfarm spent with a provider in the month of its credit, by the costs that its
+/// searches reported, for the credit that the provider grants each month where it reports
+/// none.
 #[derive(Debug)]
 struct Spent {
     dialect: Dialect,
@@ -54,9 +55,12 @@ struct Spent {
 
 impl Spent {
     fn add(&self, at: SystemTime, usd: f64) {
+        let Some(start) = self.start(at) else {
+            return;
+        };
         let mut month = lock(&self.month);
-        if month.0 != start_of_month(at) {
-            *month = (start_of_month(at), 0.0);
+        if month.0 != start {
+            *month = (start, 0.0);
         }
         month.1 += usd;
     }
@@ -64,8 +68,13 @@ impl Spent {
     /// The window of the provider's credit, with what was spent of it this month.
     fn credit(&self, now: SystemTime) -> Option<Window> {
         let (month, usd) = *lock(&self.month);
-        let spent = if month == start_of_month(now) { usd } else { 0.0 };
+        let spent = if Some(month) == self.start(now) { usd } else { 0.0 };
         self.dialect.credit(spent, now)
+    }
+
+    /// When the month of the credit began that `at` falls in.
+    fn start(&self, at: SystemTime) -> Option<SystemTime> {
+        self.dialect.credit(0.0, at)?.starts_at
     }
 }
 
@@ -148,8 +157,10 @@ impl Quotas {
     /// Counts what the providers' searches cost this month, as the journal holds it.
     pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
         let now = SystemTime::now();
-        for (provider, usd) in store.search_costs(start_of_month(now)).await? {
-            self.spend(&provider, now, usd);
+        for (provider, spent) in &self.spent {
+            if let Some(since) = spent.start(now) {
+                spent.add(now, store.search_cost(provider, since).await?);
+            }
         }
         Ok(())
     }
@@ -322,14 +333,6 @@ async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
 /// The provider's limits, with what each window holds of the plan's price.
 async fn read(provider: &Provider) -> Result<Windows, slopfarm_upstream::Error> {
     provider.client.get().quota(provider.plan_price).await
-}
-
-/// When the calendar month of `at` began, in UTC, when a credit of each month is whole again.
-fn start_of_month(at: SystemTime) -> SystemTime {
-    use chrono::Datelike;
-    let day = chrono::DateTime::<chrono::Utc>::from(at).date_naive();
-    let first = day.with_day(1).and_then(|first| first.and_hms_opt(0, 0, 0));
-    first.map_or(UNIX_EPOCH, |first| first.and_utc().into())
 }
 
 /// What a provider's windows leave of each model whose share of the plan the model list
@@ -547,19 +550,5 @@ impl Limits {
     /// fetches them in the background where they are older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
         self.quotas.all(&self.providers).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_month_begins_on_its_first_day_in_utc() {
-        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
-        // 2026-12-10 05:00 and 2026-12-01 00:00 UTC.
-        assert_eq!(start_of_month(at(1_796_878_800)), at(1_796_083_200));
-        assert_eq!(start_of_month(at(1_796_083_200)), at(1_796_083_200));
-        assert_eq!(start_of_month(at(1_796_083_199)), at(1_793_491_200), "2026-11-01");
     }
 }
