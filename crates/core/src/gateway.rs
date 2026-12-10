@@ -79,18 +79,19 @@ pub(crate) struct Provider {
     /// What its plan costs a month, if configured.
     pub(crate) plan_price: Option<f64>,
     pub(crate) client: Watched<slopfarm_upstream::Client>,
-    /// Its models that lack more than it and its model list say.
+    /// What its model list does not say of its models.
     pub(crate) models: BTreeMap<String, config::Model>,
 }
 
 impl Provider {
-    /// What its model list says about a model, with what the configuration says the
-    /// model lacks.
+    /// What its model list says about a model, with what the configuration says of it:
+    /// what it lacks besides, and the context it takes.
     pub(crate) fn offer(&self, model: &Model) -> Offer {
         let mut offer = self.dialect.offer(model);
-        offer
-            .lacks
-            .extend(self.models.get(&model.id).iter().flat_map(|m| &m.lacks));
+        if let Some(configured) = self.models.get(&model.id) {
+            offer.lacks.extend(&configured.lacks);
+            offer.context = configured.context.or(offer.context);
+        }
         offer
     }
 
@@ -361,7 +362,7 @@ impl Gateway {
     }
 
     /// What a provider's model list says about its model, with what the configuration
-    /// says the model lacks.
+    /// says of it.
     fn offer(&self, provider: &Provider, model: &str) -> Offer {
         let latest = self.models.get(provider).value;
         let listed = latest
@@ -691,12 +692,13 @@ pub(crate) fn advertise(model: &mut Model, targets: &[Capabilities]) {
 }
 
 /// A provider's model as the model list shows it, named `id`: as the provider lists it,
-/// with the context if the list tells, and the input that slopfarm passes on to it.
+/// with the context if its list or the configuration tells, and the input that slopfarm
+/// passes on to it.
 fn entry(provider: &Provider, model: &Model, id: String) -> Model {
     let offer = provider.offer(model);
     let mut entry = Model { id, ..model.clone() };
     if let Some(context) = offer.context {
-        entry.extra.entry("context_length").or_insert(context.into());
+        entry.extra.insert("context_length".into(), context.into());
     }
     advertise(&mut entry, &[provider.capabilities(&offer.lacks)]);
     entry

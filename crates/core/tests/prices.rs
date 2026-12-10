@@ -179,6 +179,7 @@ async fn a_routing_model_counts_the_price_list_from_the_start() {
         [providers.lux]
         base_url = "{lux}"
         dialect = "openlux"
+        models = {{ "gpt-6.1-terra" = {{ context = 1_050_000 }} }}
         [budgets.upstream]
         "lux/*" = {{ "1d" = 1 }}
         "#

@@ -341,6 +341,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   with code 2067 (seen live), on which an alias falls back to its next target, such as
   `["minimax/MiniMax-M3.1-Flash", "minimax/MiniMax-M4"]`. `/v1/models` also lists models
   the plan does not include, such as the M2 series.
+- `/v1/models` lists only the IDs. MiniMax-M4 and MiniMax-M3.1-Flash have a context of
+  1M tokens ([models](https://platform.minimax.io/docs/guides/models-intro)), which only
+  the configuration can tell slopfarm, so that the routing models take them:
+  `models = { "MiniMax-M4" = { context = 1_000_000 } }`.
 - MiniMax publishes no prices of its plans in its docs, and no size of their windows,
   only that the tiers Go, Explore, Build and Scale give 1, 3, 7.5 and 11.5 times the
   usage of Go, and that a plan counts a model at its API price
@@ -386,7 +390,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   and `/embeddings` are not found. `/v1/models` lists only the IDs.
 - Two abliterated models. `ablitron-pro` is "based on a modified GLM-5.3", with a
   context of 1,000,000 tokens, text only (images get 400), which only the configuration
-  can say. `ablitron-core` has 256,000
+  can say: `lacks = ["images"]` and `context = 1_000_000`. `ablitron-core` has 256,000
   tokens and takes images; its base is not published. Seen on 2026-12-06: Core calls
   itself Qwen3.5, used 2 to 18 times as many tokens as Pro, and solved 5 of 6 test
   tasks, where Pro solved all 6.

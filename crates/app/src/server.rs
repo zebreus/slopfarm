@@ -243,7 +243,10 @@ impl State {
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
                     models: (p.models.iter())
-                        .map(|(model, m)| (model.clone(), m.lacks.iter().map(ToString::to_string).collect()))
+                        .map(|(model, m)| {
+                            let lacks = m.lacks.iter().map(ToString::to_string).collect();
+                            (model.clone(), lacks, m.context)
+                        })
                         .collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.on_plan(),

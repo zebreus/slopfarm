@@ -70,7 +70,8 @@ impl RoutingModel {
     }
 }
 
-/// The most tokens of input a request may take; models must take at least as many.
+/// The most tokens of input a request may take; models must be known to take at least as
+/// many.
 const MAX_INPUT_TOKENS: u64 = 350_000;
 /// What few models give, or what means something else at each model, such as biases of
 /// tokens by their IDs: routing models take none of it.
@@ -286,7 +287,7 @@ struct Seller {
     offers: Vec<Offer>,
 }
 
-/// The providers' models that take 350,000 tokens and that Artificial Analysis scores
+/// The providers' models known to take 350,000 tokens that Artificial Analysis scores
 /// at least `floor` at their best setting: of the settings it measured that the provider
 /// can run, the one with the highest score, the cheaper of two. A setting runs at the nearest
 /// effort that the provider's list names, at any effort if the list names none, and at
@@ -319,7 +320,9 @@ fn catalog(
             }) else {
                 continue;
             };
-            if offer.context.is_some_and(|context| context < MAX_INPUT_TOKENS) {
+            // A model whose context neither its list nor the configuration states may take
+            // less, and the provider's error would reach the consumer.
+            if offer.context.is_none_or(|context| context < MAX_INPUT_TOKENS) {
                 continue;
             }
             let runs = |effort: &Option<ReasoningEffort>| match (effort, offer.efforts.as_deref()) {
@@ -1189,16 +1192,8 @@ mod tests {
             "the list price"
         );
 
-        // A model that takes too little input is no candidate.
-        let go = Seller {
-            provider: "go".into(),
-            plan: false,
-            multiplier: 1.0,
-            offers: vec![Offer {
-                context: Some(200_000),
-                ..offer("gemini-4-argon", None, Some(&["high"]), None)
-            }],
-        };
+        // A model that takes too little input is no candidate, nor one whose context
+        // nobody states.
         let benchmarks = [benchmark(
             "Gemini 4 Argon (High)",
             "gemini-4-argon",
@@ -1206,7 +1201,19 @@ mod tests {
             7.06,
             (4.0, 20.0),
         )];
-        assert!(catalog(&benchmarks, &BTreeMap::new(), None, &[go]).is_empty());
+        for context in [Some(200_000), None] {
+            let go = Seller {
+                provider: "go".into(),
+                plan: false,
+                multiplier: 1.0,
+                offers: vec![Offer {
+                    context,
+                    ..offer("gemini-4-argon", None, Some(&["high"]), None)
+                }],
+            };
+            let candidates = catalog(&benchmarks, &BTreeMap::new(), None, &[go]);
+            assert!(candidates.is_empty(), "{context:?}");
+        }
     }
 
     #[test]

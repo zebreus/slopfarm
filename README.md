@@ -43,7 +43,7 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   routing model, for a client with a budget, what some of those take whose cost the
   budget can count. A provider's model keeps what the provider lists, with
   `context_length` where the list states the context in another way, such as OpenCode
-  Go's.
+  Go's, or the configuration states it.
 - `GET /v1/quotas`: what the client's key may still use: the key's name and expiry, and
   each limit of the key and of every model it may use that has one. A limit tells its
   window, how much of it is used, whether it is used up and in how many seconds more of
@@ -221,13 +221,15 @@ idle_timeout = 300                          # seconds a stream may be silent
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
 # routing_models = []                       # default: ["slopfarm/recommended-option"]
-# What a model lacks beyond the provider, where the provider's model list does not say:
-# models = { "some/model" = { lacks = ["images"] } }
+# What a model lacks beyond the provider, and the tokens of input it takes, where the
+# provider's model list does not say:
+# models = { "some/model" = { lacks = ["images"], context = 128_000 } }
 
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
 api_key_file = "/run/secrets/minimax-plan"  # an M Plan subscription key
 plan_price = 55                             # USD a month; counts requests at their share
+models = { "MiniMax-M4" = { context = 1_000_000 } }  # its list states no contexts
 
 # Two accounts of OpenCode Go, each a provider of its own.
 [providers.go-1]
@@ -442,7 +444,8 @@ api_key_file = "/run/secrets/artificial-analysis"
 
 With the benchmarks, slopfarm also offers routing models. Each picks among the models of
 the providers that name it in `routing_models`, of those that Artificial Analysis scores
-in its Intelligence Index at their best setting and that take 350,000 tokens of input:
+in its Intelligence Index at their best setting and that take 350,000 tokens of input,
+as their provider's model list or the configuration says (`context`):
 - `slopfarm/recommended-option` takes models that score at least `score_floor`, 29
   by default. It is the one a provider names if `routing_models` is not set.
 - `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of

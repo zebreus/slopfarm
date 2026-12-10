@@ -231,7 +231,7 @@ pub struct Provider {
     /// The routing models that may pick the provider's models; `[]` keeps it out of all.
     #[serde(default = "recommended")]
     pub routing_models: Vec<RoutingModel>,
-    /// Its models that lack more than the provider and its model list say, by name.
+    /// What its model list does not say of its models, by name.
     #[serde(default)]
     pub models: BTreeMap<String, Model>,
 }
@@ -242,7 +242,11 @@ pub struct Provider {
 pub struct Model {
     /// Features the model lacks beyond what its provider and its model list say, such
     /// as `images` for a model that takes text only.
+    #[serde(default)]
     pub lacks: Vec<slopfarm_upstream::Feature>,
+    /// The most tokens of input it takes, in place of what its model list says. The
+    /// routing models take only models known to take 350,000.
+    pub context: Option<u64>,
 }
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
@@ -568,9 +572,10 @@ mod tests {
             ["exa", "firecrawl", "tavily"].map(dialect),
             ["exa", "firecrawl", "tavily"]
         );
+        let pro = &examples.providers["ablitron"].models["ablitron-pro"];
         assert_eq!(
-            examples.providers["ablitron"].models["ablitron-pro"].lacks,
-            [slopfarm_upstream::Feature::Images]
+            (&pro.lacks[..], pro.context),
+            (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000))
         );
         assert_eq!(
             examples.providers["ollama"].dialect(),

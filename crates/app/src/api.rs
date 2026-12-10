@@ -250,8 +250,9 @@ pub struct ProviderRow {
     pub dialect: String,
     /// The features the provider lacks.
     pub lacks: Vec<String>,
-    /// The features that some of its models lack beyond that, as configured, by model.
-    pub models: Vec<(String, Vec<String>)>,
+    /// What the configuration says of some of its models, by model: the features they lack
+    /// beyond the provider's, and the tokens of input they take.
+    pub models: Vec<(String, Vec<String>, Option<u64>)>,
     /// How much its requests count against budgets: estimated costs and reported ones.
     pub cost_multiplier: (f64, f64),
     /// Whether it is configured as paid by a subscription.

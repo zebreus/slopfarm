@@ -401,7 +401,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             p { class: "muted",
                 "A routing model. It routes to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores{over} and that take 350,000 tokens of input, listed in the order they are tried after the pick. "
+                " scores{over} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
                 "A request that no model has a start of cached gets a pick: one at random of the free models and those on a plan that can answer, or of the free models and those paid by use while none on a plan can. "
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
@@ -652,8 +652,13 @@ fn Providers(setup: Setup) -> Element {
                                 td { "{dialect}" }
                                 td { class: "muted", title: lacks.join(", "),
                                     if !serves_models { "no models" } else if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
-                                    for (model, lacks) in models {
-                                        div { key: "{model}", code { "{model}" } ": {lacks.join(\", \")}" }
+                                    for (model, lacks, context) in models {
+                                        div { key: "{model}", code { "{model}" } ": {lacks.join(\", \")}"
+                                            if let Some(context) = context {
+                                                if !lacks.is_empty() { "; " }
+                                                "takes {plural(context, \"token\")}"
+                                            }
+                                        }
                                     }
                                 }
                                 td { if has_key { "file" } else { "none" } }

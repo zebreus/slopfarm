@@ -67,7 +67,8 @@ async fn go(name: &'static str, used_up: bool, seen: Seen) -> String {
         {"id": "minimax-m4", "object": "model", "type": "chat", "limit": {"context": 1_000_000},
          "cost": {"text": {"input": {"price": 0.8}, "output": {"price": 3.1}}},
          "go": {"monthly_usage": {"go": 15}}},
-        {"id": "small-model", "object": "model", "type": "chat", "go": {"monthly_usage": {"go": 600}}},
+        {"id": "small-model", "object": "model", "type": "chat", "limit": {"context": 400_000},
+         "go": {"monthly_usage": {"go": 600}}},
     ]});
     let meter = |status: &str| json!({"status": status, "percent": 50, "resetsAt": "2099-01-01T00:00:00.000Z"});
     let usage = json!({"usage": {
@@ -142,9 +143,9 @@ fn plain_provider(name: &'static str, models: &[&str], seen: Seen, lists: Arc<At
 }
 
 /// A gateway with both routing models and with `more` settings: Go's account for the
-/// recommended option; for the other, a provider on a plan with Ablitron's models, the
-/// better rated like GLM-5.3; and one paid by use in neither, whose model list fetches
-/// are counted.
+/// recommended option; for the other, a provider on a plan with Ablitron's models, both
+/// rated like GLM-5.3, whose list states no contexts, and the configuration Pro's alone;
+/// and one paid by use in neither, whose model list fetches are counted.
 async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let seen = Seen::default();
     let lists = Arc::new(AtomicUsize::new(0));
@@ -160,6 +161,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         r#"{aa}
         [artificial_analysis.ratings]
         "ablitron-pro" = {{ like = "glm-5.3", points = -4, effort = "high" }}
+        "ablitron-core" = {{ like = "glm-5.3", points = -8 }}
         "ablitron-max" = {{ like = "glm-6", points = 0 }}
         "muse-spark-9" = {{ points = -5 }}
         [providers.go-1]
@@ -169,6 +171,8 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
         base_url = "{ablitron}"
         plan = true
         routing_models = ["{SKIP_REFUSALS}"]
+        [providers.ablitron.models."ablitron-pro"]
+        context = 1_000_000
         [providers.paid]
         base_url = "{paid}"
         routing_models = []
@@ -183,7 +187,8 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
 /// A gateway in front of the mocks, with the Go accounts in `used_up` used up,
 /// OpenRouter's paid models on a budget of nothing, and `more` settings, such as a
 /// budget of the routing model. A plain provider on a plan lists Go's models without
-/// prices; where a budget counts them, they are no candidates.
+/// prices or contexts, and the configuration gives MiniMax-M4's; where a budget counts
+/// it, it is no candidate.
 async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let (dir, aa) = artificial_analysis(aa).await;
@@ -205,6 +210,8 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
         [providers.plain]
         base_url = "{go1}"
         plan = true
+        [providers.plain.models."minimax-m4"]
+        context = 1_000_000
 
         [budgets.upstream]
         "router/moonshotai/*" = {{ "1d" = 0 }}
@@ -450,6 +457,7 @@ async fn a_client_budget_lists_the_input_of_what_it_can_count() {
     .await;
     let more = format!(
         "[providers.vision]\nbase_url = \"{vision}\"\nplan = true\n\
+         [providers.vision.models.\"kimi-k3.1-pro\"]\ncontext = 1_048_576\n\
          [clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
          [budgets.clients]\nguest = {{ \"1d\" = 1 }}"
     );
@@ -465,8 +473,9 @@ async fn a_client_budget_lists_the_input_of_what_it_can_count() {
 }
 
 /// A gateway with one provider on a plan, at Go's mock, that neither lists prices nor is
-/// known to report costs, with more settings of it in `settings`. Of its models,
-/// Artificial Analysis benchmarks MiniMax-M4 at its default and Kimi at max.
+/// known to report costs, with more settings of it in `settings`; the configuration
+/// gives the contexts. Of its models, Artificial Analysis benchmarks MiniMax-M4 at its
+/// default and Kimi at max.
 async fn plain(settings: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
@@ -481,6 +490,10 @@ async fn plain(settings: &str) -> Setup<Seen> {
         {settings}
         [budgets.downstream]
         "slopfarm/recommended-option" = {{ "1d" = 1 }}
+        [providers.plain.models."minimax-m4"]
+        context = 1_000_000
+        [providers.plain.models."kimi-k3.1-pro"]
+        context = 1_048_576
         "#
     );
     Setup::new(seen, dir, &config).await
@@ -554,6 +567,7 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
         [providers.plain]
         base_url = "{}"
         plan = true
+        models = {{ "kimi-k3.1-pro" = {{ context = 1_048_576 }}, "minimax-m4" = {{ context = 1_000_000 }} }}
         "#,
         serve(provider).await,
     );
@@ -586,7 +600,7 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
 #[tokio::test]
 async fn requests_that_start_the_same_go_where_it_is_cached() {
     let clients = "[clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"";
-    // Kimi on either Go account; the plain provider's has no price, and so no chance.
+    // Kimi on either Go account; the plain provider's states no context.
     let setup = setup(kimi_only(), &[], false, clients).await;
     let (guest, me) = (setup.key("guest"), setup.key("me"));
     for agent in 0..8 {
@@ -848,6 +862,7 @@ async fn routing_models_take_web_search_where_a_provider_searches() {
 #[tokio::test]
 async fn requests_go_only_to_models_that_can_serve_them() {
     // Kimi at the second Go account alone can be made to call a tool; none takes a schema.
+    // The plain provider's states no context.
     let lacks = |provider: &str, model: &str, lacks: &str| {
         format!("[providers.{provider}.models.\"{model}\"]\nlacks = [{lacks}]\n")
     };
@@ -856,7 +871,6 @@ async fn requests_go_only_to_models_that_can_serve_them() {
         lacks("go-1", "kimi-k3.1-pro", forced),
         lacks("go-2", "kimi-k3.1-pro", "\"json_schema\""),
         lacks("router", "moonshotai/kimi-k3.1-pro", forced),
-        lacks("plain", "kimi-k3.1-pro", forced),
     ];
     let setup = setup(kimi_only(), &[], false, &more.concat()).await;
     for n in 0..8 {
@@ -953,8 +967,8 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         costs.push(answer["usage"]["cost"].as_f64().unwrap());
     }
     // Ablitron Pro scores like GLM-5.3 at max, 32, less 4: under the floor of 29, but the
-    // other routing model takes any score. It runs at its rating's effort. Ablitron Core has no
-    // score.
+    // other routing model takes any score. It runs at its rating's effort. Ablitron Core
+    // would score too, but nobody states its context.
     assert_eq!(
         got(&setup.mock),
         [
@@ -976,6 +990,17 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
         })
         .collect();
     assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -4", 28.0)]);
+    // The model list names the context that the configuration gives.
+    let list = setup.models(None).await;
+    let context = |id: &str| {
+        list.iter()
+            .find(|m| m["id"] == id)
+            .unwrap()
+            .get("context_length")
+            .cloned()
+    };
+    let contexts = [context("ablitron/ablitron-pro"), context("ablitron/ablitron-core")];
+    assert_eq!(contexts, [Some(json!(1_000_000)), None]);
     assert_eq!(
         status.errors,
         [
