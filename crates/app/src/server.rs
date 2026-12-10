@@ -219,6 +219,7 @@ impl State {
                 .map(|listed| price_row(listed.pattern, &listed.price, listed.published))
                 .collect(),
             hide_secrets: config.hide_secrets,
+            image_networks: config.image_networks.iter().map(ToString::to_string).collect(),
             otlp: config.otlp.as_ref().map(ToString::to_string),
             password_file: config.password_file().display().to_string(),
             clients: config

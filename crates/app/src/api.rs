@@ -47,6 +47,8 @@ pub struct Setup {
     pub prices: Vec<PriceRow>,
     /// Whether secrets are hidden from providers.
     pub hide_secrets: bool,
+    /// The private networks that images are fetched from besides public addresses.
+    pub image_networks: Vec<String>,
     /// Where metrics, logs and traces go over OTLP, if anywhere.
     pub otlp: Option<String>,
     /// The file with the password of the dashboard.

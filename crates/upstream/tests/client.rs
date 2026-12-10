@@ -379,6 +379,40 @@ async fn web_requests_follow_redirects_and_give_up_on_stalled_bodies() {
     assert!(matches!(stalled, Err(Error::Timeout)), "{stalled:?}");
 }
 
+/// A client for the URLs that consumers give reaches only public addresses and the
+/// networks it is given, whatever a name resolves to and wherever a redirect leads.
+#[tokio::test]
+async fn web_requests_of_consumers_reach_no_private_addresses() {
+    let app = Router::new().route("/v1/a", get(|| async { "a" }));
+    let base = serve(app).await;
+    let port = base.trim_end_matches("/v1").rsplit(':').next().unwrap().to_owned();
+    let v6 = format!("http://[::1]:{port}/v1/a");
+    let away = serve(Router::new().route(
+        "/v1/away",
+        get(move || async move { axum::response::Redirect::temporary(&v6) }),
+    ));
+    let away = format!("{}/away", away.await);
+    let (public, loopback) = (
+        Web::public(Vec::new()),
+        Web::public(vec!["127.0.0.0/8".parse().unwrap()]),
+    );
+    let fetch = async |web: &Web, url: &str| web.get(url, &[], 100, Duration::from_secs(5)).await;
+    assert_eq!(fetch(&loopback, &format!("{base}/a")).await.unwrap().into_body(), "a");
+    for (web, url) in [
+        (&public, format!("{base}/a")),
+        (&public, format!("http://localhost:{port}/v1/a")),
+        (&loopback, away),
+    ] {
+        let refused = fetch(web, &url).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("no public address")),
+            "{url}: {refused:?}"
+        );
+    }
+}
+
 #[test]
 fn invalid_configuration() {
     assert!(matches!(Client::new("not a url"), Err(Error::Config(_))));

@@ -963,7 +963,7 @@ async fn check(response: Response, stream: bool, choices: u64) -> Option<String>
 #[tokio::test(flavor = "multi_thread")]
 async fn no_request_breaks_a_documented_rule() {
     let broken = Arc::new(Mutex::new(Vec::new()));
-    let mut config = String::new();
+    let mut config = String::from("image_networks = [\"127.0.0.0/8\"]\n");
     for (name, rules) in PROVIDERS {
         let base = serve(provider(rules, Arc::clone(&broken))).await;
         config += &format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"{name}\"\n");

@@ -123,7 +123,7 @@ async fn setup(lacks: &[&'static str], provider: &str, extra: &str) -> Setup<Lim
     std::fs::write(dir.join("key"), "secret").unwrap();
     let declared = lacks.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
     let config = format!(
-        "[providers.limited]\nbase_url = \"{limited_base}\"\napi_key_file = \"$DIR/key\"\nlacks = [{declared}]\n{provider}\n\
+        "image_networks = [\"127.0.0.0/8\"]\n[providers.limited]\nbase_url = \"{limited_base}\"\napi_key_file = \"$DIR/key\"\nlacks = [{declared}]\n{provider}\n\
          [providers.full]\nbase_url = \"{full_base}\"\n{extra}"
     );
     Setup::new(limited, dir, &config).await
@@ -438,8 +438,10 @@ async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
         "the image behind the redirect, inline"
     );
 
-    for path in ["/page", "/missing.png"] {
-        let response = setup.post(None, &with_image(format!("{images}{path}"))).await;
+    // The loopback of IPv6 is not among the networks of the configuration.
+    let v6 = format!("http://[::1]:{}/a.png", images.rsplit(':').next().unwrap());
+    for url in [format!("{images}/page"), format!("{images}/missing.png"), v6] {
+        let response = setup.post(None, &with_image(url)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let error = json(response).await;
         assert_eq!(error["error"]["code"], "invalid_image_url", "{error}");

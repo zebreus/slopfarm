@@ -79,6 +79,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         routing_models,
         hidden,
     } = dashboard;
+    let image_networks = setup.image_networks.join(", ");
     rsx! {
         header { class: "top",
             div { class: "wrap bar",
@@ -134,6 +135,12 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                     code { "{otlp}" }
                     " over OTLP."
                 }
+                " Images are fetched only from public addresses"
+                if !image_networks.is_empty() {
+                    " and from "
+                    code { "{image_networks}" }
+                }
+                "."
                 " The password of this page is in "
                 code { "{setup.password_file}" }
                 "."

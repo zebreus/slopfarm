@@ -86,9 +86,11 @@ they asked for it.
 Providers support different parts of the API. slopfarm knows the quirks of the common
 providers and routers, and gives consumers the whole API anyway. It emulates what a
 provider lacks where it can do so exactly: streaming, `n`, stop sequences, the
-deprecated functions, image URLs that it fetches itself, and more. It leaves out hints
-the provider lacks and names them in the `slopfarm-ignored` header. It refuses the rest
-with `unsupported_feature`; an alias tries only the targets that can serve a request. A
+deprecated functions, image URLs that it fetches itself (only from public addresses
+and from the private networks of `image_networks`, by default dn42's), and more. It
+leaves out hints the provider lacks and names them in the `slopfarm-ignored` header. It
+refuses the rest with `unsupported_feature`; an alias tries only the targets that can
+serve a request. A
 model may lack more than its provider, such as images, audio or files. The model lists
 of OpenRouter, OpenCode, Vercel, Requesty and Mistral say what each model takes; for
 other models, the configuration says it. slopfarm sends such input only to models that
@@ -203,6 +205,7 @@ listen = "127.0.0.1:8484"
 log = "info"                                # a tracing filter
 otlp = "http://127.0.0.1:4318"              # metrics, logs, traces over OTLP; default: none
 password_file = "/run/secrets/slopfarm"     # of the dashboard; default: created
+image_networks = ["172.20.0.0/14"]          # private networks to fetch images from; default: dn42's
 
 [database]
 keep_days = 90                              # default: keep records forever

@@ -27,6 +27,12 @@
 # replacements, and the dashboard lists them.
 # hide_secrets = true
 
+# For providers that take images only inline, slopfarm fetches the images of URLs: only
+# from public addresses and from these private networks, by default dn42's, so that a
+# URL cannot lead to its host or its LAN. Networks that dn42 links to can be added, such
+# as ChaosVPN's 172.31.0.0/16 and Freifunk's 10.0.0.0/8.
+# image_networks = ["172.20.0.0/14", "fd00::/8"]
+
 # The database: one record per request, with each provider it went to, and for a while
 # the bodies on both sides.
 # [database]

@@ -191,7 +191,8 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
     let go2 = go("go-2", used_up.contains(&"go-2"), seen.clone()).await;
     let router = serve(openrouter(free, seen.clone())).await;
     let config = format!(
-        r#"{aa}
+        r#"image_networks = ["127.0.0.0/8"]
+        {aa}
         [providers.go-1]
         base_url = "{go1}"
         dialect = "opencode"

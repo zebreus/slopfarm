@@ -30,7 +30,8 @@ files changed, and asks once per set of changes to fit them into the project.
   the usage limits a provider reports, `offer.rs` what its model list says about each
   model, `price.rs` what models cost and the price lists a provider publishes for a key,
   `search.rs` the web search of providers that search, some of which serve no models,
-  and `tape.rs` records what goes over the wire. Provider-specific APIs stay in
+  `tape.rs` records what goes over the wire, and `reach.rs` which addresses a client may
+  connect to, public ones only for consumers' image URLs. Provider-specific APIs stay in
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   emulation of what providers lack, web search for every model (`search.rs`), secret

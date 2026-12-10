@@ -69,6 +69,10 @@ pub struct Config {
     /// the same format before they reach a provider, and put back in the answers.
     #[serde(default = "yes")]
     pub hide_secrets: bool,
+    /// The private networks that slopfarm fetches images from besides public addresses,
+    /// for providers that take images only inline; by default dn42's.
+    #[serde(default = "dn42")]
+    pub image_networks: Vec<ipnet::IpNet>,
     #[serde(default)]
     pub database: Database,
     #[serde(default)]
@@ -467,6 +471,13 @@ fn plain_http<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Optio
 
 fn yes() -> bool {
     true
+}
+
+/// The networks of dn42.
+fn dn42() -> Vec<ipnet::IpNet> {
+    ["172.20.0.0/14", "fd00::/8"]
+        .map(|net| net.parse().expect("the networks are valid"))
+        .into()
 }
 
 fn localhost() -> SocketAddr {

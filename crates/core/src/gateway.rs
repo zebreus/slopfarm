@@ -300,7 +300,7 @@ impl Gateway {
             clients: clients(config)?,
             journal,
             store,
-            web: Web::default(),
+            web: Web::public(config.image_networks.clone()),
             secrets,
             budgets,
             quotas,

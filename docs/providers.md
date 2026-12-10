@@ -1119,8 +1119,10 @@ For a provider that takes images but not image URLs, slopfarm fetches each http(
 image and sends it as a `data:` URL: one after another, up to 20 MB each and 64 MB for
 all images of a request, each within 30 seconds, through up to 5 redirects, and only
 content of an `image/` type. A URL it cannot fetch fails with 400
-and `code: "invalid_image_url"`. slopfarm fetches from where it runs, so a client can
-make it reach addresses in its network; give clients keys if that matters.
+and `code: "invalid_image_url"`. slopfarm fetches from where it runs, but only from
+public addresses and from the private networks of `image_networks`, by default dn42's
+`172.20.0.0/14` and `fd00::/8`. It resolves names itself and checks every address it
+connects to, also after a redirect, so a URL cannot lead to its host or its LAN.
 
 ## Answers
 

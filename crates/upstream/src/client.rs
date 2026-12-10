@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -12,9 +13,11 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use ipnet::IpNet;
 use slopfarm_types::ModelList;
 
 use crate::error::error_body;
+use crate::reach::Reach;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
 use crate::tape::Track;
@@ -33,15 +36,32 @@ const REDIRECTS: usize = 5;
 /// A client for GET requests to the web, such as for images, over http or https.
 /// Cloning is cheap; clones share the connection pool.
 #[derive(Debug, Clone)]
-pub struct Web(Http<Empty<Bytes>>);
+pub struct Web {
+    http: Http<Empty<Bytes>>,
+    reach: Reach,
+}
 
 impl Default for Web {
+    /// A client that reaches every address, for the URLs of the configuration.
     fn default() -> Self {
-        Self(http())
+        Self::reaching(Reach::default())
     }
 }
 
 impl Web {
+    /// A client that reaches only public addresses and those in the `private` networks,
+    /// for URLs that consumers give, which must not lead to slopfarm's host or its LAN.
+    pub fn public(private: Vec<IpNet>) -> Self {
+        Self::reaching(Reach::public(private))
+    }
+
+    fn reaching(reach: Reach) -> Self {
+        Self {
+            http: http(reach.clone()),
+            reach,
+        }
+    }
+
     /// The answer to a GET request with these headers, after up to 5 redirects, with its
     /// body of at most `limit` bytes; all within `timeout`. The headers, such as a key, go
     /// only to the origin of the URL.
@@ -57,12 +77,22 @@ impl Web {
         let mut redirects = 0;
         timed(timeout, async {
             loop {
+                // The resolver finds only the addresses that the client reaches, but an
+                // address in the URL skips it.
+                let ip = match url.host() {
+                    Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+                    Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+                    _ => None,
+                };
+                if let Some(ip) = ip.filter(|&ip| !self.reach.allows(ip)) {
+                    return Err(Error::Config(format!("{ip} is no public address")));
+                }
                 let mut request = Request::get(url.as_str()).header(USER_AGENT, AGENT);
                 for (name, value) in headers {
                     request = request.header(*name, *value);
                 }
                 let response = (self
-                    .0
+                    .http
                     .request(request.body(Empty::new()).map_err(|e| invalid(&e))?)
                     .await)
                     .map_err(Error::Request)?;
@@ -87,13 +117,14 @@ impl Web {
 }
 
 /// An HTTP client for http and https URLs that sends bodies of type `B`.
-type Http<B> = legacy::Client<HttpsConnector<HttpConnector>, B>;
+type Http<B> = legacy::Client<HttpsConnector<HttpConnector<Reach>>, B>;
 
-fn http<B: Body + Send>() -> Http<B>
+/// A client that connects only to the addresses that `reach` allows.
+fn http<B: Body + Send>(reach: Reach) -> Http<B>
 where
     B::Data: Send,
 {
-    let mut connector = HttpConnector::new();
+    let mut connector = HttpConnector::new_with_resolver(reach);
     connector.enforce_http(false);
     connector.set_nodelay(true);
     connector.set_connect_timeout(Some(Duration::from_secs(10)));
@@ -145,7 +176,7 @@ impl Client {
             )));
         }
         let client = Self {
-            http: http(),
+            http: http(Reach::default()),
             base: base.into(),
             headers: HeaderMap::from_iter([(USER_AGENT, AGENT)]),
             timeout: Duration::from_secs(600),
