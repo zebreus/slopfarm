@@ -13,14 +13,12 @@ use ruzstd::decoding::StreamingDecoder;
 use serde::{Deserialize, Serialize};
 use slopfarm_upstream::Web;
 
+use crate::benchmarks::OFTEN;
 use crate::cache::{Cache, Fetch};
 use crate::journal::Store;
 
 /// Where models.dev publishes the list.
 const URL: &str = "https://models.dev/api.json";
-/// How long the list counts as current: the least time between two fetches of the
-/// benchmarks.
-const CURRENT: Duration = Duration::from_secs(10 * 60);
 /// How long the dashboard waits for the first list.
 const WAIT: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -102,7 +100,7 @@ impl Directory {
             Default::default()
         });
         let list = kept.remove(SOURCE).map(|(at, list)| (at, Arc::new(list)));
-        let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + CURRENT);
+        let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + OFTEN);
         Self(Arc::new(Source {
             url: url.unwrap_or(URL).to_owned(),
             web: Web::default(),
@@ -143,7 +141,7 @@ impl Source {
         }
         Fetch {
             value: fetched.map(Arc::new),
-            next: CURRENT,
+            next: OFTEN,
         }
     }
 

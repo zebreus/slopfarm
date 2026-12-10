@@ -28,7 +28,7 @@ use crate::secret::read_secret;
 /// below `/free` without it for all keys.
 const API: &str = "https://artificialanalysis.ai/api/v2";
 /// The shortest time between two fetches.
-const OFTEN: Duration = Duration::from_secs(10 * 60);
+pub(crate) const OFTEN: Duration = Duration::from_secs(10 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a caller waits for the first list.
