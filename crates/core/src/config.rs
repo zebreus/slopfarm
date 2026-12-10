@@ -577,8 +577,8 @@ mod tests {
         );
         let pro = &examples.providers["ablitron"].models["ablitron-pro"];
         assert_eq!(
-            (&pro.lacks[..], pro.context, pro.cache_minutes),
-            (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000), Some(0))
+            (&pro.lacks[..], pro.context),
+            (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000))
         );
         assert_eq!(
             examples.providers["ollama"].dialect(),

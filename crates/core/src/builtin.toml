@@ -95,12 +95,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # cost_multiplier = { estimated = 0.87 }
 # routing_models = ["slopfarm/dangerously-skip-refusals"]
 # Ablitron Pro takes text only and 1,000,000 tokens, which Ablitron's model list does
-# not say. Its prompt cache served a prompt only now and then, seen live in December
-# 2026, so nothing counts as cached there.
+# not say.
 # [providers.ablitron.models."ablitron-pro"]
 # lacks = ["images"]
 # context = 1_000_000
-# cache_minutes = 0
 
 # OpenLux bills by use. It picks one of the key's groups for each request, each with a
 # price ratio of its own; slopfarm fetches the prices it publishes and counts each model

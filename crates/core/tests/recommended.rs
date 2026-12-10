@@ -338,7 +338,8 @@ async fn a_plan_model_answers_at_the_effort_asked_for() {
 
 #[tokio::test]
 async fn a_used_up_account_leaves_the_other() {
-    let setup = setup(benchmarks(), &["go-1"], false, BUDGET).await;
+    let lives = "[providers.go-2.models.\"kimi-k3.1-pro\"]\ncache_minutes = 7";
+    let setup = setup(benchmarks(), &["go-1"], false, &format!("{BUDGET}\n{lives}")).await;
     for conversation in 0..6 {
         let response = setup.post(None, &ask(&conversation.to_string(), None)).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -353,21 +354,24 @@ async fn a_used_up_account_leaves_the_other() {
                 c.candidate.target(),
                 c.usability == slopfarm_core::Usability::Usable,
                 (c.chance * 100.0).round(),
+                c.cache.as_secs() / 60,
             )
         })
         .collect();
+    // Each cache lasts as the configuration says, else as long as the model's was seen to
+    // last wherever it is served.
     assert_eq!(
         states,
         [
             // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.68 doublings,
             // which leave 0.69 for its value and 0.69 for its provider's frontier, so 0.47
             // to Kimi's 1.
-            ("go-2/kimi-k3.1-pro".into(), true, 68.0),
-            ("go-2/minimax-m4".into(), true, 32.0),
+            ("go-2/kimi-k3.1-pro".into(), true, 68.0, 7),
+            ("go-2/minimax-m4".into(), true, 32.0, 21),
             // Until the end of 2098, then until the budget's day is over.
-            ("go-1/kimi-k3.1-pro".into(), false, 0.0),
-            ("go-1/minimax-m4".into(), false, 0.0),
-            ("router/moonshotai/kimi-k3.1-pro".into(), false, 0.0),
+            ("go-1/kimi-k3.1-pro".into(), false, 0.0, 10),
+            ("go-1/minimax-m4".into(), false, 0.0, 21),
+            ("router/moonshotai/kimi-k3.1-pro".into(), false, 0.0, 10),
         ]
     );
 }
