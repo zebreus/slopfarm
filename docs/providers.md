@@ -598,8 +598,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   chat model (the list limits embedding models too): the 5 hours hold a fifth of the
   month and the week half of it, so with 40 % of the 5 hours used, 12 % of the month is
   left, 1.80 USD of Kimi K3 at API prices and 24 USD of GLM-5.3. The meters also count
-  what was used outside slopfarm. Free models, which do not draw on the allowance, are
-  skipped too while a meter is used up. Zen reports no such limits.
+  what was used outside slopfarm. Free models, which the list prices at 0 and gives no
+  monthly limit, do not draw on the allowance, and Go serves them past its limits ("If
+  you reach the usage limit, you can continue using the free models"), so slopfarm does
+  not skip them while a meter is used up. Zen reports no such limits.
 - Seen live on 2026-12-05 with GLM-5.3-Flash and Qwen3.8-Flash: `n: 2` gets 400
   ("each request returns one choice"); `/completions` 404; `logprobs`, `stop`, both
   JSON response formats, the `developer` role, text parts and image URLs work;
@@ -610,6 +612,14 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   paid endpoints that train on request data" gates Muse Spark 1.2 and 1.3 Contributor
   and Beam Contributor. The model list is the same for every key, so slopfarm lists
   these models also where a workspace blocks them.
+- Free on 2026-12-10: Iceman Contributor Free, SubQ Savant 1.4 Free, Muse Ember 1.1 Free
+  and Beam Contributor, whose name lacks the `-free`. Of Muse Ember 1.1 Free, as of Muse
+  Spark 1.2 and 1.3 Contributor, the docs say "Availability is limited to regions
+  permitted by Meta's Geographic Use Policy". From Germany, Muse Ember 1.1 Free answered
+  403 `RegionError` "This model is not available in your country" (seen live on
+  2026-12-10), where OpenRouter's `meta/muse-ember-1.1:free` answered, at 0 USD.
+  slopfarm takes such a 403 for a refusal of its key (502) and cools the target down,
+  from 10 minutes up to 3 hours, so a routing model still picks it now and then.
 - Seen live on 2026-12-06 on both accounts: DeepSeek V4.1 Flash, DeepSeek V4 Pro, Muse
   Spark 1.2 and 1.3 Contributor, LongCat 2.5, Beam Contributor and Iceman Contributor
   answer chat completions. Muse Spark takes only `tool_choice: "auto"` (400 for `none`

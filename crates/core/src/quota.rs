@@ -114,13 +114,28 @@ impl Quotas {
     }
 
     /// The provider's limits for the model that have not reset since they were last
-    /// fetched. Fetches them in the background when they are not current.
+    /// fetched. Fetches them in the background when they are not current. A window that
+    /// holds part of what a plan costs is spent at the models' list prices, so it does not
+    /// limit a model that the provider's list prices at nothing: OpenCode Go serves its
+    /// free models past its limits.
     fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
         let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|_| fetch(provider.clone())).value);
+        let windows = latest.and_then(|(_, windows)| windows).unwrap_or_default();
+        let free = windows.iter().any(|window| window.holds.is_some()) && self.free(provider, model);
         let now = SystemTime::now();
-        (latest.and_then(|(_, windows)| windows).into_iter().flatten())
-            .filter(|window| window.limits(model) && window.resets_at.is_none_or(|at| at > now))
+        (windows.into_iter())
+            .filter(|window| window.limits(model) && !(free && window.holds.is_some()))
+            .filter(|window| window.resets_at.is_none_or(|at| at > now))
             .collect()
+    }
+
+    /// Whether the provider's model list prices the model at nothing.
+    fn free(&self, provider: &Provider, model: &str) -> bool {
+        let listed = self.models.get(provider).value;
+        (listed.iter().flat_map(|(_, models)| models.iter()))
+            .find(|listed| listed.id == model)
+            .and_then(|listed| provider.dialect.offer(listed).price)
+            .is_some_and(|price| price.input == 0.0 && price.output == 0.0)
     }
 
     /// The provider's limit for the model that is used up, as last known: of several, the

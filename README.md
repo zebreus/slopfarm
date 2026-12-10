@@ -375,7 +375,9 @@ a `Retry-After` for when the limit resets; its message names the limit as one of
 model requested, not of the provider. That keeps most requests to Ablitron on its plan,
 which would pay them from prepaid credit past a limit;
 [Ablitron](docs/providers.md#ablitron--docs-pricing-pro-core) says when credit may still
-pay. The dashboard shows each provider's limits, and for OpenCode Go what they leave of
+pay. A plan's windows do not limit the models that the provider's list prices at nothing,
+since OpenCode Go serves its free models past its limits. The dashboard shows each
+provider's limits, and for OpenCode Go what they leave of
 each model: the share of the month that the tightest window leaves, times the model's
 monthly limit, in USD at API prices.
 

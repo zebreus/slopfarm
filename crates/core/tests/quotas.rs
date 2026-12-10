@@ -398,7 +398,7 @@ async fn the_target_that_cools_down_soonest_is_tried() {
 
 /// An OpenCode Go account with 40% of its 5 hours used and its week used up if `spent`,
 /// and, if `listed`, a model list with two models that draw on the plan, a free one and
-/// an embedding model.
+/// an embedding model. Each model answers.
 fn go(spent: bool, listed: bool) -> Router {
     let meter = |status: &str, percent: u32| json!({"status": status, "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});
     let week = if spent {
@@ -410,10 +410,19 @@ fn go(spent: bool, listed: bool) -> Router {
     let model = |id: &str, limit: u32| json!({"id": id, "type": "chat", "go": {"monthly_usage": {"go": limit}}});
     let models = json!({"object": "list", "data": [
         model("kimi-k3", 15), model("glm-5.3", 200),
-        {"id": "beam-contributor", "type": "chat"},
+        {"id": "beam-contributor", "type": "chat", "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}},
         {"id": "text-embedding-3-small", "type": "embedding", "go": {"monthly_usage": {"go": 10}}},
     ]});
-    let limits = Router::new().route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }));
+    let chat = |axum::Json(body): axum::Json<Value>| async move {
+        completion(
+            &body["model"],
+            "ok",
+            json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}),
+        )
+    };
+    let limits = Router::new()
+        .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
+        .route("/inference/go/openai/v1/chat/completions", post(chat));
     match listed {
         true => limits.route(
             "/inference/go/openai/v1/models",
@@ -447,6 +456,12 @@ async fn opencode_go_shows_what_each_model_has_left() {
     assert_eq!(left[1], [("glm-5.3", 0.0, "week"), ("kimi-k3", 0.0, "week")]);
     // Without the model list, the limits stand; only what each model has left is missing.
     assert!(limits[2].windows.is_some() && left[2].is_empty());
+
+    // Go serves its free models past its limits: those that its list prices at nothing.
+    let paid = setup.chat(None, "spent/kimi-k3", false).await;
+    assert_eq!(paid.status(), StatusCode::TOO_MANY_REQUESTS);
+    let free = setup.chat(None, "spent/beam-contributor", false).await;
+    assert_eq!(free.status(), StatusCode::OK);
 }
 
 /// An Ablitron plan with shares of its 5 hours and its week used, which reset in an hour
