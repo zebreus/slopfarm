@@ -157,7 +157,7 @@ fn Connect(setup: Setup, routing_model: Option<String>) -> Element {
     let base_url = format!("{}/v1", origin.read().clone().flatten().unwrap_or_default());
     let model = (routing_model.clone())
         .or_else(|| setup.aliases.first().map(|(alias, _)| alias.clone()))
-        .or_else(|| setup.providers.first().map(|p| format!("{}/<model>", p.name)))
+        .or_else(|| (setup.providers.iter().find(|p| p.serves_models)).map(|p| format!("{}/<model>", p.name)))
         .unwrap_or_else(|| "<provider>/<model>".into());
     let auth = if setup.clients.is_empty() {
         ""
@@ -401,7 +401,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
                 "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,024 tokens on, for 5 minutes after the last prompt that had it; unless the model cannot answer, or is paid by use while one on a plan can answer again. Where several have that start, the pick is among them. "
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
-                "Requests with logprobs, logit_bias, store, moderation, web search or audio answers, and text completions, are refused: few models give them. "
+                "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
@@ -501,7 +501,7 @@ fn Cooling(cooling: Vec<CoolingRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Cooling down" }
-            p { class: "muted", "Targets that failed recently. They cool down until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it. Aliases and the routing models skip them meanwhile, except the one of their targets that cools down soonest, which they try last." }
+            p { class: "muted", "Targets that failed recently. They cool down until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it. Aliases, the routing models and web search skip them meanwhile, except the one of their targets that cools down soonest, which they try last." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Target" } th { "Last answer" } th { class: "num", "Failures" } th { class: "num", "Tried again in" } } }
@@ -648,7 +648,7 @@ fn Providers(setup: Setup) -> Element {
                                 }
                                 td { if has_key { "file" } else { "none" } }
                                 td { class: "muted",
-                                    if routing_models.is_empty() || !serves_models { "none" } else { {routing_models.join(", ")} }
+                                    if routing_models.is_empty() { "none" } else { {routing_models.join(", ")} }
                                 }
                             }
                         }

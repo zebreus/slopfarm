@@ -670,6 +670,11 @@ impl Recommender {
         self.0.model
     }
 
+    /// Whether it routes to the models of the provider.
+    pub fn routes_to(&self, provider: &str) -> bool {
+        self.0.providers.iter().any(|p| *p.name == *provider)
+    }
+
     /// The score that its models must have at least at their best setting: the configured
     /// floor for the recommended option; `None` for any score.
     pub fn floor(&self) -> Option<f64> {

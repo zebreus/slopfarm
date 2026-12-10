@@ -102,6 +102,38 @@ pub struct Record {
     pub search_cost: Option<f64>,
 }
 
+impl Record {
+    /// The record of a request for `model` at `endpoint` that arrived at `at`, before
+    /// anything else is known of it.
+    pub(crate) fn new(at: SystemTime, endpoint: &'static str, model: String) -> Self {
+        Self {
+            at,
+            client: None,
+            endpoint: endpoint.into(),
+            model,
+            provider: "".into(),
+            upstream_model: String::new(),
+            stream: false,
+            status: 0,
+            error: None,
+            prompt_tokens: None,
+            completion_tokens: None,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            ttft: None,
+            duration: Duration::ZERO,
+            attempts: 0,
+            response_id: None,
+            cost: None,
+            charged: None,
+            throttled: false,
+            search_provider: None,
+            search_cost: None,
+        }
+    }
+}
+
 /// A provider that a request went to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attempt {
@@ -800,29 +832,11 @@ mod tests {
     /// A request for `model` at `at` that `p/m` answered at once, with nothing else known.
     fn record(at: SystemTime, model: &str) -> Record {
         Record {
-            at,
-            client: None,
-            endpoint: "/chat/completions".into(),
-            model: model.into(),
             provider: "p".into(),
             upstream_model: "m".into(),
-            stream: false,
             status: 200,
-            error: None,
-            prompt_tokens: None,
-            completion_tokens: None,
-            cached_tokens: None,
-            cache_write_tokens: None,
-            reasoning_tokens: None,
-            ttft: None,
-            duration: Duration::ZERO,
             attempts: 1,
-            response_id: None,
-            cost: None,
-            charged: None,
-            throttled: false,
-            search_provider: None,
-            search_cost: None,
+            ..Record::new(at, "/chat/completions", model.into())
         }
     }
 

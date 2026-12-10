@@ -242,10 +242,10 @@ impl Quotas {
             .collect()
     }
 
-    /// Fetches the provider's limits again at the next look, such as after it refused
-    /// a request.
-    pub(crate) fn outdate(&self, provider: &str) {
-        if let Some(limits) = self.limits.get(provider) {
+    /// Notes that the provider refused a request: for want of credit or for too many
+    /// requests, a limit may be used up, so the limits are fetched again at the next look.
+    pub(crate) fn refused(&self, provider: &str, error: &slopfarm_downstream::Error) {
+        if let (402 | 429, Some(limits)) = (error.status.as_u16(), self.limits.get(provider)) {
             limits.outdate();
         }
     }

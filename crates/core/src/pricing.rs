@@ -96,10 +96,8 @@ impl Prices {
     }
 }
 
-/// The prices that providers publish for their keys, such as OpenLux. They are fetched
-/// at start unless they are stored from before, and again in the background once they
-/// are 10 minutes old while the provider is used. A failed fetch keeps the prices
-/// fetched before, and is tried again after a minute.
+/// The prices that providers publish for their keys, such as OpenLux, fetched as
+/// [`lists`](crate::lists) says.
 #[derive(Debug, Clone)]
 pub struct FetchedPrices(Arc<Lists<BTreeMap<String, Price>>>);
 

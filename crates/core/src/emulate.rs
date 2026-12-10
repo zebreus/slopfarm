@@ -39,25 +39,29 @@ pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> 
     /// What the request asks of the model, for its trace.
     fn settings(&self) -> Settings;
 
-    /// The URLs of images that are not inline.
-    fn remote_images(&mut self) -> Vec<&mut String>;
-
-    /// Takes out the consumer's reasoning settings, for a routing model that sends its
-    /// own: `None` if there were none, else the effort they name, if any: the
-    /// `reasoning_effort`, OpenRouter's `reasoning.effort`, or `none` if they turn
-    /// reasoning off.
-    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>>;
-
-    /// Sets the effort, or none; whether the endpoint takes an effort.
-    fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool;
-
-    /// The request as a chat, for what only chats have, such as web search.
+    /// The request as a chat, for what only chats have, such as web search, images and
+    /// reasoning efforts.
     fn chat(&mut self) -> Option<&mut ChatRequest>;
 }
 
 /// How providers spell reasoning settings besides `reasoning_effort`: OpenRouter,
 /// Anthropic-style providers and Qwen.
 const REASONING: [&str; 4] = ["reasoning", "thinking", "enable_thinking", "thinking_budget"];
+
+/// Takes out the consumer's reasoning settings, for a routing model that sends its own:
+/// `None` if there were none, else the effort they name, if any: the `reasoning_effort`,
+/// OpenRouter's `reasoning.effort`, or `none` if they turn reasoning off.
+pub(crate) fn take_reasoning(chat: &mut ChatRequest) -> Option<Option<ReasoningEffort>> {
+    let spelled = REASONING.map(|name| chat.extra.remove(name));
+    let [reasoning, thinking, enable_thinking, _] = &spelled;
+    let off = reasoning.as_ref().is_some_and(|r| r["enabled"] == false)
+        || thinking.as_ref().is_some_and(|t| t["type"] == "disabled")
+        || *enable_thinking == Some(Value::Bool(false));
+    let effort = (chat.reasoning_effort.take())
+        .or_else(|| reasoning.as_ref()?["effort"].as_str().map(ReasoningEffort::from))
+        .or(off.then_some(ReasoningEffort::None));
+    (effort.is_some() || spelled.iter().any(Option::is_some)).then_some(effort)
+}
 
 /// How the gateway serves a request with a provider.
 #[derive(Debug, Default)]
@@ -224,41 +228,8 @@ impl Emulate for ChatRequest {
         }
     }
 
-    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>> {
-        let spelled = REASONING.map(|name| self.extra.remove(name));
-        let [reasoning, thinking, enable_thinking, _] = &spelled;
-        let off = reasoning.as_ref().is_some_and(|r| r["enabled"] == false)
-            || thinking.as_ref().is_some_and(|t| t["type"] == "disabled")
-            || *enable_thinking == Some(Value::Bool(false));
-        let effort = (self.reasoning_effort.take())
-            .or_else(|| reasoning.as_ref()?["effort"].as_str().map(ReasoningEffort::from))
-            .or(off.then_some(ReasoningEffort::None));
-        (effort.is_some() || spelled.iter().any(Option::is_some)).then_some(effort)
-    }
-
-    fn set_effort(&mut self, effort: Option<ReasoningEffort>) -> bool {
-        self.reasoning_effort = effort;
-        true
-    }
-
     fn chat(&mut self) -> Option<&mut ChatRequest> {
         Some(self)
-    }
-
-    fn remote_images(&mut self) -> Vec<&mut String> {
-        let parts = self.messages.iter_mut().filter_map(|m| match &mut m.content {
-            Some(Content::Parts(parts)) => Some(parts),
-            _ => None,
-        });
-        parts
-            .flatten()
-            .filter_map(|part| match part {
-                slopfarm_types::ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:") => {
-                    Some(&mut image_url.url)
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan) {
@@ -449,18 +420,6 @@ impl Emulate for CompletionRequest {
         }
     }
 
-    fn remote_images(&mut self) -> Vec<&mut String> {
-        Vec::new()
-    }
-
-    fn take_reasoning(&mut self) -> Option<Option<ReasoningEffort>> {
-        None
-    }
-
-    fn set_effort(&mut self, _: Option<ReasoningEffort>) -> bool {
-        false
-    }
-
     fn chat(&mut self) -> Option<&mut ChatRequest> {
         None
     }
@@ -588,11 +547,7 @@ fn earliest(text: &str, stops: &[String]) -> Option<usize> {
 fn held_back(text: &str, stops: &[String]) -> usize {
     stops
         .iter()
-        .flat_map(|stop| {
-            (1..stop.len())
-                .rev()
-                .filter(move |&n| stop.is_char_boundary(n) && text.ends_with(&stop[..n]))
-        })
+        .flat_map(|stop| (1..stop.len()).filter(move |&n| stop.is_char_boundary(n) && text.ends_with(&stop[..n])))
         .max()
         .unwrap_or(0)
 }
@@ -602,7 +557,7 @@ fn held_back(text: &str, stops: &[String]) -> usize {
 struct Stops {
     stops: Vec<String>,
     /// By choice: the text held back, and whether the choice stopped.
-    choices: std::collections::HashMap<u32, (String, bool)>,
+    choices: HashMap<u32, (String, bool)>,
 }
 
 impl Stops {
@@ -1027,18 +982,14 @@ mod tests {
             serde_json::from_value(body).unwrap()
         };
         let mut plain = request(json!({}));
-        assert_eq!(plain.take_reasoning(), None);
+        assert_eq!(take_reasoning(&mut plain), None);
         let mut effort = request(json!({"reasoning_effort": "high"}));
-        assert_eq!(effort.take_reasoning(), Some(Some(ReasoningEffort::High)));
+        assert_eq!(take_reasoning(&mut effort), Some(Some(ReasoningEffort::High)));
         assert_eq!(effort.reasoning_effort, None);
         let mut spelled =
             request(json!({"reasoning_effort": "low", "thinking": {"type": "enabled"}, "enable_thinking": true}));
-        assert_eq!(spelled.take_reasoning(), Some(Some(ReasoningEffort::Low)));
+        assert_eq!(take_reasoning(&mut spelled), Some(Some(ReasoningEffort::Low)));
         assert_eq!((&spelled.reasoning_effort, spelled.extra.len()), (&None, 0));
-        spelled.set_effort(Some(ReasoningEffort::Max));
-        assert_eq!(spelled.reasoning_effort, Some(ReasoningEffort::Max));
-        spelled.set_effort(None);
-        assert_eq!(spelled.reasoning_effort, None);
         for (body, effort) in [
             (
                 json!({"reasoning": {"effort": "medium", "exclude": true}}),
@@ -1051,7 +1002,7 @@ mod tests {
             (json!({"enable_thinking": true, "thinking_budget": 2048}), None),
         ] {
             let mut spelled = request(body.clone());
-            assert_eq!(spelled.take_reasoning(), Some(effort), "{body}");
+            assert_eq!(take_reasoning(&mut spelled), Some(effort), "{body}");
             assert!(spelled.extra.is_empty(), "{body}");
         }
     }

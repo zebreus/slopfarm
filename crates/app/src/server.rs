@@ -255,9 +255,9 @@ impl State {
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.on_plan(),
                     reports_costs: p.dialect().reports_costs(),
-                    routing_models: (p.routing_models.iter())
-                        .filter(|m| routers.iter().any(|router| router.model() == **m))
-                        .map(|m| m.name().into())
+                    routing_models: (routers.iter())
+                        .filter(|router| router.routes_to(name))
+                        .map(|router| router.model().name().into())
                         .collect(),
                     searches: p.dialect().searches(p.on_plan()),
                     serves_models: p.dialect().serves_models(),

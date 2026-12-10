@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use slopfarm_types::{ChatRequest, Content, ContentPart};
 use slopfarm_upstream::Web;
 use url::Url;
 
@@ -12,6 +13,20 @@ const MAX_BYTES: usize = 20 << 20;
 /// The most that the images of one request take together.
 pub(crate) const MAX_TOTAL: usize = 64 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The URLs of a chat's images that are not inline.
+pub(crate) fn remote(chat: &mut ChatRequest) -> Vec<&mut String> {
+    let parts = chat.messages.iter_mut().filter_map(|m| match &mut m.content {
+        Some(Content::Parts(parts)) => Some(parts),
+        _ => None,
+    });
+    (parts.flatten())
+        .filter_map(|part| match part {
+            ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:") => Some(&mut image_url.url),
+            _ => None,
+        })
+        .collect()
+}
 
 /// The image at an http(s) URL as a data URL. It takes at most `left` bytes, and takes
 /// them from `left`.

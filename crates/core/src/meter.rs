@@ -143,10 +143,8 @@ impl Ticket {
             attempt.exchanges = tape.take();
         }
         self.trace.close(attempt, record);
-        if attempt.status != http_499().as_u16() {
-            let target = format!("{}/{}", attempt.provider, attempt.model);
-            self.cooldowns.note(&target, result, SystemTime::now());
-        }
+        let target = format!("{}/{}", attempt.provider, attempt.model);
+        self.cooldowns.note(&target, result, SystemTime::now());
     }
 
     /// Notes that the request is answered at a throttled pace.
@@ -276,7 +274,7 @@ impl Ticket {
             }
         }
         let _trace = self.trace.end(&record);
-        let ms = |d: std::time::Duration| d.as_millis() as u64;
+        let ms = |d: Duration| d.as_millis() as u64;
         tracing::info!(
             client = record.client.as_deref(),
             model = record.model,

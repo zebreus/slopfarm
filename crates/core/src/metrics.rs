@@ -1,10 +1,10 @@
 //! What slopfarm measures for OpenTelemetry: each request, each of its attempts and each
 //! web search for it with the instruments of the GenAI semantic conventions, and what each
-//! attempt cost with the
-//! instrument of their proposal for costs, which [`Trace`](crate::trace::Trace) records;
-//! and whenever metrics are collected, the budgets, the providers' limits, the points of
-//! plans' windows that requests used and the cooldowns. The instruments come from the
-//! global meter provider, which the application sets up; without one, they measure nothing.
+//! attempt cost with the instrument of their proposal for costs, which
+//! [`Trace`](crate::trace::Trace) records; and whenever metrics are collected, the
+//! budgets, the providers' limits, the points of plans' windows that requests used and the
+//! cooldowns. The instruments come from the global meter provider, which the application
+//! sets up; without one, they measure nothing.
 
 use std::sync::Arc;
 use std::time::SystemTime;

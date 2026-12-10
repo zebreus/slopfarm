@@ -17,9 +17,9 @@ use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
 use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
-use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge};
+use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
-use crate::images::{MAX_TOTAL, inline};
+use crate::images::{MAX_TOTAL, inline, remote};
 use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
@@ -238,28 +238,29 @@ impl Gateway {
         let cooldowns = Arc::<Cooldowns>::default();
         let prefixes = Arc::new(Prefixes::load(&store, SystemTime::now()).await);
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
-        let benchmarks = match &config.artificial_analysis {
-            Some(aa) => Some(Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await),
+        let shared = match &config.artificial_analysis {
+            Some(aa) => Some(Shared {
+                prices: prices.clone(),
+                benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await,
+                ratings: aa.ratings.clone(),
+                floor: aa.score_floor,
+                preference: aa.score_preference,
+                quotas: quotas.clone(),
+                models: models.clone(),
+                budgets: budgets.clone(),
+                cooldowns: cooldowns.clone(),
+                prefixes: prefixes.clone(),
+                store: store.clone(),
+            }),
             None => None,
         };
-        let shared = (config.artificial_analysis.as_ref().zip(benchmarks)).map(|(aa, benchmarks)| Shared {
-            prices: prices.clone(),
-            benchmarks,
-            ratings: aa.ratings.clone(),
-            floor: aa.score_floor,
-            preference: aa.score_preference,
-            quotas: quotas.clone(),
-            models: models.clone(),
-            budgets: budgets.clone(),
-            cooldowns: cooldowns.clone(),
-            prefixes: prefixes.clone(),
-            store: store.clone(),
-        });
         let routers = (shared.iter())
             .flat_map(|shared| RoutingModel::ALL.map(|model| (model, shared)))
             .filter_map(|(model, shared)| {
                 let named: Vec<_> = (config.providers.iter())
-                    .filter(|(_, provider)| provider.routing_models.contains(&model))
+                    .filter(|(_, provider)| {
+                        provider.routing_models.contains(&model) && provider.dialect().serves_models()
+                    })
                     .map(|(name, _)| providers[name].clone())
                     .collect();
                 (!named.is_empty()).then(|| Recommender::new(model, named, shared.clone()))
@@ -706,29 +707,9 @@ impl<E: Emulate> Generate<E> for Gateway {
             self.cooldowns.clone(),
             self.metrics.clone(),
             Record {
-                at: SystemTime::now(),
                 client: caller.as_ref().map(|c| c.name.clone()),
-                endpoint: E::PATH.into(),
-                model: model.clone(),
-                provider: "".into(),
-                upstream_model: String::new(),
                 stream,
-                status: 0,
-                error: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-                cached_tokens: None,
-                cache_write_tokens: None,
-                reasoning_tokens: None,
-                ttft: None,
-                duration: Duration::ZERO,
-                attempts: 0,
-                response_id: None,
-                cost: None,
-                charged: None,
-                throttled: false,
-                search_provider: None,
-                search_cost: None,
+                ..Record::new(SystemTime::now(), E::PATH, model.clone())
             },
             sent,
         );
@@ -747,7 +728,7 @@ impl<E: Emulate> Generate<E> for Gateway {
             // The targets are those that can serve the request.
             let (targets, asked) = match self.router(&model) {
                 Some(router) => {
-                    let asked = request.take_reasoning();
+                    let asked = request.chat().and_then(take_reasoning);
                     let budgeted = self.budgeted(caller.as_deref());
                     let effort = asked.clone().flatten();
                     (
@@ -785,12 +766,8 @@ impl<E: Emulate> Generate<E> for Gateway {
         ticket.throttle(pace.is_some());
 
         // Targets that failed recently go last, and only the one that cools down soonest is
-        // tried, since things change upstream.
-        let now = SystemTime::now();
-        let cooldown = |target: &Target| self.cooldowns.of(&target.name(), now).map(|c| c.until);
-        let (fresh, cooling): (Vec<_>, Vec<_>) = (targets.into_iter()).partition(|target| cooldown(target).is_none());
-        let soonest = cooling.into_iter().min_by_key(cooldown);
-        let mut targets = fresh.into_iter().chain(soonest).peekable();
+        // tried.
+        let mut targets = (self.cooldowns.order(targets, Target::name, SystemTime::now())).peekable();
         // Of the targets past a limit, the refusal of the one that is free again first.
         let mut first_free: Option<Error> = None;
         while let Some(next) = targets.next() {
@@ -836,11 +813,12 @@ impl<E: Emulate> Generate<E> for Gateway {
             // The routing model's effort reaches the provider if the endpoint and the
             // provider take one.
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
-            let sent = match &effort {
-                Some(effort)
-                    if request.set_effort(effort.clone()) && capabilities.supports(Feature::ReasoningEffort) =>
-                {
-                    effort.as_ref()
+            let sent = match (&effort, request.chat()) {
+                (Some(effort), Some(chat)) => {
+                    chat.reasoning_effort.clone_from(effort);
+                    effort
+                        .as_ref()
+                        .filter(|_| capabilities.supports(Feature::ReasoningEffort))
                 }
                 _ => None,
             };
@@ -918,9 +896,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
             };
             ticket.fail(&error);
-            if matches!(error.status.as_u16(), 402 | 429) {
-                self.quotas.outdate(&provider.name);
-            }
+            self.quotas.refused(&provider.name, &error);
             // A request that the consumer got wrong fails with every provider; one that
             // a provider cannot serve may work with the next.
             if targets.peek().is_none() || wrong(&error) {
@@ -982,10 +958,6 @@ impl Gateway {
     /// a budget that throttles, the request waits for its turn and gets the pace to answer
     /// at.
     async fn admit(&self, caller: Option<&Caller>, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
-        let upstream = |t: &Target| self.budgets.limit(Layer::Upstream, &t.name());
-        if !self.charged(caller, model) && !targets.iter().any(upstream) {
-            return Ok(None);
-        }
         let unknown = |t: &&Target| {
             !t.provider.dialect.publishes_prices()
                 && self.uncounted(caller, model, t, &self.prices.pricing(&t.provider, &t.model))
@@ -1066,8 +1038,11 @@ impl Gateway {
     /// Fetches the images of a request one after another and puts them in it, for a
     /// provider that takes images only inline. Later attempts get them inline too.
     async fn inline_images<E: Emulate>(&self, request: &mut E) -> Result<(), Error> {
+        let Some(chat) = request.chat() else {
+            return Ok(());
+        };
         let mut left = MAX_TOTAL;
-        for url in request.remote_images() {
+        for url in remote(chat) {
             *url = (inline(&self.web, url, &mut left).await).map_err(|reason| invalid_image(url, &reason))?;
         }
         Ok(())
@@ -1168,7 +1143,7 @@ impl Gateway {
                         }
                     }
                 }
-                Produced::Whole(whole.ok_or_else(|| Error::bad_gateway("the provider streamed no answer"))?)
+                Produced::Whole(whole.ok_or_else(|| upstream_error(slopfarm_upstream::Error::Empty))?)
             }
             (produced, _) => produced,
         };

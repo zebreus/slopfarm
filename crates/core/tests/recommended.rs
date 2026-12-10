@@ -855,6 +855,23 @@ async fn rare_features_are_refused_before_any_provider() {
     assert!(got(&setup.mock).is_empty());
 }
 
+/// Where a provider searches the web, slopfarm searches for every model, so a routing model
+/// takes web search.
+#[tokio::test]
+async fn routing_models_take_web_search_where_a_provider_searches() {
+    let found = json!({"success": true, "data": {"web": [
+        {"title": "Rust", "url": "https://www.rust-lang.org/", "description": "A language"}]}});
+    let fc = serve(Router::new().route("/v1/search", post(move || async move { axum::Json(found) }))).await;
+    let searcher = format!("{BUDGET}\n[providers.fc]\nbase_url = \"{fc}\"\ndialect = \"firecrawl\"");
+    let setup = setup(benchmarks(), &[], false, &searcher).await;
+    let mut request = ask("one", None);
+    request["web_search_options"] = json!({});
+    assert_eq!(setup.post(None, &request).await.status(), StatusCode::OK);
+    let seen = setup.mock.lock().unwrap();
+    let (_, sent) = seen.last().unwrap();
+    assert!(sent.to_string().contains("https://www.rust-lang.org/"), "{sent}");
+}
+
 /// A routing model picks only among the models that can serve a request.
 #[tokio::test]
 async fn requests_go_only_to_models_that_can_serve_them() {

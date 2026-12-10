@@ -1,10 +1,11 @@
 //! Web search for every model. Where a provider searches the web, slopfarm searches for the
 //! requests that ask, and gives the model what it found with the last user message. It
 //! tries the providers in a random order for each search, so that the searches spread over
-//! them, and the next if one fails. Like a model, a provider's search is left out
-//! while one of its limits is used up, or while it cools down after failing; both count
-//! the search as the provider's model `search`. What a search cost, where the provider
-//! reports it, counts against the provider's credit of the month.
+//! them, and the next if one fails. Like the target of a model, a provider's search is left
+//! out while one of its limits is used up, and goes last while it cools down after failing,
+//! tried only if it cools down soonest; both count the search as the provider's model
+//! `search`. What a search cost, where the provider reports it, counts against the
+//! provider's credit of the month.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -75,28 +76,21 @@ impl Searcher {
 
     /// The first provider in a random order that can search, and what it finds.
     async fn find(&self, search: &Search) -> Result<(&Arc<str>, Found), Error> {
-        let now = SystemTime::now();
+        let target = |provider: &&Arc<Provider>| format!("{}/{SEARCH}", provider.name);
         let mut providers: Vec<_> = self.providers.iter().collect();
         providers.sort_by_cached_key(|_| getrandom::u64().unwrap_or_default());
-        // Why each provider did not search, and when those left out, or failing now, can again.
+        // Why each provider did not search, and when those that did not can again.
         let (mut reasons, mut again) = (Vec::new(), Vec::new());
-        for provider in providers {
-            let target = format!("{}/{SEARCH}", provider.name);
-            let unusable = match (self.quotas.used_up(provider, SEARCH), self.cooldowns.of(&target, now)) {
-                (Some(window), _) => Some((format!("its limit `{}` is used up", window.name), window.resets_at)),
-                (None, Some(cooldown)) => {
-                    Some((format!("it failed recently: {}", cooldown.reason), Some(cooldown.until)))
-                }
-                (None, None) => None,
-            };
-            if let Some((reason, until)) = unusable {
-                reasons.push(format!("{}: {reason}", provider.name));
-                again.extend(until);
+        for provider in self.cooldowns.order(providers, target, SystemTime::now()) {
+            if let Some(window) = self.quotas.used_up(provider, SEARCH) {
+                reasons.push(format!("{}: its limit `{}` is used up", provider.name, window.name));
+                again.extend(window.resets_at);
                 continue;
             }
             let result = provider.client.get().search(search).await.map_err(upstream_error);
+            let now = SystemTime::now();
             self.cooldowns
-                .note(&target, result.as_ref().map(|_| ()), SystemTime::now());
+                .note(&target(&provider), result.as_ref().map(|_| ()), now);
             match result {
                 Ok(found) => {
                     let (pages, cost) = (found.pages.len(), found.cost);
@@ -107,12 +101,14 @@ impl Searcher {
                     return Ok((&provider.name, found));
                 }
                 Err(error) => {
-                    if matches!(error.status.as_u16(), 402 | 429) {
-                        self.quotas.outdate(&provider.name);
-                    }
+                    self.quotas.refused(&provider.name, &error);
                     tracing::warn!(provider = &*provider.name, %error, "cannot search the web");
                     reasons.push(format!("{}: {}", provider.name, error.body.message));
-                    again.extend(self.cooldowns.of(&target, now).map(|cooldown| cooldown.until));
+                    again.extend(
+                        self.cooldowns
+                            .of(&target(&provider), now)
+                            .map(|cooldown| cooldown.until),
+                    );
                 }
             }
         }

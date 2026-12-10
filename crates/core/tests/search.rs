@@ -12,7 +12,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, completion, json, secrets, serve, temp_dir};
+use common::{Seen, Setup, artificial_analysis, completion, json, secrets, serve, temp_dir};
 use slopfarm_core::Limits;
 
 /// A model that answers `ok`, and notes what it got.
@@ -193,27 +193,43 @@ async fn without_a_provider_that_can_search_the_request_fails_with_when_to_try_a
     assert_eq!(body["error"]["code"], "web_search_unavailable");
     assert_eq!(llm.0.lock().unwrap().len(), 0, "no model answers without the search");
 
-    // A provider that fails cools down for 10 minutes, when it searches again.
-    let failing = serve(firecrawl(Seen::default(), 900, 20, StatusCode::INTERNAL_SERVER_ERROR)).await;
+    // A provider that fails cools down for 10 minutes. As the one that cools down soonest,
+    // it is still tried, and cools down twice as long when it fails again.
+    let tried = Seen::default();
+    let failing = serve(firecrawl(tried.clone(), 900, 20, StatusCode::INTERNAL_SERVER_ERROR)).await;
     let setup = Setup::new((), temp_dir(), &config(&model, &[("failing", &failing)])).await;
-    let response = setup.post(None, &asking("What is new?", json!({}))).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let wait = &response.headers()[header::RETRY_AFTER];
-    assert!(
-        (590..=600).contains(&wait.to_str().unwrap().parse::<u64>().unwrap()),
-        "{wait:?}"
-    );
+    for wait in [590..=600, 1190..=1200] {
+        let response = setup.post(None, &asking("What is new?", json!({}))).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let after = &response.headers()[header::RETRY_AFTER];
+        assert!(
+            wait.contains(&after.to_str().unwrap().parse::<u64>().unwrap()),
+            "{after:?}"
+        );
+    }
+    assert_eq!(tried.0.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn providers_that_only_search_list_no_models() {
     let (llm, found) = (Seen::default(), Seen::default());
+    // A model list that slopfarm never asks a provider that only searches for.
+    let listed = || async { axum::Json(json!({"object": "list", "data": [{"id": "m", "object": "model"}]})) };
     let (model, fc) = (
         serve(model(llm.clone())).await,
-        serve(firecrawl(found, 900, 20, StatusCode::OK)).await,
+        serve(firecrawl(found, 900, 20, StatusCode::OK).route("/v1/models", get(listed))).await,
     );
-    let setup = Setup::new((), temp_dir(), &config(&model, &[("fc", &fc)])).await;
-    assert!(setup.model_ids(None).await.iter().all(|id| !id.starts_with("fc/")));
+    // Nor do the routing models route to it, which it names by default; here no other
+    // provider names them.
+    let (dir, aa) = artificial_analysis(json!([])).await;
+    let config = config(&model, &[("fc", &fc)]).replacen('\n', "\nrouting_models = []\n", 1);
+    let setup = Setup::new((), dir, &format!("{aa}{config}")).await;
+    let ids = setup.model_ids(None).await;
+    assert!(
+        ids.iter()
+            .all(|id| !id.starts_with("fc/") && !id.starts_with("slopfarm/")),
+        "{ids:?}"
+    );
 }
 
 /// What Exa's window of the month holds, as the dashboard shows it.

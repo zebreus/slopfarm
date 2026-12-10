@@ -7,10 +7,9 @@
 //! `gen_ai.client.*`, which share its attributes. A web search that slopfarm runs for the
 //! model is a tool's span, measured as the conventions measure tools. Only the inference
 //! spans carry tokens and costs, so that tools that read the conventions count each call
-//! once. What the
-//! conventions have no names for, such as the provider as configured and the budgets, is
-//! under `slopfarm.*`. The spans come from the global tracer provider, which the
-//! application sets up; without one, they record nothing.
+//! once. What the conventions have no names for, such as the provider as configured and
+//! the budgets, is under `slopfarm.*`. The spans come from the global tracer provider,
+//! which the application sets up; without one, they record nothing.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};

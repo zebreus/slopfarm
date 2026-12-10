@@ -111,8 +111,9 @@ adds what it found at the end of the prompt, after what a provider may have cach
 the last user message, or as a user message after the others. The model cites the pages
 it uses as markdown links; answers carry no `annotations`. slopfarm tries the providers
 in a random order for each search, so that the searches spread over them, and the next
-if one fails. Like a model, a provider's search, `<provider>/search`, is left out while
-one of its limits is used up, or while it cools down after failing. When no provider can
+if one fails. Like the target of a model, a provider's search, `<provider>/search`, is
+left out while one of its limits is used up, and goes last while it cools down after
+failing, tried only if it cools down soonest. When no provider can
 search, the request gets 503 with `code: "web_search_unavailable"`, and a `Retry-After`
 where slopfarm knows when one can again. Without a provider that searches, web search
 goes only to models that search on their own.
@@ -535,8 +536,9 @@ images, audio or files to those that take them, one that forces a tool call to t
 that can be made to call one. Without one, the request gets `400` with `code:
 "unsupported_feature"` and the feature in `param`, such as `images`. Routing models take
 nothing that few models give, or that means something else at each model: requests with
-`logprobs`, `logit_bias`, `store`, `moderation`, `web_search_options` or audio answers,
-and text completions at `/v1/completions`, get the same `400`.
+`logprobs`, `logit_bias`, `store`, `moderation` or audio answers, with
+`web_search_options` where no provider searches the web, and text completions at
+`/v1/completions`, get the same `400`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings

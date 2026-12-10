@@ -44,12 +44,27 @@ impl Cooldowns {
         lock(&self.0).get(target).filter(|c| c.until > now).cloned()
     }
 
+    /// The targets in their order, without those that cool down but the one that cools
+    /// down soonest, which goes last: things change upstream.
+    pub(crate) fn order<T>(
+        &self,
+        targets: impl IntoIterator<Item = T>,
+        name: impl Fn(&T) -> String,
+        now: SystemTime,
+    ) -> impl Iterator<Item = T> {
+        let until = |target: &T| self.of(&name(target), now).map(|cooldown| cooldown.until);
+        let (fresh, cooling): (Vec<_>, Vec<_>) = targets.into_iter().partition(|target| until(target).is_none());
+        let soonest = cooling.into_iter().min_by_key(until);
+        fresh.into_iter().chain(soonest)
+    }
+
     /// Notes how an attempt at a target ended. An answer ends its cooldown, and a failure
-    /// cools it down unless the request was wrong or the provider only lacked a feature.
+    /// cools it down unless the request was wrong, the provider only lacked a feature, or
+    /// the consumer went away, which says nothing about the target.
     pub(crate) fn note(&self, target: &str, result: Result<(), &Error>, now: SystemTime) {
         match result {
             Ok(()) => drop(lock(&self.0).remove(target)),
-            Err(error) if !wrong(error) && !lacking(error) => {
+            Err(error) if !wrong(error) && !lacking(error) && error.status.as_u16() != 499 => {
                 let reason = format!("{} {}", error.status.as_u16(), error.body.message);
                 self.failed(target, error.retry_after, reason, now);
             }
