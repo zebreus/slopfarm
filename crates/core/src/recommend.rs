@@ -889,11 +889,10 @@ impl Recommender {
             ..
         } = &self.0.shared;
         let lists = join_all(self.0.providers.iter().map(|p| async move {
-            prices.fetched().ready(p).await;
-            models.wait(p).await.value.map(|(_, list)| list)
-        }))
-        .await;
-        let benchmarks = benchmarks.status().await;
+            let ((), models) = tokio::join!(prices.fetched().ready(p), models.wait(p));
+            models.value.map(|(_, list)| list)
+        }));
+        let (lists, benchmarks) = tokio::join!(lists, benchmarks.status());
         let next = match lists.iter().all(Option::is_some) && benchmarks.fetched.is_some() {
             true => CURRENT,
             false => RETRY,
@@ -1676,19 +1675,5 @@ mod tests {
         assert_eq!(length("minimax-m4"), 100.0);
         assert_eq!(length("glm-5-3"), 550.0, "every model's average");
         assert_eq!(lengths(Vec::new())("glm-5-3"), 0.0, "none yet");
-    }
-
-    #[test]
-    fn input_is_counted_in_tokens() {
-        let request = serde_json::json!({"model": "m", "messages": [
-            {"role": "user", "content": [
-                {"type": "text", "text": "a".repeat(4000)},
-                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", "A".repeat(100_000))}},
-            ]},
-            {"role": "user", "content": "äöü"},
-        ]});
-        // 1,000 for the text, 1,600 for the image, 3 for the umlauts, and a few for names.
-        let tokens = crate::prefixes::tokens(&request);
-        assert!((2603..2620).contains(&tokens), "{tokens}");
     }
 }

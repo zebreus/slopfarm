@@ -228,7 +228,8 @@ impl Gateway {
         }
 
         let names = config.clients.keys().map(String::as_str);
-        let budgets = Arc::new(Budgets::new(&config.budgets, names).map_err(ConfigError::Invalid)?);
+        let budgets =
+            Arc::new(Budgets::new(&config.budgets, names, config.retention().records).map_err(ConfigError::Invalid)?);
         budgets.load(&store).await?;
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
@@ -398,7 +399,8 @@ impl Config {
         for (name, client) in &self.clients {
             expiry(name, client)?;
         }
-        Budgets::new(&self.budgets, self.clients.keys().map(String::as_str)).map_err(ConfigError::Invalid)?;
+        let names = self.clients.keys().map(String::as_str);
+        Budgets::new(&self.budgets, names, self.retention().records).map_err(ConfigError::Invalid)?;
         Ok(())
     }
 }

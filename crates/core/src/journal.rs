@@ -1,13 +1,11 @@
-//! The database, in turso: one record per request with the providers it went to, and
-//! the lists that providers publish as they were fetched last. The modules that keep
-//! more in it hold their own queries: bodies, hiding, benchmarks. Its schema grows by
+//! The database, in turso: one record per request with the providers it went to. The
+//! modules that keep more in it hold their own queries: bodies, hiding, benchmarks, lists. Its schema grows by
 //! the migrations in `migrations/`, which run when it opens.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
 //! writer task stores them in batches.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
@@ -15,10 +13,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use slopfarm_upstream::Exchange;
 use tokio::sync::{mpsc, oneshot};
+use turso::core::types::FromValue;
 use turso::params::IntoParams;
 use turso::{Connection, Database, Row};
 
@@ -146,8 +143,8 @@ pub struct Attempt {
     pub status: u16,
     pub error: Option<String>,
     pub duration: Duration,
-    /// What its answers cost, those the consumer did not get included, and what the
-    /// routing model charged for them.
+    /// What its answers cost, those the consumer did not get included, and what they count
+    /// against the budgets of the model as requested and of the client.
     pub cost: Option<f64>,
     pub charged: Option<f64>,
     /// What went over the wire, if bodies are kept.
@@ -255,40 +252,6 @@ impl Store {
         Ok(conn)
     }
 
-    /// Each provider's list in `table`, `model_lists` or `price_lists`, as stored last,
-    /// with when it was fetched.
-    pub(crate) async fn lists<T: DeserializeOwned>(
-        &self,
-        table: &str,
-    ) -> Result<HashMap<String, (SystemTime, T)>, turso::Error> {
-        let mut rows = self.connect()?.query(&format!("SELECT * FROM {table}"), ()).await?;
-        let mut lists = HashMap::new();
-        while let Some(row) = rows.next().await? {
-            let list = serde_json::from_str(&row.get::<String>(2)?)
-                .map_err(|e| turso::Error::Error(format!("a list stored in {table} is not valid: {e}")))?;
-            lists.insert(row.get(0)?, (time(row.get(1)?), list));
-        }
-        Ok(lists)
-    }
-
-    /// Stores a provider's list in `table`, fetched at `fetched`, in place of the one before.
-    pub(crate) async fn save_list(
-        &self,
-        table: &str,
-        provider: &str,
-        fetched: SystemTime,
-        list: &impl Serialize,
-    ) -> Result<(), turso::Error> {
-        let list = serde_json::to_string(list).map_err(|e| turso::Error::Error(e.to_string()))?;
-        (self.connect()?)
-            .execute(
-                &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)"),
-                (provider, millis(fetched), list),
-            )
-            .await?;
-        Ok(())
-    }
-
     /// What the requests that finished since `since` count against budgets, as they
     /// finished: what each was charged for the model requested and for its client, and
     /// what each of its attempts cost for its `<provider>/<model>`.
@@ -320,10 +283,8 @@ impl Store {
         ];
         let mut costs = Vec::new();
         for (layer, sql) in queries {
-            let mut rows = conn.query(&sql, (millis(since),)).await?;
-            while let Some(row) = rows.next().await? {
-                costs.push((layer, row.get(0)?, time(row.get(1)?), row.get(2)?));
-            }
+            let cost = |row: &Row| Ok((layer, row.get(0)?, time(row.get(1)?), row.get(2)?));
+            costs.extend(all(&conn, &sql, (millis(since),), cost).await?);
         }
         Ok(costs)
     }
@@ -331,8 +292,9 @@ impl Store {
     /// What the searches with the provider cost since `since`, where it reported the costs.
     pub(crate) async fn search_cost(&self, provider: &str, since: SystemTime) -> Result<f64, turso::Error> {
         let sql = "SELECT coalesce(sum(search_cost), 0.0) FROM requests WHERE search_provider = ?1 AND at >= ?2";
-        let row = first(&self.connect()?, sql, (provider, millis(since))).await?;
-        Ok(row.map(|row| row.get(0)).transpose()?.unwrap_or(0.0))
+        Ok(first(&self.connect()?, sql, (provider, millis(since)))
+            .await?
+            .unwrap_or(0.0))
     }
 
     /// A journal and the writer that must run for its records to be stored. The
@@ -364,52 +326,26 @@ impl Store {
 
     /// The latest records with their IDs, newest first.
     pub async fn recent(&self, limit: u32) -> Result<Vec<(i64, Record)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                format!("SELECT {COLUMNS}, id FROM requests ORDER BY id DESC LIMIT ?1"),
-                (limit,),
-            )
-            .await?;
-        let mut records = Vec::new();
-        while let Some(row) = rows.next().await? {
-            records.push((row.get(23)?, record(&row)?));
-        }
-        Ok(records)
+        let sql = format!("SELECT {COLUMNS}, id FROM requests ORDER BY id DESC LIMIT ?1");
+        all(&self.connect()?, &sql, (limit,), |row| Ok((row.get(23)?, record(row)?))).await
     }
 
     /// The requests that a target took since then, oldest first: those it answered and
     /// streams that began, also where the consumer went away or the stream broke. Their
     /// IDs, when they came and the targets, as `<provider>/<model>`.
     pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT id, at, provider || '/' || upstream_model FROM requests \
-                 WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at",
-                (millis(since),),
-            )
-            .await?;
-        let mut taken = Vec::new();
-        while let Some(row) = rows.next().await? {
-            taken.push((row.get(0)?, time(row.get(1)?), row.get(2)?));
-        }
-        Ok(taken)
+        let sql = "SELECT id, at, provider || '/' || upstream_model FROM requests \
+                   WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at";
+        let taken = |row: &Row| Ok((row.get(0)?, time(row.get(1)?), row.get(2)?));
+        all(&self.connect()?, sql, (millis(since),), taken).await
     }
 
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT provider, model, effort, status, error, duration_ms, cost, charged FROM attempts \
-                 WHERE request = ?1 ORDER BY n",
-                (request,),
-            )
-            .await?;
-        let mut attempts = Vec::new();
-        while let Some(row) = rows.next().await? {
-            attempts.push(Attempt {
+        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged FROM attempts \
+                   WHERE request = ?1 ORDER BY n";
+        let attempt = |row: &Row| {
+            Ok(Attempt {
                 provider: row.get::<String>(0)?.into(),
                 model: row.get(1)?,
                 effort: row.get(2)?,
@@ -419,9 +355,9 @@ impl Store {
                 cost: row.get(6)?,
                 charged: row.get(7)?,
                 exchanges: Vec::new(),
-            });
-        }
-        Ok(attempts)
+            })
+        };
+        all(&self.connect()?, sql, (request,), attempt).await
     }
 
     /// Totals of the records since `since`.
@@ -452,42 +388,24 @@ impl Store {
 
     /// Totals per model since `since`, most used first.
     pub async fn models(&self, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(format!("{} LIMIT 20", grouped("model", "")), (millis(since),))
-            .await?;
-        model_totals(&mut rows).await
+        let sql = format!("{} LIMIT 20", grouped("model", ""));
+        all(&self.connect()?, &sql, (millis(since),), model_totals).await
     }
 
     /// Totals since `since` of the requests for a model that reached a provider, by the
     /// `<provider>/<model>` that answered them last, most used first.
     pub async fn targets(&self, model: &str, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                grouped("provider || '/' || upstream_model", " AND model = ?2 AND attempts > 0"),
-                (millis(since), model),
-            )
-            .await?;
-        model_totals(&mut rows).await
+        let sql = grouped("provider || '/' || upstream_model", " AND model = ?2 AND attempts > 0");
+        all(&self.connect()?, &sql, (millis(since), model), model_totals).await
     }
 
     /// The completion tokens of the answers since `since`, summed by the provider's name
     /// of the model, with how many answers there were.
     pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, u64, u64)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
-                 WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model",
-                (millis(since),),
-            )
-            .await?;
-        let mut answers = Vec::new();
-        while let Some(row) = rows.next().await? {
-            answers.push((row.get(0)?, count(&row, 1)?, count(&row, 2)?));
-        }
-        Ok(answers)
+        let sql = "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
+                   WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model";
+        let answers = |row: &Row| Ok((row.get(0)?, count(row, 1)?, count(row, 2)?));
+        all(&self.connect()?, sql, (millis(since),), answers).await
     }
 }
 
@@ -692,25 +610,21 @@ fn grouped(key: &str, filter: &str) -> String {
     )
 }
 
-/// The totals of a query from `grouped`.
-async fn model_totals(rows: &mut turso::Rows) -> Result<Vec<ModelTotals>, turso::Error> {
-    let mut models = Vec::new();
-    while let Some(row) = rows.next().await? {
-        models.push(ModelTotals {
-            model: row.get(0)?,
-            requests: count(&row, 1)?,
-            errors: count(&row, 2)?,
-            prompt_tokens: count(&row, 3)?,
-            cached_tokens: tokens(&row, 4)?,
-            cache_write_tokens: tokens(&row, 5)?,
-            completion_tokens: count(&row, 6)?,
-            median_ttft: millis_of(&row, 7)?,
-            output_per_second: row.get(8)?,
-            cost: usd(&row, 9)?,
-            charged: usd(&row, 10)?,
-        });
-    }
-    Ok(models)
+/// The totals of a row of a query from `grouped`.
+fn model_totals(row: &Row) -> Result<ModelTotals, turso::Error> {
+    Ok(ModelTotals {
+        model: row.get(0)?,
+        requests: count(row, 1)?,
+        errors: count(row, 2)?,
+        prompt_tokens: count(row, 3)?,
+        cached_tokens: tokens(row, 4)?,
+        cache_write_tokens: tokens(row, 5)?,
+        completion_tokens: count(row, 6)?,
+        median_ttft: millis_of(row, 7)?,
+        output_per_second: row.get(8)?,
+        cost: usd(row, 9)?,
+        charged: usd(row, 10)?,
+    })
 }
 
 /// A sum or count, which is NULL when there are no rows.
@@ -748,9 +662,8 @@ async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
         (),
     )
     .await?;
-    let done = (first(conn, "SELECT coalesce(max(version), 0) FROM migrations", ()).await?)
-        .map(|row| row.get::<i64>(0))
-        .transpose()?
+    let done: i64 = first(conn, "SELECT coalesce(max(version), 0) FROM migrations", ())
+        .await?
         .unwrap_or_default();
     if done > MIGRATIONS.len() as i64 {
         return Err(turso::Error::Error(format!(
@@ -772,9 +685,33 @@ async fn migrate(conn: &Connection) -> Result<(), turso::Error> {
     Ok(())
 }
 
-/// The first row of a query, if any.
-pub(crate) async fn first(conn: &Connection, sql: &str, params: impl IntoParams) -> Result<Option<Row>, turso::Error> {
-    conn.query(sql, params).await?.next().await
+/// The first column of the first row of a query, if there is a row.
+pub(crate) async fn first<T: FromValue>(
+    conn: &Connection,
+    sql: &str,
+    params: impl IntoParams,
+) -> Result<Option<T>, turso::Error> {
+    conn.query(sql, params)
+        .await?
+        .next()
+        .await?
+        .map(|row| row.get(0))
+        .transpose()
+}
+
+/// Every row of a query, each as `read` reads it.
+pub(crate) async fn all<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl IntoParams,
+    read: impl Fn(&Row) -> Result<T, turso::Error>,
+) -> Result<Vec<T>, turso::Error> {
+    let mut rows = conn.query(sql, params).await?;
+    let mut read_rows = Vec::new();
+    while let Some(row) = rows.next().await? {
+        read_rows.push(read(&row)?);
+    }
+    Ok(read_rows)
 }
 
 /// A stored number of milliseconds since 1970 as a time.

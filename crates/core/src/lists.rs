@@ -15,7 +15,7 @@ use slopfarm_upstream::Client;
 
 use crate::cache::{Cache, Fetch, Latest};
 use crate::gateway::Provider;
-use crate::journal::Store;
+use crate::journal::{Store, millis, time};
 
 /// How long a list counts as current.
 const CURRENT: Duration = Duration::from_secs(600);
@@ -115,5 +115,42 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
     #[cfg(test)]
     pub(crate) fn cache(&self, provider: &str) -> &Arc<Cache<Arc<T>>> {
         &self.lists[provider]
+    }
+}
+
+/// The tables of the lists: `model_lists` and `price_lists`.
+impl Store {
+    /// Each provider's list in `table`, `model_lists` or `price_lists`, as stored last,
+    /// with when it was fetched.
+    pub(crate) async fn lists<T: DeserializeOwned>(
+        &self,
+        table: &str,
+    ) -> Result<HashMap<String, (SystemTime, T)>, turso::Error> {
+        let mut rows = self.connect()?.query(&format!("SELECT * FROM {table}"), ()).await?;
+        let mut lists = HashMap::new();
+        while let Some(row) = rows.next().await? {
+            let list = serde_json::from_str(&row.get::<String>(2)?)
+                .map_err(|e| turso::Error::Error(format!("a list stored in {table} is not valid: {e}")))?;
+            lists.insert(row.get(0)?, (time(row.get(1)?), list));
+        }
+        Ok(lists)
+    }
+
+    /// Stores a provider's list in `table`, fetched at `fetched`, in place of the one before.
+    pub(crate) async fn save_list(
+        &self,
+        table: &str,
+        provider: &str,
+        fetched: SystemTime,
+        list: &impl Serialize,
+    ) -> Result<(), turso::Error> {
+        let list = serde_json::to_string(list).map_err(|e| turso::Error::Error(e.to_string()))?;
+        (self.connect()?)
+            .execute(
+                &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)"),
+                (provider, millis(fetched), list),
+            )
+            .await?;
+        Ok(())
     }
 }

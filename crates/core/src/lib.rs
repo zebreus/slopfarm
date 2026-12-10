@@ -45,6 +45,7 @@ pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
 pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Tier, Usability};
 pub use secret::Password;
+pub use slopfarm_upstream::Price;
 /// Why the database failed.
 pub use turso::Error as DatabaseError;
 

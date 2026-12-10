@@ -173,6 +173,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn input_is_counted_in_tokens() {
+        let request = json!({"model": "m", "messages": [
+            {"role": "user", "content": [
+                {"type": "text", "text": "a".repeat(4000)},
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", "A".repeat(100_000))}},
+            ]},
+            {"role": "user", "content": "äöü"},
+        ]});
+        // 1,000 for the text, 1,600 for the image, 3 for the umlauts, and a few for names.
+        let tokens = tokens(&request);
+        assert!((2603..2620).contains(&tokens), "{tokens}");
+    }
+
+    #[test]
     fn prompts_that_start_the_same_share_their_starts() {
         let system = json!({"role": "system", "content": "Answer briefly. ".repeat(300)});
         let tools = json!([{"type": "function", "function": {"name": "read"}}]);

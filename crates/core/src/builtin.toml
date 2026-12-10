@@ -31,7 +31,7 @@
 # the bodies on both sides.
 # [database]
 # path = "/var/lib/slopfarm/slopfarm.db"  # default: slopfarm.db in the state directory
-# keep_days = 90                          # default: keep records forever
+# keep_days = 90                          # default: forever; at least twice the longest budget window
 # The bodies of requests and answers on both sides of slopfarm, deduplicated and
 # compressed. Past the limit, the bodies of the oldest requests go first. At start,
 # slopfarm reads those of the last 5 minutes for what the providers likely have cached.

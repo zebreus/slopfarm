@@ -201,10 +201,12 @@ impl Spending {
 }
 
 impl Budgets {
-    /// Budgets from the configuration, for clients with these names.
+    /// Budgets from the configuration, for clients with these names, with a journal that
+    /// keeps records for `records`, if not forever.
     pub(crate) fn new<'a>(
         config: &config::Budgets,
         names: impl Iterator<Item = &'a str> + Clone,
+        records: Option<Duration>,
     ) -> Result<Self, String> {
         let free_again = config.free_again.unwrap_or(0.1);
         if !(0.0..1.0).contains(&free_again) {
@@ -230,9 +232,18 @@ impl Budgets {
                     )),
                 },
             );
-        Ok(Self {
+        let budgets = Self {
             ledgers: downstream.chain(upstream).chain(clients).collect::<Result<_, _>>()?,
-        })
+        };
+        // After a restart, they count what the journal keeps, from twice their longest
+        // window back.
+        let needed = (2 * budgets.horizon()).as_secs().div_ceil(86_400);
+        match records {
+            Some(kept) if kept.as_secs() / 86_400 < needed => Err(format!(
+                "database: keep_days is below {needed}, twice the longest budget window, which budgets count back"
+            )),
+            _ => Ok(budgets),
+        }
     }
 
     /// The budgets of the layer that limit a name. An internal name counts for those of
@@ -608,7 +619,7 @@ mod tests {
             downstream: budgets.into_iter().map(|(p, b)| (p.to_owned(), b)).collect(),
             ..Default::default()
         };
-        Budgets::new(&budgets, std::iter::empty())
+        Budgets::new(&budgets, std::iter::empty(), None)
     }
 
     fn budgets(config: &[(&'static str, &[(&str, f64)])]) -> Budgets {
@@ -640,14 +651,25 @@ mod tests {
             clients: BTreeMap::from([("gust".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
             ..Default::default()
         };
-        let error = Budgets::new(&clients, ["guest"].into_iter()).unwrap_err();
+        let error = Budgets::new(&clients, ["guest"].into_iter(), None).unwrap_err();
         assert!(error.contains("no client"), "{error}");
+        // The journal keeps what they count after a restart.
+        let days = |days: u64| Some(Duration::from_secs(days * 86_400));
+        let month = budget(&[("1h", 1.0), ("30d", 9.0)], None);
+        let downstream = config::Budgets {
+            downstream: BTreeMap::from([("m".to_owned(), month)]),
+            ..Default::default()
+        };
+        let kept = |records| Budgets::new(&downstream, std::iter::empty(), records).map(|_| ());
+        assert_eq!((kept(None), kept(days(60))), (Ok(()), Ok(())));
+        let error = kept(days(59)).unwrap_err();
+        assert!(error.contains("below 60"), "{error}");
         let share = |free_again| {
             let budgets = config::Budgets {
                 free_again: Some(free_again),
                 ..Default::default()
             };
-            Budgets::new(&budgets, std::iter::empty()).is_ok()
+            Budgets::new(&budgets, std::iter::empty(), None).is_ok()
         };
         assert!(share(0.0) && share(0.5));
         assert!(!share(1.0) && !share(-0.1) && !share(f64::NAN));
@@ -793,7 +815,7 @@ mod tests {
             downstream: BTreeMap::from([("down".to_owned(), budget(&[("1m", 1.0)], None))]),
             clients: BTreeMap::from([("guest".to_owned(), one())]),
         };
-        let budgets = Budgets::new(&config, ["guest"].into_iter()).unwrap();
+        let budgets = Budgets::new(&config, ["guest"].into_iter(), None).unwrap();
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let at = |seconds: u64| t0 + Duration::from_secs(seconds);
         let names = [
@@ -849,7 +871,7 @@ mod tests {
             clients: BTreeMap::from([("guest".to_owned(), BTreeMap::from([("1d".to_owned(), 1.0)]))]),
             ..Default::default()
         };
-        let budgets = Budgets::new(&config, ["guest", "me"].into_iter()).unwrap();
+        let budgets = Budgets::new(&config, ["guest", "me"].into_iter(), None).unwrap();
         let now = SystemTime::now();
         budgets.charge(Layer::Downstream, "coder", now, 1.0);
         budgets.charge(Layer::Upstream, "go/kimi-k3", now, 1.0);

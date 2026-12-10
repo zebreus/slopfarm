@@ -11,9 +11,9 @@ use ring::digest::{SHA256, digest};
 use ruzstd::decoding::FrameDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use slopfarm_upstream::Exchange;
-use turso::Connection;
+use turso::{Connection, Row};
 
-use crate::journal::{self, Store, first, millis, time};
+use crate::journal::{Store, all, first, millis, time};
 
 /// The sizes of chunks: the least, the average and the most.
 const MIN: u32 = 2 * 1024;
@@ -72,8 +72,8 @@ pub(crate) async fn store(
 /// The ID of the chunk with these bytes, stored if it is new.
 async fn chunk(conn: &Connection, piece: &[u8]) -> Result<i64, turso::Error> {
     let hash = digest(&SHA256, piece).as_ref().to_vec();
-    if let Some(row) = first(conn, "SELECT id FROM chunks WHERE hash = ?1", (hash.clone(),)).await? {
-        return row.get(0);
+    if let Some(id) = first(conn, "SELECT id FROM chunks WHERE hash = ?1", (hash.clone(),)).await? {
+        return Ok(id);
     }
     let data = compress_to_vec(piece, CompressionLevel::Fastest);
     conn.execute(
@@ -125,7 +125,7 @@ async fn stored(conn: &Connection) -> Result<u64, turso::Error> {
 
 /// The number that a query of a count or a sum gives.
 async fn count(conn: &Connection, sql: &str) -> Result<u64, turso::Error> {
-    first(conn, sql, ()).await?.map_or(Ok(0), |row| journal::count(&row, 0))
+    Ok(first::<Option<i64>>(conn, sql, ()).await?.flatten().unwrap_or(0) as u64)
 }
 
 impl Store {
@@ -150,24 +150,18 @@ impl Store {
 
     /// The bodies kept of a request, with their sizes in bytes.
     pub async fn bodies(&self, request: i64) -> Result<Vec<(Place, u64)>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                "SELECT attempt, exchange, answer, sum(size) FROM bodies WHERE request = ?1 \
-                 GROUP BY attempt, exchange, answer ORDER BY attempt, exchange, answer",
-                (request,),
-            )
-            .await?;
-        let mut bodies = Vec::new();
-        while let Some(row) = rows.next().await? {
+        let sql = "SELECT attempt, exchange, answer, sum(size) FROM bodies WHERE request = ?1 \
+                   GROUP BY attempt, exchange, answer ORDER BY attempt, exchange, answer";
+        let body = |row: &Row| {
             let place = Place {
                 request,
                 attempt: row.get(0)?,
                 exchange: row.get(1)?,
                 answer: row.get(2)?,
             };
-            bodies.push((place, row.get::<i64>(3)? as u64));
-        }
+            Ok((place, row.get::<i64>(3)? as u64))
+        };
+        let bodies = all(&self.connect()?, sql, (request,), body).await?;
         Ok(bodies)
     }
 
@@ -175,12 +169,12 @@ impl Store {
     pub async fn body_usage(&self) -> Result<BodyUsage, turso::Error> {
         let conn = self.connect()?;
         let oldest = "SELECT at FROM requests WHERE id = (SELECT min(request) FROM bodies)";
-        let oldest = first(&conn, oldest, ()).await?;
+        let oldest: Option<i64> = first(&conn, oldest, ()).await?;
         Ok(BodyUsage {
             requests: count(&conn, "SELECT count(DISTINCT request) FROM bodies").await?,
             size: count(&conn, "SELECT sum(size) FROM bodies").await?,
             stored: stored(&conn).await?,
-            oldest: oldest.map(|row| row.get(0).map(time)).transpose()?,
+            oldest: oldest.map(time),
         })
     }
 }

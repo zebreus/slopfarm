@@ -646,7 +646,8 @@ that went away does not count as a failure. The medians of the time to the first
 and of the output tokens per second after it count streams that succeeded and were not
 throttled, from the start of the attempt that answered. So neither a wait for a turn nor
 a provider that failed counts. With `keep_days`, slopfarm deletes older records with
-their attempts at start and every hour.
+their attempts at start and every hour. Budgets count from the records after a restart,
+twice their longest window back, so slopfarm refuses a shorter `keep_days`.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
 set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are

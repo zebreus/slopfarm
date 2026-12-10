@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use ring::digest::Digest;
 use subtle::ConstantTimeEq;
 
 use crate::config::ConfigError;
@@ -72,13 +73,14 @@ impl<T> Watched<T> {
         state.checked = Instant::now();
         let stamps: Vec<_> = self.files.iter().map(|path| stamp(path)).collect();
         if stamps != state.stamps {
+            state.stamps = stamps;
             match read_all(&self.files).and_then(|texts| (self.make)(&texts)) {
                 Ok(value) => {
                     tracing::info!(files = ?self.files, "secrets changed");
                     state.value = Arc::new(value);
-                    state.stamps = stamps;
                 }
-                // A writer may be in the middle of replacing the file; try again later.
+                // A writer may be in the middle of replacing the file; its next change is
+                // read again.
                 Err(error) => tracing::warn!(%error, "keeping the previous secrets"),
             }
         }
@@ -118,22 +120,27 @@ pub(crate) fn read_secret(path: &Path) -> Result<String, ConfigError> {
 
 /// The password of the dashboard, from a file that is created with a random password if
 /// it is missing. A changed file takes effect within a second.
-pub struct Password(Watched<String>);
+pub struct Password(Watched<Digest>);
 
 impl Password {
     pub fn new(path: &Path) -> Result<Self, ConfigError> {
         if create_key(path)? {
             tracing::info!(file = %path.display(), "created a new password for the dashboard");
         }
-        let password = Watched::new(vec![path.to_owned()], |texts| Ok(texts[0].clone()))?;
+        let password = Watched::new(vec![path.to_owned()], |texts| Ok(digest(&texts[0])))?;
         Ok(Self(password))
     }
 
-    /// Whether `given` is the password. The comparison takes as long whichever bytes
-    /// differ, so its time tells nothing about the password.
+    /// Whether `given` is the password. Their digests are compared, so the time it takes
+    /// tells nothing about the password, not even its length.
     pub fn is(&self, given: &str) -> bool {
-        self.0.get().as_bytes().ct_eq(given.as_bytes()).into()
+        (*self.0.get()).as_ref().ct_eq(digest(given).as_ref()).into()
     }
+}
+
+/// The SHA-256 digest of a text.
+fn digest(text: &str) -> Digest {
+    ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
 }
 
 /// Creates the directory of a file that only the owner may read, if it is missing.
@@ -197,6 +204,31 @@ mod tests {
         fs::write(&file, "third").unwrap();
         assert_eq!(*watched.reload(), "third");
         assert_eq!(*watched.get(), "third");
+    }
+
+    #[test]
+    fn files_that_make_no_value_are_read_again_once_they_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = crate::temp_dir();
+        let file = dir.join("key");
+        fs::write(&file, "first").unwrap();
+        let made = Arc::new(AtomicUsize::new(0));
+        let counted = made.clone();
+        let watched = Watched::new(vec![file.clone()], move |texts| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            match texts[0].as_str() {
+                "broken!" => Err(ConfigError::Invalid("broken".into())),
+                text => Ok(text.to_owned()),
+            }
+        })
+        .unwrap();
+        fs::write(&file, "broken!").unwrap();
+        for _ in 0..3 {
+            assert_eq!(*watched.reload(), "first");
+        }
+        assert_eq!(made.load(Ordering::Relaxed), 2, "once at start, once for the change");
+        fs::write(&file, "good").unwrap();
+        assert_eq!(*watched.reload(), "good");
     }
 
     #[test]

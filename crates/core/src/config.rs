@@ -112,8 +112,8 @@ pub struct ArtificialAnalysis {
     pub score_preference: Option<f64>,
 }
 
-/// A model rated like one that Artificial Analysis lists: at that model's settings, with
-/// its tokens per task, and with points added to its score. Without `like`, the model's
+/// A model rated like one that Artificial Analysis lists: at that model's settings, at its
+/// own price, and with points added to its score. Without `like`, the model's
 /// own scores count with the points, such as for one that does worse in use than they say.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -169,7 +169,8 @@ pub struct Budget {
 pub struct Database {
     /// The database file; defaults to `slopfarm.db` in the state directory.
     pub path: Option<PathBuf>,
-    /// How many days records are kept. Without it, records are kept forever.
+    /// How many days records are kept. Without it, records are kept forever. Budgets count
+    /// from them after a restart, so it is at least twice the longest budget window.
     pub keep_days: Option<u32>,
     /// How many days the bodies of requests and answers are kept, on both sides of
     /// slopfarm, at most `keep_days`; 7 if not set, and 0 keeps none.

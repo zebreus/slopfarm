@@ -548,6 +548,7 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
     if prices.is_empty() && fetched.is_empty() && multiplied.is_empty() {
         return rsx! {};
     }
+    let publishing = !fetched.is_empty();
     rsx! {
         section { class: "card",
             h2 { "Prices · USD per million tokens" }
@@ -574,7 +575,9 @@ fn Prices(prices: Vec<PriceRow>, fetched: Vec<FetchedRow>, providers: Vec<Provid
                 if !reporting.is_empty() {
                     "{reporting.join(\", \")} report what requests cost; that counts first, else the price. "
                 }
-                "A price that a provider publishes for its key counts at the dearest of the key's groups."
+                if publishing {
+                    "A price that a provider publishes for its key counts at the dearest of the key's groups."
+                }
             }
             for (name, (estimated, reported)) in multiplied {
                 p { key: "{name}", class: "muted",

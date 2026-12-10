@@ -21,7 +21,7 @@ use serde::Deserialize;
 use slopfarm_upstream::{Price, Web};
 
 use crate::cache::{Cache, Fetch};
-use crate::journal::{Store, first, millis, time};
+use crate::journal::{Store, all, first, millis, time};
 use crate::secret::read_secret;
 
 /// The API; below it, the list of language models has time per task for Pro keys, and
@@ -396,42 +396,41 @@ struct Value {
 
 async fn load(store: &Store) -> Result<History, turso::Error> {
     let conn = store.connect()?;
-    let mut history = History::default();
-    let mut rows = conn
-        .query(
-            "SELECT id, name, slug, creator, first_seen, last_seen FROM benchmark_models",
-            (),
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        history.models.push(Known {
+    let known = |row: &turso::Row| {
+        Ok(Known {
             id: row.get(0)?,
             name: row.get(1)?,
             slug: row.get(2)?,
             creator: row.get(3)?,
             first_seen: row.get(4)?,
             last_seen: row.get(5)?,
-        });
-    }
-    let mut rows = conn
-        .query("SELECT model, metric, since, value FROM benchmark_values", ())
-        .await?;
-    while let Some(row) = rows.next().await? {
-        history.values.push(Value {
+        })
+    };
+    let value = |row: &turso::Row| {
+        Ok(Value {
             model: row.get(0)?,
             metric: row.get(1)?,
             since: row.get(2)?,
             value: row.get(3)?,
-        });
-    }
-    Ok(history)
+        })
+    };
+    let models = "SELECT id, name, slug, creator, first_seen, last_seen FROM benchmark_models";
+    Ok(History {
+        models: all(&conn, models, (), known).await?,
+        values: all(
+            &conn,
+            "SELECT model, metric, since, value FROM benchmark_values",
+            (),
+            value,
+        )
+        .await?,
+    })
 }
 
 /// When the next fetch is due, as the database keeps it.
 async fn due(store: &Store) -> Result<Option<SystemTime>, turso::Error> {
     let conn = store.connect()?;
-    let row = first(&conn, "SELECT value FROM settings WHERE name = 'benchmarks_due'", ()).await?;
-    let due = row.map(|row| row.get::<String>(0)).transpose()?;
+    let due: Option<String> = first(&conn, "SELECT value FROM settings WHERE name = 'benchmarks_due'", ()).await?;
     Ok(due.and_then(|ms| ms.parse().ok()).map(time))
 }
 

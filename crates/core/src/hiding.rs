@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use slopfarm_types::TEXT_FIELDS;
 
 use crate::emulate::Upstream;
-use crate::journal::{Store, first, millis, time};
+use crate::journal::{Store, all, first, millis, time};
 use crate::secret::random_hex;
 
 /// How a placeholder spells the secret part.
@@ -224,9 +224,7 @@ impl Store {
     /// The key that placeholders of hidden secrets derive from, made on first use.
     async fn hiding_key(&self) -> Result<String, turso::Error> {
         let conn = self.connect()?;
-        let existing = (first(&conn, "SELECT value FROM settings WHERE name = 'hiding_key'", ()).await?)
-            .map(|row| row.get::<String>(0))
-            .transpose()?;
+        let existing: Option<String> = first(&conn, "SELECT value FROM settings WHERE name = 'hiding_key'", ()).await?;
         if let Some(key) = existing {
             return Ok(key);
         }
@@ -241,18 +239,16 @@ impl Store {
 
     /// The secrets hidden so far, with their placeholders, oldest first.
     pub async fn hidden_secrets(&self) -> Result<Vec<HiddenSecret>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = (conn.query("SELECT kind, secret, placeholder, at FROM secrets ORDER BY at", ())).await?;
-        let mut secrets = Vec::new();
-        while let Some(row) = rows.next().await? {
-            secrets.push(HiddenSecret {
+        let secret = |row: &turso::Row| {
+            Ok(HiddenSecret {
                 kind: row.get(0)?,
                 secret: row.get(1)?,
                 placeholder: row.get(2)?,
                 at: time(row.get(3)?),
-            });
-        }
-        Ok(secrets)
+            })
+        };
+        let sql = "SELECT kind, secret, placeholder, at FROM secrets ORDER BY at";
+        all(&self.connect()?, sql, (), secret).await
     }
 
     /// Forgets placeholders, of values that are no secrets.

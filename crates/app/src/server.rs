@@ -17,7 +17,7 @@ use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
     BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, FetchedPrices, Gateway, Limits, ModelTotals, Password,
-    Place, Recommender, Source, Spending, Store, Tier, Usability,
+    Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
@@ -212,19 +212,11 @@ pub struct State {
 
 impl State {
     fn new(config: &Config, source: &Source, store: Store, gateway: &Gateway) -> Self {
-        let routers = gateway.routers();
+        let (routers, retention) = (gateway.routers(), config.retention());
         let setup = Setup {
             source: source.to_string(),
-            prices: config
-                .price_list()
-                .into_iter()
-                .map(|listed| PriceRow {
-                    pattern: listed.pattern,
-                    input: listed.price.input,
-                    output: listed.price.output,
-                    cached_input: listed.price.cached_input,
-                    published: listed.published,
-                })
+            prices: (config.price_list().into_iter())
+                .map(|listed| price_row(listed.pattern, &listed.price, listed.published))
                 .collect(),
             hide_secrets: config.hide_secrets,
             otlp: config.otlp.as_ref().map(ToString::to_string),
@@ -269,8 +261,8 @@ impl State {
                 .map(|(alias, targets)| (alias.clone(), targets.list().to_vec()))
                 .collect(),
             keep_days: config.database.keep_days,
-            keep_days_body: config.retention().bodies.as_secs() / 86_400,
-            body_limit_mb: config.retention().body_limit / 1_000_000,
+            keep_days_body: retention.bodies.as_secs() / 86_400,
+            body_limit_mb: retention.body_limit / 1_000_000,
         };
         Self {
             store,
@@ -372,13 +364,7 @@ impl State {
                 .map(|p| FetchedRow {
                     age: p.prices.as_ref().map(|(at, _)| secs(*at, now)),
                     prices: (p.prices.iter().flat_map(|(_, prices)| prices.iter()))
-                        .map(|(model, price)| PriceRow {
-                            pattern: model.clone(),
-                            input: price.input,
-                            output: price.output,
-                            cached_input: price.cached_input,
-                            published: true,
-                        })
+                        .map(|(model, price)| price_row(model.clone(), price, true))
                         .collect(),
                     error: p.error,
                     provider: p.provider,
@@ -541,6 +527,17 @@ fn model_row(m: ModelTotals) -> ModelRow {
         output_per_second: m.output_per_second,
         cost: m.cost,
         charged: m.charged,
+    }
+}
+
+/// A price as the dashboard shows it, for a pattern of `<provider>/<model>` or a model.
+fn price_row(pattern: String, price: &Price, published: bool) -> PriceRow {
+    PriceRow {
+        pattern,
+        input: price.input,
+        output: price.output,
+        cached_input: price.cached_input,
+        published,
     }
 }
 
