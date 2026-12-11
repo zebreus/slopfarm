@@ -1,6 +1,5 @@
 //! What the client tests share: a mock server on a free port and a client of it, and a
-//! request and chunks to send through it. Each test binary uses part of it.
-#![allow(dead_code)]
+//! request and chunks to send through it.
 
 use std::convert::Infallible;
 

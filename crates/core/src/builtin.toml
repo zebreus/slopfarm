@@ -68,7 +68,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # to take 350,000 tokens. They keep a conversation on the model whose prompt cache likely
 # holds its start: for as many minutes after its last turn as slopfarm saw the model's
 # cache keep a prompt, or 10 for a model it has not seen. Correct it per model with
-# `cache_minutes`.
+# `cache_minutes`, such as for Ollama, which unloads a model after 5 idle minutes:
+# models = { "qwen3.5:9b" = { cache_minutes = 5 } }
 # How much the requests count against budgets, as a multiple of what they cost:
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.
 # A subscription key, for example, costs a fraction of the API price:

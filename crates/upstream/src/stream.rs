@@ -18,9 +18,9 @@ use crate::tape::Track;
 /// The chunks of a streamed response, decoded as soon as their bytes arrive.
 ///
 /// The stream ends after `data: [DONE]` or the end of the body, and after the first
-/// error. It fails with [`Error::Stalled`] when the provider sends nothing for the
-/// idle timeout, and with [`Error::Empty`] when it ends before its first chunk. Dropping
-/// it cancels the upstream request.
+/// error. It fails with [`Error::Stalled`] when the provider sends nothing within the
+/// timeout, or then nothing for the idle timeout, and with [`Error::Empty`] when it ends
+/// before its first chunk. Dropping it cancels the upstream request.
 pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 
 /// The chunks of a response that streams server-sent events.
@@ -45,11 +45,12 @@ enum State {
 }
 
 impl<T: Normalize> EventStream<T> {
-    pub(crate) fn new(body: Incoming, idle_timeout: Duration, track: Track) -> Self {
+    /// A stream whose first event comes by `start`.
+    pub(crate) fn new(body: Incoming, start: Instant, idle_timeout: Duration, track: Track) -> Self {
         Self {
             body,
             decoder: Decoder::default(),
-            silence: Box::pin(tokio::time::sleep(idle_timeout)),
+            silence: Box::pin(tokio::time::sleep_until(start)),
             idle_timeout,
             state: State::Open,
             normal: T::State::default(),

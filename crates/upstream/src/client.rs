@@ -226,7 +226,7 @@ impl Client {
         missing.map_or(Ok(()), |feature| Err(Error::Unsupported(feature)))
     }
 
-    /// How long a response may take: a whole response, or the start of a stream.
+    /// How long a response may take: a whole response, or a stream until its first event.
     /// Defaults to 10 minutes.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -288,6 +288,7 @@ impl Client {
     pub async fn stream<E: Wire>(&self, request: &mut E) -> Result<Chunks<E::Chunk>, Error> {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
+        let start = tokio::time::Instant::now() + self.timeout;
         timed(self.timeout, async {
             let (response, track) = self.post(request).await?;
             let json = response
@@ -299,7 +300,7 @@ impl Client {
                 let whole: E::Response = read_json(response.into_body(), &track).await?;
                 return Ok(Box::pin(futures_util::stream::iter([Ok(E::into_chunk(whole))])) as Chunks<_>);
             }
-            Ok(Box::pin(EventStream::new(response.into_body(), self.idle_timeout, track)) as Chunks<_>)
+            Ok(Box::pin(EventStream::new(response.into_body(), start, self.idle_timeout, track)) as Chunks<_>)
         })
         .await
     }

@@ -592,10 +592,9 @@ mod tests {
             (&pro.lacks[..], pro.context),
             (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000))
         );
-        assert_eq!(
-            examples.providers["ollama"].dialect(),
-            slopfarm_upstream::Dialect::Ollama
-        );
+        let ollama = &examples.providers["ollama"];
+        assert_eq!(ollama.dialect(), slopfarm_upstream::Dialect::Ollama);
+        assert_eq!(ollama.models["qwen3.5:9b"].cache_minutes, Some(5));
         let aa = examples.artificial_analysis.unwrap();
         assert_eq!(
             (aa.ratings.len(), aa.score_floor, aa.score_preference),

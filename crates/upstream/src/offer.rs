@@ -27,7 +27,8 @@ impl Dialect {
     /// What the provider's model list says about a model.
     pub fn offer(self, model: &Model) -> Offer {
         let extra = &model.extra;
-        let number = |value: &Value| value.as_f64().or_else(|| value.as_str()?.parse().ok());
+        // OpenRouter lists its routers, whose price varies, at -1.
+        let number = |value: &Value| (value.as_f64().or_else(|| value.as_str()?.parse().ok())).filter(|n| *n >= 0.0);
         let efforts = |value: &Value| {
             let list = value.as_array()?.iter().filter_map(Value::as_str);
             Some(list.map(ReasoningEffort::from).collect())
@@ -215,6 +216,9 @@ mod tests {
         let price = offer.price.map(|p| (p.input, p.output, p.cached_input));
         assert_eq!((price, offer.efforts), (Some((0.0, 0.0, None)), None));
         assert_eq!(offer.lacks, [Feature::ToolChoice]);
+
+        let router = model(json!({"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}}));
+        assert_eq!(Dialect::OpenRouter.offer(&router).price, None);
     }
 
     #[test]

@@ -313,6 +313,8 @@ impl Secrets {
         let (kept, forgotten): (Vec<_>, Vec<_>) =
             (secrets.store.hidden_secrets().await?.into_iter()).partition(|hidden| {
                 match secrets.kinds.iter().find(|kind| kind.name == hidden.kind) {
+                    // A secret of pieces was judged without the text between them.
+                    Some(kind) if kind.groups.len() > 1 => true,
                     Some(kind) => secrets.is_secret(kind, &hidden.secret),
                     None => secrets.may_be_secret(&hidden.secret),
                 }
@@ -1121,6 +1123,16 @@ mod tests {
                 "PMAK-",
             ),
             (
+                "twitter-bearer-token",
+                p("twitter_", "bearer = ") + &"A".repeat(22) + &fill(B62, 90, 35),
+                "twitter_bearer = AAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            (
+                "telegram-bot-api-token",
+                p("telegram_", "token: 1234567:A") + &fill(B62, 34, 36),
+                "telegram_token: 1234567:A",
+            ),
+            (
                 "age-secret-key",
                 p("AGE-SECRET-", "KEY-1") + &fill(b"QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L", 58, 35),
                 "AGE-SECRET-KEY-1",
@@ -1892,6 +1904,30 @@ mod tests {
         assert!(secrets.hide_value(&mut json!("postgres://app:xKqPzRmTvB@db/app"), &mut Hidden::default()));
     }
 
+    /// A NuGet password ends at its quote, also before more settings on its line.
+    #[tokio::test]
+    async fn a_nuget_password_ends_at_its_quote() {
+        let secrets = secrets().await;
+        let rest = r#"<add key="Username" value="someone" />"#;
+        let mut sent = json!(format!(r#"<add key="ClearTextPassword" value="Xk9qPz2mWvRt" />{rest}"#));
+        assert!(secrets.hide_value(&mut sent, &mut Hidden::default()));
+        assert!(sent.as_str().unwrap().ends_with(rest), "{sent}");
+    }
+
+    /// A quoted password is hidden without its quotes, so also where it appears bare, and
+    /// a quoted word is no secret.
+    #[tokio::test]
+    async fn quotes_are_no_part_of_a_secret() {
+        let secrets = secrets().await;
+        let mut sent = json!("password: \"hunter2hunter2\"\nlog in with hunter2hunter2");
+        secrets.hide_value(&mut sent, &mut Hidden::default());
+        let (quoted, bare) = sent.as_str().unwrap().split_once('\n').unwrap();
+        let placeholder = &quoted["password: \"".len()..quoted.len() - 1];
+        assert_ne!(placeholder, "hunter2hunter2");
+        assert_eq!(bare, format!("log in with {placeholder}"));
+        assert!(!secrets.hide_value(&mut json!("password = \"password\"\n"), &mut Hidden::default()));
+    }
+
     /// What the database remembers that is no secret by the rules of the kind that found
     /// it, such as a word, code or a placeholder, is forgotten at start; every secret keeps
     /// its placeholder.
@@ -1912,13 +1948,26 @@ mod tests {
             .remember("url_password", "Qw7rTy2uIo", "Xk9qPz2mWv")
             .await
             .unwrap();
+        // A key of pieces, judged without the dot between them, which a dotted name has.
+        let sendgrid = "Kq7Lp2Xz9Rt4Wm8Nv3Bc6D.Hj5Fg1Sd8Az3Qw6Ex9Rt2Yu7Io4Pl0Mk5Nj8Hb3Gv6x";
+        let sendgrid_placeholder = "Pw3Rt8Yu1Io6Az5Sx2Dc9F.Vf4Bg7Nh0Mj3Kl6Qa9Zs2Wx5Ed8Cr1Tg4Yh7Uj0Ik3z";
+        store
+            .remember("sendgrid", sendgrid_placeholder, sendgrid)
+            .await
+            .unwrap();
         let secrets = Secrets::load(store.clone()).await.unwrap();
         let mut text = json!("the password is Xk9qPz2mWv");
         secrets.hide_value(&mut text, &mut Hidden::default());
         assert_eq!(text, "the password is Qw7rTy2uIo");
         let left = store.hidden_secrets().await.unwrap();
         let left: Vec<_> = (left.iter()).map(|h| (&*h.kind, &*h.secret, &*h.placeholder)).collect();
-        assert_eq!(left, [("url_password", "Xk9qPz2mWv", "Qw7rTy2uIo")]);
+        assert_eq!(
+            left,
+            [
+                ("url_password", "Xk9qPz2mWv", "Qw7rTy2uIo"),
+                ("sendgrid", sendgrid, sendgrid_placeholder)
+            ]
+        );
     }
 
     #[tokio::test]

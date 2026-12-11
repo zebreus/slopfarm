@@ -447,10 +447,16 @@ async fn image_urls_are_fetched_for_a_provider_that_takes_images_inline() {
         assert_eq!(error["error"]["code"], "invalid_image_url", "{error}");
     }
 
-    // Each image is within 20 MB, but the four together are more than 64 MB.
-    let large = json!({"type": "image_url", "image_url": {"url": format!("{images}/large.png")}});
-    let messages = json!([{"role": "user", "content": [large, large, large, large]}]);
+    // Each image is within 20 MB, but the four together are more than 64 MB: the fourth
+    // is refused.
+    let large = |n: u32| json!({"type": "image_url", "image_url": {"url": format!("{images}/large.png?{n}")}});
+    let messages = json!([{"role": "user", "content": [large(1), large(2), large(3), large(4)]}]);
     let response = setup.post(None, &request("say", json!({"messages": messages}))).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(json(response).await["error"]["code"], "invalid_image_url");
+    let error = json(response).await;
+    assert_eq!(error["error"]["code"], "invalid_image_url");
+    assert!(
+        error["error"]["message"].as_str().unwrap().contains("large.png?4"),
+        "{error}"
+    );
 }
