@@ -142,31 +142,35 @@ Most kinds find a secret by its shape, such as `ghp_` and 36 letters and digits.
 find it by the words around it, such as `DB_PASSWORD=` or `postgres://app:…@`. Once
 found, a secret is hidden wherever it appears, in the same request and in later ones,
 also where nothing around it tells that it is one: the model often repeats a secret that
-it read, in its answer or in a command. A secret has at least 8 characters. Shorter
+it read, in its answer or in a command. A secret has at least 8 characters outside its
+words: the parts between `_`, `-`, `.`, `/` and `:` in one case or camelCase, each maybe
+with a number of up to 4 digits, such as `new`, `API`, `hashedPassword` or `v2`. Shorter
 values, such as `dev` in `postgres://app:dev@db`, stay, since their placeholders would
-be in ordinary words. So do words, letters in one case or capitalized, such as
-`password` in `http://user:password@proxy`: hidden, the word would change wherever it
-appears, also in the descriptions of tools. What the database remembers that is no
+be in ordinary words. So do words and names, such as `password` in
+`http://user:password@proxy`, `new_password` or the CSS class
+`module__T19VSG__variable`: hidden, they would change wherever they appear, also in the
+descriptions of tools. What the database remembers that is no
 secret by the rules of the kind that found it, slopfarm forgets at start; every secret
 keeps its placeholder.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
-lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random
+lowercase words that each end in `_` or `-`, the first of two letters at least, such as
+`sk_` or `dfsa_sk_`, then random
 letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
 runs between them, of at least 12 and 6 letters and digits, or three of 6. Names of
 words, maybe numbered, numbers and UUIDs, such as `user-<uuid>-v2`, are no keys. Nor
 are MCP tool names, `mcp__<server>__<tool>`, OpenCode's ids of sessions, messages and
-parts, such as `ses_…`, ids after `id`, such as `"id": "call_…"`
-or `<tool-use-id>toolu_…`, hashes named by their algorithm, such as `sha256-<hash>`,
+parts, such as `ses_…`, ids that start with a time in milliseconds, such as Vercel's
+`fra1::crxqz-1765400000000-<hex>`, ids after `id`, also in escaped JSON, such as
+`"id": "call_…"`, `data-dpl-id=\"dpl_…` or `<tool-use-id>toolu_…`, hashes named by their algorithm, such as `sha256-<hash>`,
 names that start with `tmp` or `temp`, such as `tmp_<random>`, names in paths, after a
 `/` or `\`, and names of files and hosts, before a `.` and a letter or digit, such as
 the hash in `pack-<hash>.pack`. A name without any of these, such as `cache-<hash>`,
 looks like a key and is hidden. Elsewhere an API id such as `call_…` looks the same: in text it is hidden too and put back like a key, and the
 dashboard lists it as `prefixed_key`. Such a key right before a `/`, `+` or `=`, as in
 a URL path, is not found there, since it looks like base64 data. A password or token
-that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden whole.
-But when a value is just a key after lowercase words, which may hold digits, the words
-stay visible, such as `my-secret-` in `DB_PASSWORD=my-secret-<key>`. Fields named
+that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden as one
+secret. Fields named
 `name`, `id`, `url`, `data` or `file_data`, or ending in `_id`, are not searched, nor
 base64 data URLs, the property names that a JSON schema requires, its `$ref` and its
 `pattern`. They hold names, ids, URLs of images and data, which the provider must find
@@ -175,7 +179,9 @@ searched.
 
 slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays, and so does a
-marker inside it, such as `T3BlbkFJ` in OpenAI keys. The rest comes from the secret
+marker inside it, such as `T3BlbkFJ` in OpenAI keys. The words that start a secret stay
+too, up to a third of it, such as `online_` in `online_<random>` or `Mc_` in a
+password: they may be a prefix that a program checks. The rest comes from the secret
 through HMAC-SHA256, so a secret gets the same placeholder in every request and
 context, and prompt caching keeps working. That includes JSON text, which spells a line
 break, quote or backslash with an escape, as for a PEM private key in the arguments of

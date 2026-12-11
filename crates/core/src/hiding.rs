@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::{OnceLock, PoisonError, RwLock};
+use std::sync::{LazyLock, OnceLock, PoisonError, RwLock};
 use std::task::{Context, Poll, ready};
 use std::time::SystemTime;
 
@@ -88,9 +88,37 @@ struct KindSpec {
     allowlist: Vec<String>,
 }
 
-/// The least length of a secret, in characters. Shorter ones, and their placeholders, are
-/// in ordinary words.
+/// The least length of a secret, in characters outside its words. Shorter ones, and their
+/// placeholders, are in ordinary words and names.
 const LEAST: usize = 8;
+
+/// A word of a name, in one case or camelCase, maybe with a number: `module`, `API`,
+/// `hashedPassword` or `v2`.
+const WORD: &str = "(?:[a-z]+|[A-Z]+|[a-z]*(?:[A-Z][a-z]+)+)[0-9]{0,4}";
+static WHOLE_WORD: LazyLock<Regex> = LazyLock::new(|| compile(&format!("^{WORD}$")));
+static LEADING_WORD: LazyLock<Regex> = LazyLock::new(|| compile(&format!("^{WORD}[_./:-]+")));
+
+/// How many characters of a secret are outside its words, which name it rather than hide
+/// anything, such as `T19VSG` in `module__T19VSG__variable`.
+fn random(secret: &str) -> usize {
+    (secret.split(['_', '-', '.', '/', ':']))
+        .filter(|part| !WHOLE_WORD.is_match(part.as_bytes()))
+        .map(|part| part.chars().count())
+        .sum()
+}
+
+/// The words that start a secret, each with the separators after it, such as `online_`, up
+/// to a third of it. Its placeholder keeps them, as a key's prefix.
+fn prefix(secret: &[u8]) -> usize {
+    let mut end = 0;
+    while let Some(word) = LEADING_WORD.find(&secret[end..]) {
+        if (end + word.end()) * 3 > secret.len() {
+            break;
+        }
+        end += word.end();
+    }
+    end
+}
 
 /// A secret in a text: where it is, the kind that found it, and its pieces in it
 /// unescaped. The text between the pieces, such as the marker of OpenAI keys, stays.
@@ -421,10 +449,13 @@ impl Secrets {
         // comes from.
         let found = self.kinds.iter().filter(|kind| kind.looks_at(&seen)).flat_map(|kind| {
             kind.pattern.captures_iter(&read.bytes).map(move |captures| {
-                let pieces: Vec<Range<usize>> = (kind.groups.iter())
+                let mut pieces: Vec<Range<usize>> = (kind.groups.iter())
                     .filter_map(|&group| captures.get(group))
                     .map(|m| m.range())
                     .collect();
+                if let Some(first) = pieces.first_mut() {
+                    first.start += prefix(&read.bytes[first.clone()]);
+                }
                 (Some(kind), pieces, captures.get_match().range())
             })
         });
@@ -477,10 +508,11 @@ impl Secrets {
     }
 
     /// Whether a value may be a secret, whatever kind finds it: one of at least 8
-    /// characters with a letter, that is no word and on no list of values that are none.
+    /// characters outside its words, with a letter, that is no word and on no list of
+    /// values that are none.
     fn may_be_secret(&self, secret: &str) -> bool {
         let lower = secret.to_ascii_lowercase();
-        secret.chars().count() >= LEAST
+        random(secret) >= LEAST
             && secret.chars().any(char::is_alphabetic)
             && !word(secret)
             && !self.allowlist.iter().any(|r| r.is_match(secret.as_bytes()))
@@ -1537,6 +1569,18 @@ mod tests {
                 fill(HEX, 12, 125),
                 fill(B62, 14, 126)
             ),
+            // Classes of fonts, ids of Vercel, also in JSON in JSON, and a hash that
+            // versions a script, all seen live.
+            format!("<html class=\"geist_{}-module__T19VSG__variable\">", fill(HEX, 8, 130)),
+            format!("DEPLOYMENT_NOT_FOUND\nfra1::crxqz-1765400000000-{}", fill(HEX, 12, 131)),
+            format!(
+                "{{\"a\": \"{{\\\"html\\\": \\\"<html data-dpl-id=\\\\\\\"dpl_{}\\\\\\\">\\\"}}\"}}",
+                fill(B62, 28, 132)
+            ),
+            format!(
+                "<script src=\"/static/editorial.js?v=h-{}\"></script>",
+                fill(HEX, 64, 133)
+            ),
         ];
         let hidden = [
             "MAX_TOKENS=100000000",
@@ -1591,6 +1635,7 @@ mod tests {
             "\"api_key\": \"OPENAI_API_KEY\"",
             "DB_PASSWORD=postgres_password\nSECRET_KEY=change-me-in-production\n",
             "app --password new_password",
+            "VAULT_TOKEN_PATH=secrets/scalr/42/gitlab-runner",
             // Hexdumps.
             "00000000: 7f45 4c46 0201 0100 0000 0000 0000 0000  .ELF............\n",
             "00000010  03 00 3e 00 01 00 00 00  40 10 00 00 00 00 00 00  |..>.....@.......|\n",
@@ -1914,6 +1959,33 @@ mod tests {
         assert!(secrets.hide_value(&mut json!("postgres://app:xKqPzRmTvB@db/app"), &mut Hidden::default()));
     }
 
+    /// The words that start a secret stay in its placeholder, up to a third of it, such as
+    /// `online_` in the name of a file of keys and `Mc_` of passwords, both seen live.
+    #[tokio::test]
+    async fn the_words_that_start_a_secret_stay() {
+        let secrets = secrets().await;
+        let account = fill(b"abcdefghijklmnopqrstuvwxyz0123456789", 15, 134);
+        let password = format!("Mc_{}Ab1!", fill(B62, 16, 135));
+        for (text, kept) in [
+            (
+                format!("ls ~/.secrets\napi_ohkey_online_{account}\n"),
+                "ls ~/.secrets\napi_ohkey_online_",
+            ),
+            (
+                format!("{{\"provider\":\"mailcow\",\"password\":\"{password}\"}}"),
+                "{\"provider\":\"mailcow\",\"password\":\"Mc_",
+            ),
+        ] {
+            let mut sent = json!(text);
+            assert!(secrets.hide_value(&mut sent, &mut Hidden::default()), "{text}");
+            let sent = sent.as_str().unwrap();
+            assert!(sent.starts_with(kept) && sent.len() == text.len(), "{sent}");
+        }
+        // A word with a long number is no name, as in a password seen live.
+        let mut sent = json!("{\"password\": \"Qwertzuiopa1725149\"}");
+        assert!(secrets.hide_value(&mut sent, &mut Hidden::default()));
+    }
+
     /// A NuGet password ends at its quote, also before more settings on its line.
     #[tokio::test]
     async fn a_nuget_password_ends_at_its_quote() {
@@ -1937,6 +2009,7 @@ mod tests {
             ("env", "rsjt_gjkqox_xxxx", "your_secret_xxxx"),
             ("assignment", "lkpw-rvx-dzc", "your-api-key"),
             ("assignment", "fgw_lxwthzba", "new_password"),
+            ("prefixed_key", "saougg__DemICS__bqhdcukm", "module__T19VSG__variable"),
             ("gone", "cmmfrdot2", "password"),
         ] {
             store.remember(kind, placeholder, value).await.unwrap();
