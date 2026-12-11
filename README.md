@@ -499,12 +499,10 @@ as their provider's model list or the configuration says (`context`):
 When a provider refuses a request, by a content filter or a policy, in an error or in its
 answer, a routing model picks again among its abliterated candidates and tries them first,
 then the others; an alias tries its abliterated targets first, in its order. A refusal
-cools no target down. A model is abliterated, its refusals taken out, by its provider's
-dialect (Ablitron's), by its name (`abliterated`, `heretic` or `uncensored`), or by
-`uncensored` in the configuration, which may also say that a model answers `nsfw` or
-`cyber` requests; these change no routing yet.
-[docs/providers.md](docs/providers.md#refusals) says how slopfarm tells refusals from
-other errors and finds them in answers.
+cools no target down. [What a model answers](docs/providers.md#what-a-model-answers)
+says what marks a model `abliterated`, `nsfw` or `cyber`; `nsfw` and `cyber` change no
+routing yet. [Refusals](docs/providers.md#refusals) says how slopfarm tells refusals
+from other errors and finds them in answers.
 
 `routing_models = []` keeps a provider out of both, such as one paid by use that only
 aliases should reach. A routing model that no provider names does not exist. Each has
@@ -514,12 +512,7 @@ Routing counts the tokens of a request as Claude Opus 5's tokenizer counts its t
 the names of its fields among them, and 1,600 tokens for each image, audio or file part
 ([`slopfarm-tokenizer`](crates/tokenizer)). That tokenizer takes more tokens for most
 texts than those of other models, so that a request is seldom taken for smaller than it
-is: 350,000 of its tokens are about 280,000 of theirs. The routing models' answers report
-their usage in these tokens too, the same unit whichever model answers: `prompt_tokens`
-for the request as the consumer sent it, `completion_tokens` and `reasoning_tokens` for
-the text of the answer, and cached tokens and cache writes at their share of the
-provider's count. Counts that slopfarm cannot tell, such as of audio, are left out. The
-`cost` stays what the provider's tokens cost, and the journal keeps the provider's counts.
+is: 350,000 of its tokens are about 280,000 of theirs.
 
 A provider's model is the one that Artificial Analysis lists by the same name: the last
 part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
@@ -667,9 +660,14 @@ effort, such as a budget of thinking tokens, which slopfarm leaves out.
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
 as `cost` what the request counted against the budgets of the routing model, with no
-fields of the provider's own, and tokens as slopfarm counts them. Those budgets, and those of clients, count what requests
-cost, as upstream budgets do, and a free model at its list price, so that consumers
-cannot use up free models at once: Artificial Analysis's price, with its price of cached
+fields of the provider's own. Their tokens are those that routing counts, the same unit
+whichever model answers: `prompt_tokens` for the request as the consumer sent it,
+`completion_tokens` and `reasoning_tokens` for the text of the answer, and cached tokens
+and cache writes at their share of the provider's count. Counts that slopfarm cannot
+tell, such as of audio, are left out; the journal keeps the provider's counts. Those
+budgets, and those of clients, count what requests cost, as upstream budgets do, and a
+free model at its list price, so that consumers cannot use up free models at once:
+Artificial Analysis's price, with its price of cached
 input. A model is left out whose cost a budget would count but slopfarm cannot tell,
 without a price and from a provider that reports none, and so is a free one without a
 list price, while the routing model or the client has a budget. Larger inputs get `400`

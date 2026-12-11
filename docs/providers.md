@@ -1094,21 +1094,16 @@ MiniMax's search is under [MiniMax](#minimax).
 ## Prompt caches
 
 A provider caches what a prompt starts with, and a later prompt that starts the same
-reads that part from the cache, at a lower price and sooner. The routing models keep a
-conversation where its start is likely cached (see the
-[README](../README.md#configuration)). slopfarm assumes the same of every provider's
-cache:
+reads that part from the cache, at a lower price and sooner. The
+[README](../README.md#configuration) says which starts slopfarm counts as cached and for
+how long, the same for every provider, so that the routing models keep a conversation
+where its start is likely cached. Why it counts no more than that:
 
-- A start ends at a message: the tools with the messages up to one. Caches cut prompts
-  into units of their own, from single tokens to 1,280, and some read only a whole
-  earlier prompt; slopfarm ignores both.
-- A start of fewer than 1,250 tokens does not count.
-- A cache keeps a start for some minutes after the last prompt that had it, as each read
-  renews it: the model's `cache_minutes`, else the minutes seen live below, else 10.
-- Neither the lives that providers document nor the cached tokens that answers report
-  count. The lives seen live differ from the documented ones both ways, and answers
+- Caches cut prompts into units of their own, from single tokens to 1,280, and some read
+  only a whole earlier prompt; slopfarm counts starts that end at a message.
+- The lives seen live below differ from the documented ones both ways, and answers
   report as cached what was never sent, such as MiniMax's preamble and OpenLux's hidden
-  prompts.
+  prompts; so slopfarm counts neither.
 
 ### Sessions
 
