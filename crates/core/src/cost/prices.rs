@@ -1,23 +1,32 @@
-//! The prices of the providers' models: as the configuration sets them, as a provider
-//! publishes them for its key, or as slopfarm knows that a provider publishes them. What
-//! requests cost at them is [`cost`](crate::cost)'s.
+//! Where the prices of the providers' models come from: the configuration, the price lists
+//! that providers publish for a key, those that slopfarm knows providers publish, and the
+//! providers' model lists; and the shares of a plan that the models count at.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
-use slopfarm_upstream::{Dialect, Price};
+use slopfarm_upstream::{Dialect, Offer, Price};
 
+use super::Pricing;
 use crate::cache::Latest;
 use crate::config::{Config, matches};
-use crate::cost::Pricing;
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
 
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
-    LazyLock::new(|| toml::from_str(include_str!("prices.toml")).expect("prices.toml is valid"));
+    LazyLock::new(|| toml::from_str(include_str!("../prices.toml")).expect("prices.toml is valid"));
+
+/// What a request to a model counts against its provider's plan, in USD of the plan per
+/// USD of its API price, where the provider publishes no allowance: the share that its
+/// dialect knows.
+pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
+    let shares = provider.dialect.plan_shares();
+    let share = shares.iter().find(|(name, _)| *name == model);
+    share.map(|(_, share)| *share).filter(|_| provider.plan)
+}
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
@@ -65,12 +74,22 @@ impl Prices {
             .or_else(|| lookup(PUBLISHED.get(&dialect)?, model).copied())
     }
 
-    /// How the requests to a provider's model count against budgets: costs estimated from
-    /// prices at the model's share of the provider's plan, if slopfarm knows one. The
-    /// prices that the provider publishes are fetched again in the background when due.
-    pub(crate) fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
+    /// How the requests to a provider's model are paid, by what its model list says of it
+    /// (`offer`): at its price as [`of`](Self::of) finds it, else as the list prices it;
+    /// at its share of a plan as the list states it, else as the dialect knows it. The
+    /// prices that the provider publishes for its key are fetched again in the background
+    /// when due.
+    pub(crate) fn pricing(&self, provider: &Provider, offer: &Offer) -> Pricing {
         self.fetched.0.get(provider);
-        Pricing::new(provider, model, self.of(&provider.name, provider.dialect, model))
+        let model = &offer.model;
+        Pricing {
+            price: self.of(&provider.name, provider.dialect, model).or(offer.price),
+            share: offer.plan_share.or_else(|| plan_share(provider, model)),
+            plan: provider.plan,
+            reports: provider.dialect.reports_costs(),
+            multiplier: provider.multiplier,
+            guess: None,
+        }
     }
 
     /// The prices that providers publish for their keys.
@@ -175,6 +194,7 @@ mod tests {
 
     use super::*;
     use crate::config::{CostMultiplier, Source};
+    use crate::cost::Tier;
     use crate::journal::Store;
     use crate::secret::Watched;
 
@@ -183,6 +203,20 @@ mod tests {
             input,
             output: 0.0,
             cached_input: None,
+        }
+    }
+
+    /// A provider of `dialect` at `base`, on a plan or not.
+    fn provider(name: &str, dialect: Dialect, base: &str, plan: bool) -> Provider {
+        let client = slopfarm_upstream::Client::new(base).unwrap().with_dialect(dialect);
+        Provider {
+            name: name.into(),
+            dialect,
+            multiplier: CostMultiplier::default(),
+            plan,
+            plan_price: plan.then_some(55.0),
+            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+            models: Default::default(),
         }
     }
 
@@ -205,18 +239,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = slopfarm_upstream::Client::new(&base)
-            .unwrap()
-            .with_dialect(Dialect::OpenLux);
-        Arc::new(Provider {
-            name: "lux".into(),
-            dialect: Dialect::OpenLux,
-            multiplier: CostMultiplier::default(),
-            plan: false,
-            plan_price: None,
-            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
-            models: Default::default(),
-        })
+        Arc::new(provider("lux", Dialect::OpenLux, &base, false))
     }
 
     #[tokio::test]
@@ -313,6 +336,43 @@ mod tests {
             "OpenLux prices a model without its priority"
         );
         assert_eq!(of("lux", Dialect::OpenLux, "gpt-5"), None, "nothing fetched");
+    }
+
+    /// A model list prices what nothing else does, and states shares of a plan before the
+    /// dialect's. A MiniMax plan counts its models at the shares seen live; paid by use,
+    /// at their API prices.
+    #[tokio::test]
+    async fn the_model_list_prices_what_nothing_else_does() {
+        let store = Store::open(&crate::temp_dir().join("db")).await.unwrap();
+        let configured = BTreeMap::from([("go/glm-5.4".to_owned(), price(0.3))]);
+        let prices = Prices::new(configured, std::iter::empty(), store).await;
+        let base = "http://127.0.0.1:9/v1";
+        let listed = |model: &str, price, plan_share| Offer {
+            model: model.into(),
+            context: None,
+            price,
+            efforts: None,
+            plan_share,
+            lacks: Vec::new(),
+        };
+        let go = provider("go", Dialect::OpenCode, base, false);
+        let kimi = prices.pricing(&go, &listed("kimi-k3.1-pro", Some(price(2.0)), Some(1.0 / 6.0)));
+        assert_eq!(
+            (kimi.price, kimi.share, kimi.tier(), kimi.reports),
+            (Some(price(2.0)), Some(1.0 / 6.0), Tier::Plan, true)
+        );
+        let glm = prices.pricing(&go, &listed("glm-5.4", Some(price(2.0)), Some(1.0 / 15.0)));
+        assert_eq!(glm.price, Some(price(0.3)), "a configured price counts first");
+        let free = prices.pricing(&go, &listed("muse-ember-1.1-free", Some(price(0.0)), None));
+        assert_eq!(free.tier(), Tier::Free);
+
+        let mut minimax = provider("minimax", Dialect::MiniMax, base, true);
+        let share = |minimax: &Provider, model| prices.pricing(minimax, &listed(model, None, None)).share;
+        let m4 = prices.pricing(&minimax, &listed("MiniMax-M4", None, None));
+        assert_eq!((m4.price.map(|p| p.input), m4.share), (Some(0.8), Some(0.45)));
+        assert_eq!(share(&minimax, "MiniMax-M3"), None, "no share known");
+        minimax.plan = false;
+        assert_eq!(share(&minimax, "MiniMax-M4"), None, "paid by use");
     }
 
     #[test]

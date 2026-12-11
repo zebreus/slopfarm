@@ -1,10 +1,12 @@
-//! What requests cost. Budgets count what an answer cost: as its provider reports it, else
-//! estimated from the price of the model that [`pricing`](crate::pricing) finds; on a plan
-//! whose provider publishes no allowance, at the model's share of the plan that its dialect
-//! knows. Routing compares what a request is expected to cost on each candidate, as budgets
-//! would count it: its input at the price of cached input, since requests go where their
-//! start is cached, and an answer as long as the model's answers on average, at the price
-//! of output; on a plan, times the plan's pace.
+//! What requests cost. [`Prices`] finds what a provider's model costs and its share of a
+//! plan; [`Pricing`] holds that, with how the provider is paid, for budgets and routing.
+//!
+//! Budgets count what an answer cost: as its provider reports it, else estimated from the
+//! price, at the model's share of a plan. Routing compares what a request is expected to
+//! cost on each candidate, as budgets would count it: its input at the price of cached
+//! input, since requests go where their start is cached, and an answer as long as the
+//! model's answers on average, at the price of output; at Artificial Analysis's price where
+//! slopfarm knows none, a guess that budgets never make; on a plan, times the plan's pace.
 //!
 //! A plan's pace is how fast its windows are used for how fast they pass: of each window
 //! that limits the model, the share of its time that is left over the share of its
@@ -13,50 +15,58 @@
 //! resets. The longest window counts in full. The shorter ones, which limit bursts, only
 //! nudge: their pace to the power of 0.1, from 0.79 to 1.26.
 
+mod prices;
+
 use std::cmp::Reverse;
 use std::time::SystemTime;
 
 use slopfarm_types::Usage;
-use slopfarm_upstream::{Offer, Price, Window};
+use slopfarm_upstream::{Price, Window};
 
+pub use self::prices::{FetchedPrices, ListedPrice, ProviderPrices};
+pub(crate) use self::prices::{Prices, plan_share};
 use crate::config::CostMultiplier;
-use crate::gateway::Provider;
 
 /// The least and the most that a window's pace counts.
 const PACE: (f64, f64) = (0.1, 10.0);
 /// How much the shorter windows of a plan count: their pace to this power.
 const NUDGE: f64 = 0.1;
 
-/// What a request to a model counts against its provider's plan, in USD of the plan per
-/// USD of its API price, where the provider publishes no allowance: the share that its
-/// dialect knows.
-pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
-    let shares = provider.dialect.plan_shares();
-    let share = shares.iter().find(|(name, _)| *name == model);
-    share.map(|(_, share)| *share).filter(|_| provider.plan)
-}
-
-/// How the requests to a provider's model count against budgets.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Pricing {
+/// How the requests to a provider's model are paid, as [`Prices`] finds it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Pricing {
+    /// What a million tokens cost, in USD; `None` if slopfarm knows no price.
     pub(crate) price: Option<Price>,
+    /// What a USD at that price counts against a plan, for a model with a share of one.
+    pub(crate) share: Option<f64>,
+    /// Whether the provider is paid by a subscription.
+    pub(crate) plan: bool,
     /// Whether the provider's answers report what they cost.
     pub(crate) reports: bool,
     pub(crate) multiplier: CostMultiplier,
+    /// Artificial Analysis's price of the model, at which routing guesses what requests
+    /// cost without a price.
+    pub(crate) guess: Option<Price>,
+}
+
+/// How the requests to a model are paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Free,
+    /// By a subscription, such as OpenCode Go.
+    Plan,
+    /// By use.
+    Usage,
 }
 
 impl Pricing {
-    /// How the requests to a provider's model at `price` count: costs estimated from the
-    /// price at the model's share of the provider's plan, if slopfarm knows one.
-    pub(crate) fn new(provider: &Provider, model: &str, price: Option<Price>) -> Self {
-        let share = plan_share(provider, model).unwrap_or(1.0);
-        Self {
-            price,
-            reports: provider.dialect.reports_costs(),
-            multiplier: CostMultiplier {
-                estimated: provider.multiplier.estimated * share,
-                ..provider.multiplier
-            },
+    /// Free at a price of 0, else on a plan if the provider is or the model has a share of
+    /// one.
+    pub fn tier(&self) -> Tier {
+        match self.price {
+            Some(price) if price.input == 0.0 && price.output == 0.0 => Tier::Free,
+            _ if self.plan || self.share.is_some() => Tier::Plan,
+            _ => Tier::Usage,
         }
     }
 
@@ -73,71 +83,40 @@ impl Pricing {
     }
 
     /// What a request cost in USD, times its multiplier: as a provider that reports costs
-    /// reports it, else estimated from the price. A relay may pass on the cost of its own
-    /// provider, which is not what it bills.
+    /// reports it, else estimated from the price at the model's share of a plan. A relay
+    /// may pass on the cost of its own provider, which is not what it bills.
     pub(crate) fn cost(&self, usage: &Usage) -> Option<f64> {
         match usage.cost {
             Some(cost) if self.reported(usage) => Some(cost * self.multiplier.reported),
-            _ => Some(self.price?.estimate(usage) * self.multiplier.estimated),
+            _ => Some(self.price?.estimate(usage) * self.share.unwrap_or(1.0) * self.multiplier.estimated),
         }
     }
-}
 
-/// How the requests to a model are paid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tier {
-    Free,
-    /// By a subscription, such as OpenCode Go.
-    Plan,
-    /// By use.
-    Usage,
-}
-
-/// What the requests to a routing model's candidate cost.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Cost {
-    pub tier: Tier,
-    /// What a million tokens count against budgets on this target, in USD: at its price,
-    /// else at Artificial Analysis's, times its share of a plan and its cost multiplier;
-    /// `None` if neither says.
-    pub rates: Option<Price>,
-    /// How many tokens the model's answers took on average over the last 7 days, at any
-    /// provider; every model's average if it has none, and 0 while there are none.
-    pub answer: f64,
-}
-
-impl Cost {
-    /// What the requests to a provider's model cost: at its price, else at `listed`, times
-    /// its share of a plan and the cost `multiplier` that applies. It is free at a price of
-    /// 0, and on a plan if its provider is (`plan`) or it has a share of one.
-    pub(crate) fn new(offer: &Offer, plan: bool, multiplier: f64, listed: Option<Price>) -> Self {
-        let tier = match offer.price {
-            Some(price) if price.input == 0.0 && price.output == 0.0 => Tier::Free,
-            _ if plan || offer.plan_share.is_some() => Tier::Plan,
-            _ => Tier::Usage,
+    /// What a million tokens count against budgets, in USD: at the price, else at the
+    /// guess, at the model's share of a plan, times the multiplier of the costs that its
+    /// answers report, or else of those estimated; `None` without either price.
+    pub fn rates(&self) -> Option<Price> {
+        let multiplier = match self.reports {
+            true => self.multiplier.reported,
+            false => self.multiplier.estimated,
         };
-        let share = offer.plan_share.unwrap_or(1.0) * multiplier;
-        let rates = (offer.price.or(listed)).map(|p| Price {
-            input: p.input * share,
-            output: p.output * share,
-            cached_input: p.cached_input.map(|cached| cached * share),
-        });
-        Self {
-            tier,
-            rates,
-            answer: 0.0,
-        }
+        let factor = self.share.unwrap_or(1.0) * multiplier;
+        (self.price.or(self.guess)).map(|price| Price {
+            input: price.input * factor,
+            output: price.output * factor,
+            cached_input: price.cached_input.map(|cached| cached * factor),
+        })
     }
 
-    /// What a request with `tokens` of input is expected to cost here, with the windows
-    /// that limit the target as they stand `now`.
-    pub(crate) fn quote(&self, tokens: u64, windows: &[Window], now: SystemTime) -> Quote {
+    /// What a request with `tokens` of input and an answer of `answer` tokens is expected
+    /// to cost, with the windows that limit the target as they stand `now`.
+    pub(crate) fn quote(&self, tokens: u64, answer: f64, windows: &[Window], now: SystemTime) -> Quote {
         Quote {
-            usd: self.rates.map(|rates| {
+            usd: self.rates().map(|rates| {
                 let cached = rates.cached_input.unwrap_or(rates.input);
-                (tokens as f64 * cached + self.answer * rates.output) / 1e6
+                (tokens as f64 * cached + answer * rates.output) / 1e6
             }),
-            pace: (self.tier == Tier::Plan).then(|| pace(windows, now)),
+            pace: (self.tier() == Tier::Plan).then(|| pace(windows, now)),
         }
     }
 }
@@ -182,7 +161,6 @@ mod tests {
     use slopfarm_upstream::Dialect;
 
     use super::*;
-    use crate::secret::Watched;
 
     /// A window of `hours` at `now`, `through` of its time gone and `used` of it used.
     fn window(now: SystemTime, hours: u64, through: f64, used: f64) -> Window {
@@ -223,61 +201,43 @@ mod tests {
     #[test]
     fn a_request_costs_its_cached_input_and_an_average_answer_at_the_pace_of_a_plan() {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
-        let price = Price {
-            input: 2.0,
-            output: 10.0,
-            cached_input: Some(0.2),
-        };
-        let offer = Offer {
-            model: "kimi-k3.1-pro".into(),
-            context: None,
-            price: Some(price),
-            efforts: None,
-            plan_share: Some(1.0 / 6.0),
-            lacks: Vec::new(),
+        let plan = Pricing {
+            price: Some(Price {
+                input: 2.0,
+                output: 10.0,
+                cached_input: Some(0.2),
+            }),
+            share: Some(1.0 / 6.0),
+            ..Pricing::default()
         };
         let fast = [window(now, 30 * 24, 0.5, 0.7)];
-        let mut plan = Cost::new(&offer, false, 1.0, None);
-        plan.answer = 1_000.0;
         // 300,000 tokens at 0.2 USD a million and 1,000 at 10, a sixth of that on the plan.
-        let quote = plan.quote(300_000, &fast, now);
+        let quote = plan.quote(300_000, 1_000.0, &fast, now);
         let usd = (0.06 + 0.01) / 6.0;
         assert!((quote.usd.unwrap() - usd).abs() < 1e-12, "{quote:?}");
         assert!((quote.paced().unwrap() - usd * 5.0 / 3.0).abs() < 1e-12, "{quote:?}");
 
-        let mut usage = Cost::new(
-            &Offer {
-                plan_share: None,
-                ..offer
+        let usage = Pricing {
+            share: None,
+            multiplier: CostMultiplier {
+                estimated: 2.0,
+                reported: 1.0,
             },
-            false,
-            2.0,
-            None,
-        );
-        usage.answer = 1_000.0;
-        let quote = usage.quote(300_000, &fast, now);
-        assert_eq!((usage.tier, quote.pace), (Tier::Usage, None), "paid by use: no pace");
-        assert!((quote.paced().unwrap() - 0.14).abs() < 1e-12, "{quote:?}");
-    }
-
-    /// A MiniMax plan counts its models at the shares seen live; paid by use, at their
-    /// API prices.
-    #[test]
-    fn plan_shares_are_the_dialects() {
-        let client = slopfarm_upstream::Client::new("http://127.0.0.1:9/v1").unwrap();
-        let mut provider = Provider {
-            name: "minimax".into(),
-            dialect: Dialect::MiniMax,
-            multiplier: CostMultiplier::default(),
-            plan: true,
-            plan_price: Some(55.0),
-            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
-            models: Default::default(),
+            ..plan
         };
-        assert_eq!(plan_share(&provider, "MiniMax-M4"), Some(0.45));
-        assert_eq!(plan_share(&provider, "MiniMax-M3"), None, "no share known");
-        provider.plan = false;
-        assert_eq!(plan_share(&provider, "MiniMax-M4"), None);
+        let quote = usage.quote(300_000, 1_000.0, &fast, now);
+        assert_eq!((usage.tier(), quote.pace), (Tier::Usage, None), "paid by use: no pace");
+        assert!((quote.paced().unwrap() - 0.14).abs() < 1e-12, "{quote:?}");
+        let reports = Pricing { reports: true, ..usage };
+        assert!((reports.quote(300_000, 1_000.0, &[], now).usd.unwrap() - 0.07).abs() < 1e-12);
+
+        let guessed = Pricing {
+            price: None,
+            guess: usage.price,
+            ..usage
+        };
+        assert_eq!(guessed.quote(300_000, 1_000.0, &[], now), quote, "at the guess");
+        assert!(guessed.costless(), "which budgets never count");
     }
 
     #[test]
@@ -299,7 +259,7 @@ mod tests {
         let pricing = Pricing {
             price: Some(price),
             reports: true,
-            multiplier: CostMultiplier::default(),
+            ..Pricing::default()
         };
         let estimated = 0.6 * 3.0 + 0.4 * 0.3 + 0.1 * 15.0;
         let usd = pricing.cost(&usage).unwrap();
@@ -307,6 +267,13 @@ mod tests {
         assert!(!pricing.reported(&usage));
         let usd = Pricing { multiplier, ..pricing }.cost(&usage).unwrap();
         assert!((usd - estimated * 0.5).abs() < 1e-9, "{usd}");
+        let usd = Pricing {
+            share: Some(0.25),
+            ..pricing
+        }
+        .cost(&usage)
+        .unwrap();
+        assert!((usd - estimated * 0.25).abs() < 1e-9, "at its share of a plan: {usd}");
         assert_eq!(Pricing::default().cost(&usage), None);
 
         let mut reported = usage;

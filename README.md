@@ -329,14 +329,16 @@ clients take the same patterns.
 Every budget that matches a request counts. A request goes ahead while no window (`30s`,
 `1m`, `10m`, `1h`, `1d`, …) is used up. Its cost counts once the provider answered,
 against every layer: the cost that OpenRouter, Requesty or OpenCode report, else its
-tokens at the model's price. A cost in the answers of other providers, such as one that
+tokens at the model's price, at the model's share of the plan on OpenCode Go and a
+MiniMax plan. A cost in the answers of other providers, such as one that
 a relay passes on from its own provider, does not count. A request that OpenCode Go's
 subscription covers costs its share of the 10 USD a month, so the upstream budgets above
 keep each account to Go's limits of a fifth of the month's allowance per 5 hours and
 half of it per week, also for aliases that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
-price that the provider publishes. OpenLux publishes the prices for a key: slopfarm
+price that the provider publishes, else the one in its model list (OpenRouter's and
+OpenCode's). OpenLux publishes the prices for a key: slopfarm
 fetches them at start, waiting up to 10 seconds for them, and again every 10 minutes
 while OpenLux is used, and counts each model at the dearest of the
 key's groups that serve it (see [docs/providers.md](docs/providers.md)). The database
@@ -514,9 +516,10 @@ A request is expected to cost on each target its input at the price of cached in
 since requests go where their start is cached and read it from the provider's cache, and
 an answer as long as the model's answers of the last 7 days in the journal on average,
 at any provider, at the price of output. A model without answers counts at every model's
-average, and while the journal has none, the input alone counts. The prices are the
-target's: the configured or published price, else the one in the provider's model list
-(OpenRouter's and OpenCode's, with cached input), else Artificial Analysis's; times the
+average, and while the journal has none, the input alone counts. The prices are those
+that budgets count: the configured or published price, else the one in the provider's
+model list (OpenRouter's and OpenCode's, with cached input); else Artificial Analysis's,
+a guess that budgets never make; times the
 provider's `cost_multiplier`, for a MiniMax plan times the model's share of it, and for
 OpenCode Go times how much of the plan the model's API price uses (10 USD over the
 model's monthly limit at API prices). A model is free when its price is 0, and on a plan

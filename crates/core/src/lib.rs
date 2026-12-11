@@ -26,7 +26,6 @@ mod lists;
 mod meter;
 mod metrics;
 mod prefixes;
-mod pricing;
 mod quota;
 mod recommend;
 mod search;
@@ -42,13 +41,12 @@ pub use config::{
     Provider, Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
-pub use cost::{Cost, Quote, Tier};
+pub use cost::{FetchedPrices, ListedPrice, Pricing, ProviderPrices, Quote, Tier};
 pub use directory::{Directory, DirectoryStatus};
 pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
-pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
 pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Usability};
 pub use secret::Password;

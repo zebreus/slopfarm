@@ -37,13 +37,12 @@ use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
-use crate::cost::{Cost, Quote, Tier, plan_share};
+use crate::cost::{Prices, Pricing, Quote, Tier};
 use crate::emulate::{Emulate, retain_serving};
 use crate::gateway::{Provider, Routed, Target, advertise, input};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::prefixes::{Prefixes, Start};
-use crate::pricing::Prices;
 use crate::quota::Quotas;
 
 /// A routing model: a name below `slopfarm/` that picks a provider's model for each
@@ -127,8 +126,11 @@ pub struct Candidate {
     pub effort: Option<ReasoningEffort>,
     /// The efforts its provider takes, if it says.
     pub efforts: Option<Vec<ReasoningEffort>>,
-    /// What its requests cost.
-    pub cost: Cost,
+    /// How its requests are paid, with Artificial Analysis's price as the guess.
+    pub pricing: Pricing,
+    /// How many tokens the model's answers took on average over the last 7 days, at any
+    /// provider; every model's average if it has none, and 0 while there are none.
+    pub answer: f64,
     pub intelligence: f64,
     /// Artificial Analysis's name of the model and its best setting, such as
     /// `Gemini 4 Argon (High)`; for a rated model, with the rating's points, such as
@@ -149,6 +151,15 @@ pub struct Candidate {
 impl Candidate {
     pub fn target(&self) -> String {
         format!("{}/{}", self.provider, self.model)
+    }
+
+    /// Whether a budget that counts what the routing model's answers are charged can count
+    /// this one's: a free one's at its list price, another's at what it costs.
+    fn countable(&self) -> bool {
+        match self.pricing.tier() {
+            Tier::Free => self.price.is_some(),
+            _ => !self.pricing.costless(),
+        }
     }
 }
 
@@ -262,12 +273,8 @@ pub(crate) fn key(name: &str) -> String {
 #[derive(Debug)]
 struct Seller {
     provider: Arc<str>,
-    /// Whether the provider is paid by a subscription.
-    plan: bool,
-    /// The cost multiplier that applies to its requests.
-    multiplier: f64,
-    /// Its models, priced as budgets price them.
-    offers: Vec<Offer>,
+    /// Its models, with how their requests are paid.
+    offers: Vec<(Offer, Pricing)>,
 }
 
 /// The providers' models known to take 350,000 tokens that Artificial Analysis scores
@@ -290,7 +297,7 @@ fn catalog(
         .collect();
     let mut candidates = Vec::new();
     for seller in sellers {
-        for offer in &seller.offers {
+        for (offer, pricing) in &seller.offers {
             let name = key(&offer.model);
             let rating = ratings.get(&name).copied();
             let like = rating.and_then(|r| r.like.as_deref());
@@ -328,7 +335,8 @@ fn catalog(
                 let rated = rating
                     .and_then(|r| r.effort.clone())
                     .and_then(|effort| runs(&Some(effort)));
-                candidates.push(seller.priced(offer, name, benchmark, rated.unwrap_or(effort), rating));
+                let effort = rated.unwrap_or(effort);
+                candidates.push(seller.priced(offer, *pricing, name, benchmark, effort, rating));
             }
         }
     }
@@ -341,22 +349,27 @@ impl Seller {
     fn priced(
         &self,
         offer: &Offer,
+        pricing: Pricing,
         name: String,
         benchmark: &Benchmark,
         effort: Option<ReasoningEffort>,
         rating: Option<&Rating>,
     ) -> Candidate {
-        let cost = Cost::new(offer, self.plan, self.multiplier, benchmark.price);
+        let pricing = Pricing {
+            guess: benchmark.price,
+            ..pricing
+        };
         // A model rated like another has no list price of its own at Artificial Analysis.
         let own = rating.is_none_or(|r| r.like.is_none());
-        let price = (benchmark.price).filter(|p| cost.tier == Tier::Free && own && p.input + p.output > 0.0);
+        let price = (benchmark.price).filter(|p| pricing.tier() == Tier::Free && own && p.input + p.output > 0.0);
         let points = rating.map_or(0.0, |r| r.points);
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
             effort,
             efforts: offer.efforts.clone(),
-            cost,
+            pricing,
+            answer: 0.0,
             intelligence: benchmark.intelligence.unwrap_or_default() + points,
             benchmark: match rating {
                 Some(_) => format!("{} {points:+}", benchmark.name),
@@ -678,7 +691,7 @@ impl Recommender {
 
     /// The candidates of a client: with a budget, those whose cost the budget can count.
     fn candidates<'a>(&self, catalog: &'a Catalog, budgeted: bool) -> impl Iterator<Item = &'a Candidate> {
-        (catalog.candidates.iter()).filter(move |c| !budgeted || self.countable(c))
+        (catalog.candidates.iter()).filter(move |c| !budgeted || c.countable())
     }
 
     /// The targets to try for a request of about `tokens` of input with these starts that
@@ -806,17 +819,6 @@ impl Recommender {
         self.provider(&candidate.provider).capabilities(&candidate.lacks)
     }
 
-    /// Whether a budget that counts what the routing model's answers are charged can count
-    /// a candidate's: a free one's at its list price, another's at what it costs.
-    fn countable(&self, candidate: &Candidate) -> bool {
-        match candidate.cost.tier {
-            Tier::Free => candidate.price.is_some(),
-            _ => !(self.0.shared.prices)
-                .pricing(self.provider(&candidate.provider), &candidate.model)
-                .costless(),
-        }
-    }
-
     /// Whether a candidate can answer now: not past a limit its provider reports, nor
     /// past an upstream budget, nor cooling down.
     fn usability(&self, candidate: &Candidate, now: SystemTime) -> Usability {
@@ -847,7 +849,7 @@ impl Recommender {
     fn quote(&self, candidate: &Candidate, tokens: u64, now: SystemTime) -> Quote {
         let provider = self.provider(&candidate.provider);
         let windows = self.0.shared.quotas.windows(provider, &candidate.model);
-        candidate.cost.quote(tokens, &windows, now)
+        candidate.pricing.quote(tokens, candidate.answer, &windows, now)
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
@@ -920,21 +922,14 @@ impl Recommender {
                     if !efforts {
                         offer.efforts = Some(Vec::new());
                     }
-                    let pricing = prices.pricing(provider, &offer.model);
-                    offer.price = pricing.price.or(offer.price);
-                    offer.plan_share = offer.plan_share.or_else(|| plan_share(provider, &offer.model));
+                    let pricing = prices.pricing(provider, &offer);
                     // The gateway refuses a request when an upstream budget counts a target
                     // whose cost it cannot tell, so such a model is no candidate.
                     let target = format!("{}/{}", provider.name, offer.model);
-                    (!budgets.limit(Layer::Upstream, &target) || !pricing.costless()).then_some(offer)
+                    (!budgets.limit(Layer::Upstream, &target) || !pricing.costless()).then_some((offer, pricing))
                 });
                 Seller {
                     provider: provider.name.clone(),
-                    plan: provider.plan,
-                    multiplier: match provider.dialect.reports_costs() {
-                        true => provider.multiplier.reported,
-                        false => provider.multiplier.estimated,
-                    },
                     offers: offers.collect(),
                 }
             })
@@ -942,14 +937,14 @@ impl Recommender {
         let mut candidates = catalog(&benchmarks.models, ratings, self.floor(), &sellers);
         // Nor is one whose cost the routing model's budget cannot count; a client's budget
         // counts the same, so routing leaves those out for a client with one.
-        candidates.retain(|c| !budgeted || self.countable(c));
+        candidates.retain(|c| !budgeted || c.countable());
         let mut errors = Vec::new();
         let answers = (store.answers(SystemTime::now() - ANSWERS).await)
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
         let length = lengths(answers);
         for candidate in &mut candidates {
-            candidate.cost.answer = length(&candidate.name);
+            candidate.answer = length(&candidate.name);
         }
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
@@ -973,6 +968,7 @@ impl Recommender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CostMultiplier;
 
     fn price((input, output): (f64, f64)) -> Price {
         Price {
@@ -993,6 +989,28 @@ mod tests {
             cost_per_task: Some(cost),
             time_per_task: None,
             price: Some(price((input, output))),
+        }
+    }
+
+    /// A provider's models, on a plan or not, whose costs count `multiplier` times.
+    fn seller(provider: &str, plan: bool, multiplier: f64, offers: Vec<Offer>) -> Seller {
+        let multiplier = CostMultiplier {
+            estimated: multiplier,
+            reported: multiplier,
+        };
+        let priced = |offer: Offer| {
+            let pricing = Pricing {
+                price: offer.price,
+                share: offer.plan_share,
+                plan,
+                multiplier,
+                ..Pricing::default()
+            };
+            (offer, pricing)
+        };
+        Seller {
+            provider: provider.into(),
+            offers: offers.into_iter().map(priced).collect(),
         }
     }
 
@@ -1095,11 +1113,11 @@ mod tests {
             benchmark("Free One (Low)", "free-one-low", 45.0, 2.0, (1.0, 1.0)),
             benchmark("Free Two", "free-two", 50.0, 9.0, (1.0, 1.0)),
         ];
-        let go = Seller {
-            provider: "go".into(),
-            plan: false,
-            multiplier: 1.0,
-            offers: vec![
+        let go = seller(
+            "go",
+            false,
+            1.0,
+            vec![
                 offer(
                     "gemini-4-argon",
                     Some((4.0, 20.0)),
@@ -1116,18 +1134,18 @@ mod tests {
                 offer("minimax-m4", Some((0.8, 3.1)), None, Some(10.0 / 15.0)),
                 offer("step-5", Some((1.0, 2.7)), None, Some(10.0 / 15.0)),
             ],
-        };
-        let minimax = Seller {
-            provider: "minimax".into(),
-            plan: true,
-            multiplier: 0.2,
-            offers: vec![offer("MiniMax-M4", Some((0.8, 3.1)), None, None)],
-        };
-        let router = Seller {
-            provider: "router".into(),
-            plan: false,
-            multiplier: 1.0,
-            offers: vec![
+        );
+        let minimax = seller(
+            "minimax",
+            true,
+            0.2,
+            vec![offer("MiniMax-M4", Some((0.8, 3.1)), None, None)],
+        );
+        let router = seller(
+            "router",
+            false,
+            1.0,
+            vec![
                 offer(
                     "moonshotai/kimi-k3.1-pro",
                     Some((0.253, 8.1)),
@@ -1138,10 +1156,10 @@ mod tests {
                 offer("lab/free-two:free", Some((0.0, 0.0)), None, None),
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
-        };
+        );
         let mut candidates = catalog(&benchmarks, &BTreeMap::new(), Some(40.0), &[go, minimax, router]);
         for candidate in &mut candidates {
-            candidate.cost.answer = 1000.0;
+            candidate.answer = 1000.0;
         }
         candidates
     }
@@ -1153,9 +1171,9 @@ mod tests {
             .map(|c| {
                 (
                     c.target(),
-                    c.cost.tier,
+                    c.pricing.tier(),
                     c.effort.clone(),
-                    c.cost.rates.map(|r| (r.output * 100.0).round() / 100.0),
+                    c.pricing.rates().map(|r| (r.output * 100.0).round() / 100.0),
                 )
             })
             .collect();
@@ -1176,7 +1194,7 @@ mod tests {
             ],
             "Step 5 scores 39, under it"
         );
-        let cached = today[1].cost.rates.and_then(|r| r.cached_input).unwrap();
+        let cached = today[1].pricing.rates().and_then(|r| r.cached_input).unwrap();
         assert!((cached - 0.2 / 6.0).abs() < 1e-12, "{cached}");
         let free = &today[5];
         assert_eq!(
@@ -1195,15 +1213,15 @@ mod tests {
             (4.0, 20.0),
         )];
         for context in [Some(200_000), None] {
-            let go = Seller {
-                provider: "go".into(),
-                plan: false,
-                multiplier: 1.0,
-                offers: vec![Offer {
+            let go = seller(
+                "go",
+                false,
+                1.0,
+                vec![Offer {
                     context,
                     ..offer("gemini-4-argon", None, Some(&["high"]), None)
                 }],
-            };
+            );
             let candidates = catalog(&benchmarks, &BTreeMap::new(), None, &[go]);
             assert!(candidates.is_empty(), "{context:?}");
         }
@@ -1254,15 +1272,11 @@ mod tests {
                 ..benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 48.0, 3.0, (2.0, 10.0))
             },
         ];
-        let seller = |provider: &str, offers| Seller {
-            provider: provider.into(),
-            plan: false,
-            multiplier: 1.0,
-            offers,
-        };
         let sellers = [
             seller(
                 "p",
+                false,
+                1.0,
                 vec![
                     // No list: every setting counts.
                     offer("anthropic/claude-fable-5.1", Some((5.0, 25.0)), None, None),
@@ -1276,6 +1290,8 @@ mod tests {
             // A provider that takes no effort: only a model's default counts.
             seller(
                 "q",
+                false,
+                1.0,
                 vec![
                     offer("gemini-4-argon", Some((4.0, 20.0)), Some(&[]), None),
                     offer("kimi-k3.1-pro", Some((2.0, 10.0)), Some(&[]), None),
@@ -1314,15 +1330,15 @@ mod tests {
                 ..benchmark("Unscored", "unscored", 0.0, 1.0, (1.0, 1.0))
             },
         ];
-        let seller = Seller {
-            provider: "p".into(),
-            plan: true,
-            multiplier: 1.0,
-            offers: vec![
+        let seller = seller(
+            "p",
+            true,
+            1.0,
+            vec![
                 offer("glm-5.3", Some((1.4, 4.4)), None, None),
                 offer("unscored", Some((1.0, 1.0)), None, None),
             ],
-        };
+        );
         let targets = |floor| {
             let candidates = catalog(&benchmarks, &BTreeMap::new(), floor, std::slice::from_ref(&seller));
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
@@ -1351,17 +1367,17 @@ mod tests {
                 ("other".to_owned(), rating("unlisted")),
             ])
         };
-        let seller = Seller {
-            provider: "ablitron".into(),
-            plan: true,
-            multiplier: 1.0,
-            offers: vec![
+        let seller = seller(
+            "ablitron",
+            true,
+            1.0,
+            vec![
                 offer("ablitron-pro", Some((3.9, 6.5)), None, None),
                 offer("ablitron-core", Some((1.3, 3.9)), None, None),
                 offer("kimi-k3.1-pro", Some((2.0, 10.0)), None, None),
                 offer("other", Some((1.0, 1.0)), None, None),
             ],
-        };
+        );
         let sellers = std::slice::from_ref(&seller);
         let candidates = catalog(&benchmarks, &ratings(-2.0), None, sellers);
         let [pro, kimi] = candidates.as_slice() else {
@@ -1372,7 +1388,7 @@ mod tests {
             ("GLM-5.3 (Max) -2", 30.0, &Some(ReasoningEffort::Max), "ablitron-pro")
         );
         assert_eq!(
-            pro.cost.rates,
+            pro.pricing.rates(),
             Some(price((3.9, 6.5))),
             "Ablitron's price, not GLM-5.3's"
         );
@@ -1401,7 +1417,7 @@ mod tests {
         assert_eq!(targets(9.0), ["ablitron/ablitron-pro", "ablitron/kimi-k3.1-pro"]);
 
         let mut seller = seller;
-        seller.offers[0].efforts = Some(vec![ReasoningEffort::Low, ReasoningEffort::Medium]);
+        seller.offers[0].0.efforts = Some(vec![ReasoningEffort::Low, ReasoningEffort::Medium]);
         assert_eq!(
             catalog(&benchmarks, &high, None, std::slice::from_ref(&seller))[0].effort,
             Some(ReasoningEffort::Medium),
@@ -1426,11 +1442,11 @@ mod tests {
                 effort: None,
             },
         )]);
-        let seller = Seller {
-            provider: "go".into(),
-            plan: false,
-            multiplier: 1.0,
-            offers: vec![
+        let seller = seller(
+            "go",
+            false,
+            1.0,
+            vec![
                 offer(
                     "muse-spark-1.3-contributor",
                     Some((0.1, 0.2)),
@@ -1439,7 +1455,7 @@ mod tests {
                 ),
                 offer("muse-spark-1.3-free", Some((0.0, 0.0)), None, None),
             ],
-        };
+        );
         let rated = |ratings: &BTreeMap<String, Rating>, floor| {
             (catalog(&benchmarks, ratings, floor, std::slice::from_ref(&seller)).into_iter())
                 .map(|c| (c.target(), c.benchmark, c.intelligence, c.effort, c.price))
@@ -1494,7 +1510,7 @@ mod tests {
         let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
         // What a request with `tokens` of input costs, on plans without reported limits.
-        let quote = |tokens| move |c: &Candidate| c.cost.quote(tokens, &[], SystemTime::UNIX_EPOCH);
+        let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, c.answer, &[], SystemTime::UNIX_EPOCH);
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
         // What a target's provider has cached of the request, in tokens.
         let cold = |_: &Candidate| 0;
@@ -1581,7 +1597,10 @@ mod tests {
         );
 
         // Without the free models: the cheaper, the likelier.
-        let paid: Vec<Candidate> = candidates.into_iter().filter(|c| c.cost.tier != Tier::Free).collect();
+        let paid: Vec<Candidate> = candidates
+            .into_iter()
+            .filter(|c| c.pricing.tier() != Tier::Free)
+            .collect();
         // MiniMax costs 0.00062 USD, Go's Kimi 0.00167 at the same score: 1.43 doublings,
         // for a weight of 0.33. Go's MiniMax-M4 costs 0.00207: 1.74 doublings, for 0.25,
         // and 1.24 times Go's Kimi, which scores as high, for 0.91 of that. OpenRouter's

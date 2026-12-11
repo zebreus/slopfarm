@@ -25,7 +25,7 @@ In the dev shell (`nix develop --command sh -c "..."`):
 Start read-only `general-purpose` agents in parallel, one per area, so each reads its files
 fully with fresh eyes:
 
-1. `crates/core/src`: gateway, emulate, meter, pricing, budget, images, config.
+1. `crates/core/src`: gateway, emulate, meter, cost (with `cost/prices.rs`), budget, images, config.
 2. `crates/core/src`: hiding, journal, bodies, secret; and the dashboard in `crates/app`,
    CSS included.
 3. `crates/types`, `crates/upstream`, `crates/downstream`.

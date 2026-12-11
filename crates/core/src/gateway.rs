@@ -17,7 +17,7 @@ use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
 use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
-use crate::cost::Pricing;
+use crate::cost::{FetchedPrices, Prices, Pricing};
 use crate::directory::Directory;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
@@ -27,7 +27,6 @@ use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
-use crate::pricing::{FetchedPrices, Prices};
 use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::search::Searcher;
@@ -385,6 +384,11 @@ impl Gateway {
             .as_ref()
             .and_then(|(_, list)| list.iter().find(|m| m.id == model));
         provider.offer(listed.unwrap_or(&Model::new(model, "")))
+    }
+
+    /// How the requests to a target are paid.
+    fn pricing(&self, target: &Target) -> Pricing {
+        (self.prices).pricing(&target.provider, &self.offer(&target.provider, &target.model))
     }
 
     /// Names in a model's entry in the model list the input that some of its targets take.
@@ -803,7 +807,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let mut first_free: Option<Error> = None;
         while let Some(next) = targets.next() {
             let target = next.name();
-            let pricing = self.prices.pricing(&next.provider, &next.model);
+            let pricing = self.pricing(&next);
             let uncounted = self.uncounted(caller.as_deref(), &model, &next, &pricing);
             let Target {
                 provider,
@@ -989,10 +993,8 @@ impl Gateway {
     /// a budget that throttles, the request waits for its turn and gets the pace to answer
     /// at.
     async fn admit(&self, caller: Option<&Caller>, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
-        let unknown = |t: &&Target| {
-            !t.provider.dialect.publishes_prices()
-                && self.uncounted(caller, model, t, &self.prices.pricing(&t.provider, &t.model))
-        };
+        let unknown =
+            |t: &&Target| !t.provider.dialect.publishes_prices() && self.uncounted(caller, model, t, &self.pricing(t));
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }

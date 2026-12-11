@@ -520,7 +520,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `prompt_tokens`. A free model sent the field too, at 0 (seen live on 2026-12-06).
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort`, `supported_parameters` and
-  `architecture.input_modalities`; slopfarm reads all but the default. Seen on
+  `architecture.input_modalities`; slopfarm reads all but the default. Budgets count an
+  answer that reports no cost at the listed price. Seen on
   2026-12-06: defaults differ by model, such as `medium` for GPT-6.2 Sol, `high` for
   Claude Fable 5.2 and `max` for Kimi K3.1 Pro.
 - An image or audio part for a model that takes none gets 404 `No endpoints found that
@@ -594,9 +595,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   budgets for `go/*` of 2 USD per 5 hours, 5 USD per week and 10 USD per month keep to
   Go's limits. Seen again on 2026-12-06: Kimi K3.1 Pro (monthly limit 60) used 1 unit
   per USD of `list_cost`, MiniMax-M4 (limit 15) 4 units. So models differ in how much of
-  the plan a USD at API price uses, not in discounts. The routing models price a Go
-  model at its API price times 10 over its monthly limit, at the pace of the plan's
-  meters. Go Plus and Go Teams were not measured.
+  the plan a USD at API price uses, not in discounts. Budgets count an answer that reports
+  no cost at its API price times 10 over the model's monthly limit, and the routing
+  models price a Go model the same, at the pace of the plan's meters. Go Plus and Go Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
   `percent` and `resetsAt`, which slopfarm shows and skips Go at. A meter that is

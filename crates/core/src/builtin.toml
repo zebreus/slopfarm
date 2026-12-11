@@ -148,7 +148,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # subscription covers costs its share of the 10 USD a month. Without a price here, the
 # price the provider publishes counts: OpenLux's for the key, fetched every 10 minutes
 # while it is used and kept in the database, and MiniMax's and Ablitron's, which
-# slopfarm knows. A request that a
+# slopfarm knows; else the one in the provider's model list, such as OpenRouter's and
+# OpenCode's. A request that a
 # budget counts but slopfarm cannot price is refused; a target whose published price has
 # not come is skipped like one past its budget.
 # [prices]

@@ -85,7 +85,8 @@ pub struct Config {
     #[serde(default)]
     pub clients: BTreeMap<String, Client>,
     /// What models cost, by patterns of `<provider>/<model>`. They take precedence over
-    /// the prices that providers publish, which slopfarm knows for some.
+    /// the prices that providers publish, for a key, in their model lists or as slopfarm
+    /// knows them.
     #[serde(default)]
     pub prices: BTreeMap<String, Price>,
     #[serde(default)]
@@ -265,7 +266,7 @@ pub struct Model {
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
 /// that costs a fifth of the API price.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct CostMultiplier {
     /// For costs estimated from prices, when the answer reports none.

@@ -1,5 +1,6 @@
-//! Rolling budgets behind the gateway: requests are charged by price or by the cost the
-//! provider reports, times the provider's multiplier, for the model requested and for
+//! Rolling budgets behind the gateway: requests are charged by price, as configured or as
+//! the provider's model list says, or by the cost the provider reports, times the
+//! provider's multiplier, for the model requested and for
 //! the target that answered. Past a budget of the model, requests are refused or
 //! throttled; past one of a target, aliases try their next target. Also after a restart.
 
@@ -14,7 +15,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
@@ -81,6 +82,34 @@ async fn config() -> String {
         "#
     );
     config
+}
+
+/// An answer that reports no cost counts at the price in the provider's model list: on
+/// OpenCode Go, at the model's share of the plan.
+#[tokio::test]
+async fn an_answer_without_a_cost_counts_at_the_price_of_the_model_list() {
+    let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro", "type": "chat",
+        "cost": {"text": {"input": {"price": 2}, "output": {"price": 10}}}, "go": {"monthly_usage": {"go": 60}}}]});
+    let chat = |axum::Json(body): axum::Json<Value>| async move {
+        answer(
+            &body,
+            TEXT,
+            json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000}),
+        )
+    };
+    let go = Router::new()
+        .route(
+            "/inference/go/openai/v1/models",
+            get(move || async move { axum::Json(models) }),
+        )
+        .route("/inference/go/openai/v1/chat/completions", post(chat));
+    let base = serve(go).await.replace("/v1", "/inference/go/openai/v1");
+    let config = format!("[providers.go]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n");
+    let setup = Setup::new((), temp_dir(), &config).await;
+    assert_eq!(setup.complete("go/kimi-k3.1-pro", false).await.status(), StatusCode::OK);
+    // 1000 tokens at 2 and 1000 at 10 USD per million, a sixth of that on the plan.
+    let cost = setup.records().await[0].cost.unwrap();
+    assert!((cost - 0.012 / 6.0).abs() < 1e-12, "{cost}");
 }
 
 #[tokio::test]
