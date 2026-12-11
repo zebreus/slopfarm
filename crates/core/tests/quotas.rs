@@ -443,6 +443,8 @@ async fn opencode_go_shows_what_each_model_has_left() {
     assert_eq!(left[1], [("glm-5.3", 0.0, "week"), ("kimi-k3", 0.0, "week")]);
     // Without the model list, the limits stand; only what each model has left is missing.
     assert!(limits[2].windows.is_some() && left[2].is_empty());
+    // Windows that hold part of the plan's price put each account on a plan, with a pace.
+    assert!(limits.iter().all(|p| p.pace.is_some()));
 
     // Go serves its free models past its limits: those that its list prices at nothing.
     let paid = setup.chat(None, "spent/kimi-k3", false).await;
@@ -484,6 +486,7 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
         [providers.abl]
         base_url = "{room}"
         dialect = "ablitron"
+        plan = true
         cost_multiplier = {{ estimated = 0.87 }}
         [providers.spent]
         base_url = "{spent}"
@@ -509,6 +512,12 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
             ("full", vec![("5 hours", true), ("week", false), ("month", false)]),
             ("spent", vec![("5 hours", true), ("week", true), ("month", false)]),
         ]
+    );
+    let paced: Vec<_> = limits.iter().map(|p| (p.provider.as_str(), p.pace.is_some())).collect();
+    assert_eq!(
+        paced,
+        [("abl", true), ("full", false), ("spent", false)],
+        "only plans have a pace"
     );
     assert_eq!(setup.complete("uncensored", false).await.status(), StatusCode::OK);
     // A model answers again once its every used-up window resets, and an alias once one of
@@ -568,6 +577,10 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
             .collect::<Vec<_>>()
     };
     eventually(left, |left| *left == wanted).await;
+    // The plan's pace: the week, a seventh gone and 18% used, at 6/7 over 0.82, in full; the
+    // 5 hours, a fifth gone and 20% used, at 1.
+    let pace = setup.limits.status().await[0].pace.unwrap();
+    assert!((pace - 6.0 / 7.0 / 0.82).abs() < 1e-3, "{pace}");
     let costs: Vec<_> = (setup.records().await.iter())
         .filter(|r| r.status == 200)
         .map(|r| (r.cost.unwrap() * 10_000.0).round() / 10_000.0)

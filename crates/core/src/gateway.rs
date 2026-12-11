@@ -261,7 +261,7 @@ impl Gateway {
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
-        let quotas = Arc::new(Quotas::new(providers.values(), models.clone()));
+        let quotas = Arc::new(Quotas::new(providers.values().cloned().collect(), models.clone()));
         quotas.load(&store).await?;
         let cooldowns = Arc::<Cooldowns>::default();
         let lives = (config.providers.iter())
@@ -1029,11 +1029,7 @@ impl Gateway {
 
     /// The usage limits that the providers report, for the dashboard.
     pub fn limits(&self) -> Limits {
-        Limits::new(
-            self.quotas.clone(),
-            self.cooldowns.clone(),
-            self.providers.values().cloned().collect(),
-        )
+        Limits::new(self.quotas.clone(), self.cooldowns.clone())
     }
 
     /// Serves a request with one target, emulating what the target lacks; `start` begins

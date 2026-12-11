@@ -2,9 +2,9 @@
 //! web search for it with the instruments of the GenAI semantic conventions, and what each
 //! attempt cost with the instrument of their proposal for costs, which
 //! [`Trace`](crate::trace::Trace) records; and whenever metrics are collected, the
-//! budgets, the providers' limits, the points of plans' windows that requests used and the
-//! cooldowns. The instruments come from the global meter provider, which the application
-//! sets up; without one, they measure nothing.
+//! budgets, the providers' limits, the paces of plans, the points of plans' windows that
+//! requests used and the cooldowns. The instruments come from the global meter provider,
+//! which the application sets up; without one, they measure nothing.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -52,8 +52,8 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    /// The instruments, and those that read the budgets, the limits, the points of plans'
-    /// windows and the cooldowns.
+    /// The instruments, and those that read the budgets, the limits, the paces of plans, the
+    /// points of plans' windows and the cooldowns.
     pub(crate) fn new(budgets: Arc<Budgets>, quotas: Arc<Quotas>, cooldowns: Arc<Cooldowns>) -> Self {
         let meter = opentelemetry::global::meter("slopfarm");
         for (name, description, limit) in [
@@ -116,15 +116,16 @@ impl Metrics {
                 })
                 .build();
         }
+        let limits = quotas.clone();
         (meter
             .f64_observable_gauge("slopfarm.provider.limit.used")
             .with_unit("1"))
         .with_description("How much of each usage limit that a provider reports is used, as last fetched.")
         .with_callback(move |gauge| {
-            for (provider, windows) in quotas.latest() {
+            for (provider, windows) in limits.latest() {
                 for window in windows {
                     let attributes = [
-                        KeyValue::new("slopfarm.provider", provider.to_string()),
+                        KeyValue::new("slopfarm.provider", provider.name.to_string()),
                         KeyValue::new("slopfarm.window", window.name),
                     ];
                     gauge.observe(window.used, &attributes);
@@ -132,6 +133,16 @@ impl Metrics {
             }
         })
         .build();
+        (meter.f64_observable_gauge("slopfarm.plan.pace").with_unit("1"))
+            .with_description(
+                "How fast a plan's windows are used for how fast they pass, as last fetched; routing counts the plan's prices times it.",
+            )
+            .with_callback(move |gauge| {
+                for (provider, pace) in quotas.paces() {
+                    gauge.observe(pace, &[KeyValue::new("slopfarm.provider", provider.to_string())]);
+                }
+            })
+            .build();
         (meter.f64_observable_gauge("slopfarm.cooldown").with_unit("s"))
             .with_description("How long a target that failed still cools down.")
             .with_callback(move |gauge| {

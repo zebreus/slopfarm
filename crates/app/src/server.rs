@@ -408,6 +408,7 @@ impl State {
                     points: (p.points.into_iter())
                         .map(|p| (p.model, p.window, p.seen, p.expected))
                         .collect(),
+                    pace: p.pace,
                     provider: p.provider,
                 })
                 .collect(),

@@ -541,7 +541,10 @@ and with 90 % used a fifth of the way in at 8, as the plan would run out before 
 resets. The longest window counts in full. The shorter ones, which limit bursts, only
 nudge: their pace to the power of 0.1, from 0.79 to 1.26. OpenCode Go and Ablitron say
 only when their 5 hours, week and month reset, so each began as long before as it lasts,
-a month by the calendar. Budgets count what answers cost, never the pace.
+a month by the calendar. Budgets count what answers cost, never the pace. The dashboard
+shows each plan's pace with its limits, and OpenTelemetry as `slopfarm_plan_pace_ratio`.
+That is the pace of all the plan's windows; a model that fewer of them limit counts at
+the pace of those, such as MiniMax-M4 at that of the week.
 
 A request that no model has a start of cached gets a pick: one at random of the models
 that can answer, however they are paid. A model's chance falls with how far it is from the best value,
@@ -816,8 +819,8 @@ failed requests; without `kind = server`, also those that a fallback saved.
 [`grafana/slopfarm.json`](grafana/slopfarm.json) is a dashboard of all three: the
 requests, failures, tokens and cost of the time range; requests by model and status,
 times to the first token and durations; attempts by provider, tokens and costs; the
-budgets, the providers' limits, the cooldowns and the plan points seen per point
-expected; the latest and the failed requests as
+budgets, the providers' limits, the cooldowns, the paces of plans and the plan points
+seen per point expected; the latest and the failed requests as
 traces, and the logs. Import it in Grafana (Dashboards, New, Import) and pick a
 Prometheus, a Loki and a Tempo datasource, or on NixOS, provision it from the flake's
 input:
@@ -845,6 +848,7 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 | `gen_ai_client_operation_cost` | histogram | What each attempt cost in USD: as the provider reported it, or by its price at the model's share of a plan, times the provider's cost multiplier. Its `_sum` adds up the costs. |
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
+| `slopfarm_plan_pace_ratio` | gauge | How fast the windows of each plan are used for how fast they pass, by `slopfarm_provider`, as last fetched; routing counts the plan's prices times it. |
 | `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `slopfarm_provider`, `slopfarm_window` and `gen_ai_request_model`, where slopfarm sizes the windows, such as MiniMax's. |
 | `slopfarm_cooldown_seconds` | gauge | How long a `slopfarm_target` that failed still cools down. |
 

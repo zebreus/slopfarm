@@ -1,11 +1,11 @@
 //! What the gateway reports to OpenTelemetry in the terms of the GenAI conventions and of
 //! their proposals for costs and gateways: each request as a gateway and model server and
 //! each attempt as an inference client, in spans and metrics that share their attributes;
-//! the costs of attempts, and the budgets and the cooldowns when metrics are collected. The
-//! request's log line carries its trace, and a web search for the model is a tool's span
-//! in it. The Grafana dashboard queries the metrics and
-//! their attributes by their names in Prometheus. A binary of its own, since the
-//! instruments come from the global providers.
+//! the costs of attempts, and the budgets, the paces of plans and the cooldowns when metrics
+//! are collected. The request's log line carries its trace, and a web search for the model
+//! is a tool's span in it. The Grafana dashboard queries the metrics and their attributes
+//! by their names in Prometheus. A binary of its own, since the instruments come from the
+//! global providers.
 
 mod common;
 
@@ -191,9 +191,18 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
     assert!(last(SpanKind::Client).contains("gen_ai.provider.name=minimax"));
     let counted = async || setup.limits.status().await;
-    eventually(counted, |limits| limits.iter().any(|p| !p.points.is_empty())).await;
+    let limits = eventually(counted, |limits| limits.iter().any(|p| !p.points.is_empty())).await;
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
+    // The plan's pace, as the dashboard shows it; the other providers are on no plan.
+    let shown = (limits.iter().find(|p| p.provider == "plan"))
+        .and_then(|p| p.pace)
+        .unwrap();
+    let paces = points(&exported, "slopfarm.plan.pace");
+    assert!(
+        matches!(&paces[..], [(at, pace)] if at == "slopfarm.provider=plan" && (pace - shown).abs() < 1e-3),
+        "{paces:?}"
+    );
     let week = "gen_ai.request.model=MiniMax-M4 slopfarm.provider=plan slopfarm.window=week".to_owned();
     assert_eq!(points(&exported, "slopfarm.plan.points.seen"), [(week.clone(), 6.0)]);
     let expected = points(&exported, "slopfarm.plan.points.expected");

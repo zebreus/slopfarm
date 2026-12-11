@@ -1065,6 +1065,79 @@
       "id": 19
     },
     {
+      "type": "timeseries",
+      "title": "Plan pace by provider",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "interval": "2m",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "max by (slopfarm_provider) (slopfarm_plan_pace_ratio)",
+          "legendFormat": "{{slopfarm_provider}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2,
+          "min": 0.1,
+          "max": 10,
+          "noValue": "No plan",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 12,
+        "h": 8
+      },
+      "description": "How fast each plan's windows are used for how fast they pass, as last fetched: below 1 the plan would leave some of its windows unused, above 1 they run out before they reset. Routing counts the plan's prices times it.",
+      "id": 25
+    },
+    {
       "type": "bargauge",
       "title": "Plan points seen per point expected",
       "datasource": {
@@ -1123,10 +1196,10 @@
         }
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 47,
-        "w": 24,
-        "h": 6
+        "w": 12,
+        "h": 8
       },
       "description": "The points of a plan's windows that slopfarm's requests used in the time range, over those that the models' shares of the plan expect, where slopfarm sizes the windows, such as MiniMax's. Off by more than a quarter, with enough points, a share is wrong; the dashboard at /stats shows the points.",
       "id": 24
@@ -1138,7 +1211,7 @@
       "id": 20,
       "gridPos": {
         "x": 0,
-        "y": 53,
+        "y": 55,
         "w": 24,
         "h": 1
       }
@@ -1175,7 +1248,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 56,
         "w": 12,
         "h": 9
       },
@@ -1214,7 +1287,7 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 54,
+        "y": 56,
         "w": 12,
         "h": 9
       },
@@ -1246,7 +1319,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 63,
+        "y": 65,
         "w": 24,
         "h": 12
       },

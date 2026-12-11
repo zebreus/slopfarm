@@ -145,7 +145,7 @@ impl Quote {
 
 /// The pace of a plan with these windows `now`: the longest window's times the others' to
 /// the power of [`NUDGE`]; 1 where no window says when it began and resets.
-fn pace(windows: &[Window], now: SystemTime) -> f64 {
+pub(crate) fn pace(windows: &[Window], now: SystemTime) -> f64 {
     let mut paces: Vec<_> = (windows.iter())
         .filter_map(|window| {
             let (start, end) = (window.starts_at?, window.resets_at?);

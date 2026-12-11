@@ -1,11 +1,12 @@
 //! The usage limits that providers report for their keys. The gateway skips a provider
-//! whose limit for a model is used up, and the dashboard shows the limits. They are
-//! fetched again once they are a minute old, and after a provider refused a request.
-//! Where a plan publishes no allowance, such as MiniMax's, slopfarm sizes its windows from
-//! the plan's price, and reads them before and after its own requests, to compare the
-//! points that the requests used with those that the models' shares of the plan expect.
-//! Where a provider reports what each search costs but not what is left of its credit,
-//! such as Exa, slopfarm counts what it spent this month, also across restarts.
+//! whose limit for a model is used up, and the dashboard shows the limits, with the pace
+//! of each plan. They are fetched again once they are a minute old, and after a provider
+//! refused a request. Where a plan publishes no allowance, such as MiniMax's, slopfarm
+//! sizes its windows from the plan's price, and reads them before and after its own
+//! requests, to compare the points that the requests used with those that the models'
+//! shares of the plan expect. Where a provider reports what each search costs but not
+//! what is left of its credit, such as Exa, slopfarm counts what it spent this month,
+//! also across restarts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,7 @@ use slopfarm_upstream::{Dialect, Window};
 
 use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
+use crate::cost;
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
@@ -31,10 +33,11 @@ const WAIT: Duration = Duration::from_secs(10);
 /// live on 2026-12-09).
 const BOOKED: Duration = Duration::from_millis(500);
 
-/// The latest limits of each provider, by name, the model lists that state the models'
-/// shares of a plan, and the plans whose windows slopfarm sizes, watched.
+/// The providers, the latest limits of each, by name, the model lists that state the
+/// models' shares of a plan, and the plans whose windows slopfarm sizes, watched.
 #[derive(Debug)]
 pub(crate) struct Quotas {
+    providers: Vec<Arc<Provider>>,
     limits: HashMap<Arc<str>, Arc<Cache<Windows>>>,
     models: Arc<Lists<Vec<Model>>>,
     watched: HashMap<Arc<str>, Arc<Watched>>,
@@ -93,6 +96,9 @@ pub struct ProviderQuota {
     /// The points of the windows that slopfarm's requests used, by window and model, where
     /// slopfarm sizes the windows.
     pub points: Vec<PlanPoints>,
+    /// The pace of the provider's plan, which routing counts the plan's prices times; `None`
+    /// off a plan and before a fetch succeeded.
+    pub pace: Option<f64>,
     /// Why the latest fetch failed, if it did.
     pub error: Option<String>,
 }
@@ -122,9 +128,9 @@ pub struct ModelLeft {
 }
 
 impl Quotas {
-    pub(crate) fn new<'a>(providers: impl Iterator<Item = &'a Arc<Provider>>, models: Arc<Lists<Vec<Model>>>) -> Self {
+    pub(crate) fn new(providers: Vec<Arc<Provider>>, models: Arc<Lists<Vec<Model>>>) -> Self {
         let (mut limits, mut watched, mut spent) = (HashMap::new(), HashMap::new(), HashMap::new());
-        for provider in providers {
+        for provider in &providers {
             limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
             let month = Mutex::new((UNIX_EPOCH, 0.0));
             spent.insert(
@@ -146,6 +152,7 @@ impl Quotas {
             }
         }
         Self {
+            providers,
             limits,
             models,
             watched,
@@ -248,11 +255,18 @@ impl Quotas {
 
     /// The limits of each provider that reports them, as last fetched, or whose credit
     /// slopfarm counts.
-    pub(crate) fn latest(&self) -> impl Iterator<Item = (&Arc<str>, Vec<Window>)> {
-        (self.limits.iter()).filter_map(|(provider, limits)| {
+    pub(crate) fn latest(&self) -> impl Iterator<Item = (&Arc<Provider>, Vec<Window>)> {
+        (self.providers.iter()).filter_map(|provider| {
+            let limits = self.limits.get(&provider.name)?;
             let windows = limits.latest().value.and_then(|(_, windows)| windows);
-            Some((provider, self.current(provider, windows)?))
+            Some((provider, self.current(&provider.name, windows)?))
         })
+    }
+
+    /// The pace of each plan, as its windows were last fetched.
+    pub(crate) fn paces(&self) -> impl Iterator<Item = (&Arc<str>, f64)> {
+        let now = SystemTime::now();
+        (self.latest()).filter_map(move |(provider, windows)| Some((&provider.name, pace(provider, &windows, now)?)))
     }
 
     /// The points of the windows that slopfarm's requests used, of each plan whose windows
@@ -275,8 +289,8 @@ impl Quotas {
 
     /// The limits of every provider that reports them, waiting for those that have
     /// none yet.
-    async fn all(&self, providers: &[Arc<Provider>]) -> Vec<ProviderQuota> {
-        let latest = join_all(providers.iter().filter_map(|provider| {
+    async fn all(&self) -> Vec<ProviderQuota> {
+        let latest = join_all(self.providers.iter().filter_map(|provider| {
             let limits = self.limits.get(&provider.name)?;
             let fetch = |_| fetch(provider.clone());
             Some(async move { (provider, limits.wait(fetch, WAIT).await) })
@@ -305,6 +319,7 @@ impl Quotas {
             let models = (windows.as_ref()).map_or_else(Vec::new, |(_, windows)| left(provider, windows, &listed()));
             all.push(ProviderQuota {
                 provider: provider.name.to_string(),
+                pace: (windows.as_ref()).and_then(|(_, windows)| pace(provider, windows, SystemTime::now())),
                 windows,
                 models,
                 points: (self.watched.get(&provider.name)).map_or_else(Vec::new, |watched| watched.points()),
@@ -328,6 +343,14 @@ async fn fetch(provider: Arc<Provider>) -> Fetch<Windows> {
 /// The provider's limits, with what each window holds of the plan's price.
 async fn read(provider: &Provider) -> Result<Windows, slopfarm_upstream::Error> {
     provider.client.get().quota(provider.plan_price).await
+}
+
+/// The pace of the provider's plan as its windows stand `now`; `None` off a plan. A provider
+/// is on a plan with `plan = true` or a `plan_price`, or where its windows hold part of a
+/// plan's price, as OpenCode Go's do.
+fn pace(provider: &Provider, windows: &[Window], now: SystemTime) -> Option<f64> {
+    let plan = provider.plan || windows.iter().any(|window| window.holds.is_some());
+    plan.then(|| cost::pace(windows, now))
 }
 
 /// What a provider's windows leave of each model whose share of the plan the model list
@@ -519,16 +542,11 @@ fn spawn(task: impl Future<Output = ()> + Send + 'static) {
 pub struct Limits {
     quotas: Arc<Quotas>,
     cooldowns: Arc<Cooldowns>,
-    providers: Vec<Arc<Provider>>,
 }
 
 impl Limits {
-    pub(crate) fn new(quotas: Arc<Quotas>, cooldowns: Arc<Cooldowns>, providers: Vec<Arc<Provider>>) -> Self {
-        Self {
-            quotas,
-            cooldowns,
-            providers,
-        }
+    pub(crate) fn new(quotas: Arc<Quotas>, cooldowns: Arc<Cooldowns>) -> Self {
+        Self { quotas, cooldowns }
     }
 
     /// The targets that cool down after failing.
@@ -539,6 +557,6 @@ impl Limits {
     /// The limits of every provider that reports them, or whose credit slopfarm counts;
     /// fetches them in the background where they are older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
-        self.quotas.all(&self.providers).await
+        self.quotas.all().await
     }
 }

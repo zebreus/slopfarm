@@ -111,6 +111,9 @@ pub struct LimitsRow {
     /// By model and window, the points that slopfarm's requests used since it started, and
     /// those that the model's share of the plan expects; for MiniMax.
     pub points: Vec<(String, String, f64, f64)>,
+    /// The pace of its plan, which routing counts the plan's prices times; `None` off a
+    /// plan.
+    pub pace: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

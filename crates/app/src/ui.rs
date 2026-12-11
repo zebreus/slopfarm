@@ -310,7 +310,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. A plan's pace is how fast its windows are used for how fast they pass; routing counts the plan's prices times it. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
             div { class: "scroll",
                 table { class: "stacks",
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -321,6 +321,9 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                     code { "{l.provider}" }
                                     if let Some(seconds) = l.age {
                                         div { class: "muted", "{age(seconds)} ago" }
+                                    }
+                                    if let Some(pace) = l.pace {
+                                        div { class: "muted", title: "how fast its plan's windows are used for how fast they pass", "pace ×{pace:.2}" }
                                     }
                                 }
                                 td {

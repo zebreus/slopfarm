@@ -118,10 +118,12 @@ impl Dialect {
                     })
                     .collect()
             }
+            // Only the `general` group holds the text models; the others limit none of them.
             Self::MiniMax => {
                 let remains: Remains = parse(body)?;
                 remains.base_resp.check()?;
                 (remains.model_remains.into_iter())
+                    .filter(|group| group.model_name == "general")
                     .flat_map(|group| group.windows(plan_price))
                     .collect()
             }
@@ -309,44 +311,35 @@ struct Group {
 }
 
 impl Group {
-    /// Only the `general` group holds the text models; MiniMax-M4 counts toward its
-    /// week alone. Its windows hold their shares of the plan's price.
+    /// MiniMax-M4 counts toward the week alone. The windows hold their shares of the
+    /// plan's price.
     fn windows(self, plan_price: Option<f64>) -> [Window; 2] {
-        let general = self.model_name == "general";
-        let name = |window: &str| match general {
-            true => window.to_owned(),
-            false => format!("{}: {window}", self.model_name),
-        };
         let at = |millis| Some(UNIX_EPOCH + Duration::from_millis(millis));
-        let window = |name: String, remaining: f64, status: u8, (start, end), limits: Models, share: f64| Window {
-            name,
+        let window = |name: &str, remaining: f64, status: u8, (start, end), limits: Models, share: f64| Window {
+            name: name.into(),
             used: 1.0 - remaining / 100.0,
             detail: None,
             starts_at: at(start),
             resets_at: at(end),
             exhausted: status == 2,
-            holds: plan_price.filter(|_| general).map(|price| share * price),
+            holds: plan_price.map(|price| share * price),
             limits,
-        };
-        let (five_hours, week): (Models, Models) = match general {
-            true => (|model| !model.starts_with("MiniMax-M4"), |_| true),
-            false => (|_| false, |_| false),
         };
         [
             window(
-                name("5 hours"),
+                "5 hours",
                 self.current_interval_remaining_percent,
                 self.current_interval_status,
                 (self.start_time, self.end_time),
-                five_hours,
+                |model| !model.starts_with("MiniMax-M4"),
                 MINIMAX_WINDOWS[0],
             ),
             window(
-                name("week"),
+                "week",
                 self.current_weekly_remaining_percent,
                 self.current_weekly_status,
                 (self.weekly_start_time, self.weekly_end_time),
-                week,
+                |_| true,
                 MINIMAX_WINDOWS[1],
             ),
         ]
@@ -602,8 +595,14 @@ mod tests {
                 "weekly_start_time": 1_796_400_150_397_u64, "weekly_end_time": 1_797_004_950_397_u64,
                 "current_weekly_total_count": 0, "current_weekly_usage_count": 0,
                 "current_weekly_status": 2, "current_weekly_remaining_percent": 0
+            }, {
+                "model_name": "speech-hd", "start_time": 1_796_491_315_429_u64, "end_time": 1_796_509_315_429_u64,
+                "current_interval_status": 1, "current_interval_remaining_percent": 100,
+                "weekly_start_time": 1_796_400_150_397_u64, "weekly_end_time": 1_797_004_950_397_u64,
+                "current_weekly_status": 1, "current_weekly_remaining_percent": 100
             }], "base_resp": {"status_code": 0, "status_msg": "success"}}),
         );
+        // A group of other models limits none of the text models.
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
         assert_eq!(seen, [("5 hours", false), ("week", true)]);
         assert!((windows[0].used - 0.01).abs() < 1e-9);
