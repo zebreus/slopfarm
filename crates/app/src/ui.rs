@@ -606,12 +606,14 @@ fn Prices(
                     }
                 }
             }
-            p { class: "muted",
-                if !reporting.is_empty() {
-                    "{reporting.join(\", \")} report what requests cost; that counts first, else the price. "
-                }
-                if publishing {
-                    "A price that a provider publishes for its key counts at the dearest of the key's groups."
+            if !reporting.is_empty() || publishing {
+                p { class: "muted",
+                    if !reporting.is_empty() {
+                        "{reporting.join(\", \")} report what requests cost; that counts first, else the price. "
+                    }
+                    if publishing {
+                        "A price that a provider publishes for its key counts at the dearest of the key's groups."
+                    }
                 }
             }
             for (name, (estimated, reported)) in multiplied {

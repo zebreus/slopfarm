@@ -1,6 +1,6 @@
 //! Values that slopfarm fetches and keeps between fetches: the limits and price lists
-//! that providers report, their model lists, the benchmarks, and what the routing models
-//! work out from them. A value is fetched in the background once it is due, so that a
+//! that providers report, their model lists, the benchmarks, models.dev's list, and what
+//! the routing models work out from them. A value is fetched in the background once it is due, so that a
 //! caller that gives up does not stop the fetch. A failed fetch keeps the value from
 //! before, and callers can wait for the first one.
 

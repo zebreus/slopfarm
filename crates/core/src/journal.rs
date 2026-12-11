@@ -91,7 +91,8 @@ pub struct Record {
     /// The ID that the provider gave the completion.
     pub response_id: Option<String>,
     /// What the request cost in USD: the sum of its attempts' costs, each as the provider
-    /// reported it or by its price, times the provider's cost multiplier.
+    /// reported it or by its price at the model's share of a plan, times the provider's
+    /// cost multiplier.
     pub cost: Option<f64>,
     /// What it counts against the budgets of the model as requested and of the client:
     /// its cost, or for a free model that the routing model picked, its list price.
@@ -319,14 +320,8 @@ impl Store {
 
     /// The record of the completion with the given provider ID.
     pub(crate) async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                format!("SELECT {COLUMNS} FROM requests WHERE response_id = ?1 LIMIT 1"),
-                (response_id,),
-            )
-            .await?;
-        rows.next().await?.as_ref().map(record).transpose()
+        let sql = format!("SELECT {COLUMNS} FROM requests WHERE response_id = ?1 LIMIT 1");
+        Ok(all(&self.connect()?, &sql, (response_id,), record).await?.pop())
     }
 
     /// The latest records with their IDs, newest first.
@@ -367,28 +362,23 @@ impl Store {
 
     /// Totals of the records since `since`.
     pub async fn totals(&self, since: SystemTime) -> Result<Totals, turso::Error> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .query(
-                format!(
-                    "SELECT count(*), sum({FAILED}), sum(prompt_tokens), sum(completion_tokens), \
-                     avg(ttft_ms), avg(duration_ms), sum(cost) FROM requests WHERE at >= ?1"
-                ),
-                (millis(since),),
-            )
-            .await?;
-        let Some(row) = rows.next().await? else {
-            return Ok(Totals::default());
+        let sql = format!(
+            "SELECT count(*), sum({FAILED}), sum(prompt_tokens), sum(completion_tokens), \
+             avg(ttft_ms), avg(duration_ms), sum(cost) FROM requests WHERE at >= ?1"
+        );
+        let totals = |row: &Row| {
+            Ok(Totals {
+                requests: count(row, 0)?,
+                errors: count(row, 1)?,
+                prompt_tokens: count(row, 2)?,
+                completion_tokens: count(row, 3)?,
+                mean_ttft: millis_of(row, 4)?,
+                mean_duration: millis_of(row, 5)?,
+                cost: usd(row, 6)?,
+            })
         };
-        Ok(Totals {
-            requests: count(&row, 0)?,
-            errors: count(&row, 1)?,
-            prompt_tokens: count(&row, 2)?,
-            completion_tokens: count(&row, 3)?,
-            mean_ttft: millis_of(&row, 4)?,
-            mean_duration: millis_of(&row, 5)?,
-            cost: usd(&row, 6)?,
-        })
+        let rows = all(&self.connect()?, &sql, (millis(since),), totals).await?;
+        Ok(rows.into_iter().next().unwrap_or_default())
     }
 
     /// Totals per model since `since`, most used first.
@@ -633,7 +623,7 @@ fn model_totals(row: &Row) -> Result<ModelTotals, turso::Error> {
 }
 
 /// A sum or count, which is NULL when there are no rows.
-pub(crate) fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
+fn count(row: &Row, idx: usize) -> Result<u64, turso::Error> {
     Ok(row.get::<Option<i64>>(idx)?.unwrap_or(0).max(0) as u64)
 }
 
@@ -737,16 +727,8 @@ mod tests {
     use crate::bodies::Place;
 
     async fn migrations(store: &Store) -> Vec<i64> {
-        let conn = store.connect().unwrap();
-        let mut rows = conn
-            .query("SELECT version FROM migrations ORDER BY version", ())
-            .await
-            .unwrap();
-        let mut versions = Vec::new();
-        while let Some(row) = rows.next().await.unwrap() {
-            versions.push(row.get::<i64>(0).unwrap());
-        }
-        versions
+        let sql = "SELECT version FROM migrations ORDER BY version";
+        all(&store.connect().unwrap(), sql, (), |row| row.get(0)).await.unwrap()
     }
 
     #[tokio::test]

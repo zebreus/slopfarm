@@ -104,7 +104,7 @@ impl Searcher {
                     let (pages, cost) = (found.pages.len(), found.cost);
                     tracing::info!(provider = &*provider.name, pages, cost, "searched the web");
                     if let Some(usd) = cost {
-                        self.quotas.spend(&provider.name, SystemTime::now(), usd);
+                        self.quotas.spend(&provider.name, now, usd);
                     }
                     return Ok((&provider.name, found));
                 }
@@ -121,9 +121,9 @@ impl Searcher {
             }
         }
         let message = format!("no provider can search the web now; {}", reasons.join("; "));
-        let mut error =
-            Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("web_search_unavailable");
-        error.body.param = Some("web_search_options".into());
+        let mut error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message)
+            .with_code("web_search_unavailable")
+            .with_param("web_search_options");
         error.retry_after = (again.into_iter().min()).and_then(|at| at.duration_since(SystemTime::now()).ok());
         Err(error)
     }

@@ -280,8 +280,8 @@ struct Seller {
 /// The providers' models known to take 350,000 tokens that Artificial Analysis scores
 /// at least `floor` at their best setting: of the settings it measured that the provider
 /// can run, the one with the highest score, the cheaper of two. A setting runs at the nearest
-/// effort that the provider's list names, at any effort if the list names none, and at
-/// a provider that takes no effort only if it is the model's default. A rated model that
+/// effort that the provider's list names, at any effort if the list names none, and for a
+/// model that takes no effort only if it is the model's default. A rated model that
 /// Artificial Analysis does not score has the settings of the model it is rated like,
 /// with its points added; a rating that names no model adds them to the model's own.
 /// The `ratings` of the configuration replace the [`RATINGS`] of the same models.
@@ -610,6 +610,13 @@ struct Catalog {
     errors: Vec<String>,
 }
 
+impl Catalog {
+    /// The candidates of a client: with a budget, those whose cost the budget can count.
+    fn candidates(&self, budgeted: bool) -> impl Iterator<Item = &Candidate> {
+        (self.candidates.iter()).filter(move |c| !budgeted || c.countable())
+    }
+}
+
 /// A routing model as it stands.
 #[derive(Debug, Clone)]
 pub struct RecommendedStatus {
@@ -682,16 +689,9 @@ impl Recommender {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
         let (_, catalog) = self.catalog();
-        let candidates: Vec<_> = (self.candidates(&catalog, budgeted))
-            .map(|c| self.capabilities(c))
-            .collect();
+        let candidates: Vec<_> = (catalog.candidates(budgeted)).map(|c| self.capabilities(c)).collect();
         advertise(&mut model, &candidates);
         model
-    }
-
-    /// The candidates of a client: with a budget, those whose cost the budget can count.
-    fn candidates<'a>(&self, catalog: &'a Catalog, budgeted: bool) -> impl Iterator<Item = &'a Candidate> {
-        (catalog.candidates.iter()).filter(move |c| !budgeted || c.countable())
     }
 
     /// The targets to try for a request of about `tokens` of input with these starts that
@@ -707,23 +707,20 @@ impl Recommender {
     ) -> Result<Vec<Target>, Error> {
         let name = self.0.model.name();
         if tokens > MAX_INPUT_TOKENS {
-            let mut error = Error::bad_request(format!(
-                "the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}"
-            ))
-            .with_code("context_length_exceeded");
-            error.body.param = Some("messages".into());
-            return Err(error);
+            let message = format!("the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}");
+            return Err(Error::bad_request(message)
+                .with_code("context_length_exceeded")
+                .with_param("messages"));
         }
         self.0.tokens.store(tokens, Atomic::Relaxed);
         let (_, catalog) = self.catalog();
-        let mut candidates: Vec<_> = self.candidates(&catalog, budgeted).collect();
+        let mut candidates: Vec<_> = catalog.candidates(budgeted).collect();
         // A request goes only to the models that can serve it, such as one with images to
         // those that take images, even where another has its start cached.
         retain_serving(&mut candidates, |c| self.capabilities(c), request, stream).map_err(|feature| {
-            let mut error =
-                Error::bad_request(format!("no model for {name} takes {feature}")).with_code("unsupported_feature");
-            error.body.param = Some(feature.to_string());
-            error
+            Error::bad_request(format!("no model for {name} takes {feature}"))
+                .with_code("unsupported_feature")
+                .with_param(feature)
         })?;
         let now = SystemTime::now();
         let ranked = rank(
@@ -915,11 +912,10 @@ impl Recommender {
         let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
         let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
             .map(|(provider, models)| {
-                let efforts = (provider.client.get().capabilities()).supports(Feature::ReasoningEffort);
                 let offers = models.iter().filter_map(|model| {
                     let mut offer = provider.offer(model);
-                    // A provider that takes no effort runs every model at its default.
-                    if !efforts {
+                    // A model that takes no effort runs at its default.
+                    if !provider.capabilities(&offer.lacks).supports(Feature::ReasoningEffort) {
                         offer.efforts = Some(Vec::new());
                     }
                     let pricing = prices.pricing(provider, &offer);

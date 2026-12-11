@@ -11,11 +11,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use slopfarm_upstream::Client;
+use slopfarm_types::Model;
+use slopfarm_upstream::{Client, Offer};
+
+use turso::Row;
 
 use crate::cache::{Cache, Fetch, Latest};
 use crate::gateway::Provider;
-use crate::journal::{Store, millis, time};
+use crate::journal::{Store, all, millis, time};
 
 /// How long a list counts as current.
 const CURRENT: Duration = Duration::from_secs(600);
@@ -45,16 +48,9 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         providers: impl Iterator<Item = &'a Arc<Provider>>,
         store: Store,
     ) -> Self {
-        let mut stored = store.lists::<T>(table).await.unwrap_or_else(|error| {
-            tracing::warn!(%error, table, "cannot read the stored lists");
-            HashMap::new()
-        });
+        let mut stored = store.lists::<T>(table).await;
         let lists = providers
-            .map(|provider| {
-                let list = stored.remove(&*provider.name).map(|(at, list)| (at, Arc::new(list)));
-                let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + CURRENT);
-                (provider.name.clone(), Cache::new(list, due))
-            })
+            .map(|provider| (provider.name.clone(), cache(stored.remove(&*provider.name), CURRENT)))
             .collect();
         Self {
             table,
@@ -86,14 +82,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         let (table, store, name) = (self.table, self.store.clone(), provider.name.clone());
         async move {
             let fetched = fetching.await.map_err(|e| e.to_string());
-            match &fetched {
-                Ok(list) => {
-                    if let Err(error) = store.save_list(table, &name, SystemTime::now(), list).await {
-                        tracing::warn!(%error, provider = &*name, table, "cannot store the list");
-                    }
-                }
-                Err(error) => tracing::warn!(%error, provider = &*name, table, "cannot fetch the list"),
-            }
+            keep(&store, table, &name, &fetched).await;
             Fetch {
                 next: if fetched.is_ok() { CURRENT } else { RETRY },
                 value: fetched.map(Arc::new),
@@ -118,23 +107,54 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
     }
 }
 
+impl Lists<Vec<Model>> {
+    /// What the provider's model list says of a model, as fetched last, with what the
+    /// configuration says of it; fetches the list in the background when it is due.
+    pub(crate) fn offer(&self, provider: &Provider, model: &str) -> Offer {
+        let latest = self.get(provider).value;
+        let listed = latest
+            .as_ref()
+            .and_then(|(_, list)| list.iter().find(|m| m.id == model));
+        provider.offer(listed.unwrap_or(&Model::new(model, "")))
+    }
+}
+
+/// The cache of a list that the store kept, if it did, due once the list is `current` old.
+pub(crate) fn cache<T: Send + Sync + 'static>(kept: Option<(SystemTime, T)>, current: Duration) -> Arc<Cache<Arc<T>>> {
+    let list = kept.map(|(at, list)| (at, Arc::new(list)));
+    let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + current);
+    Cache::new(list, due)
+}
+
+/// Stores a fetched list in `table` as `name`'s, in place of the one before; warns where
+/// the fetch or the store failed.
+pub(crate) async fn keep<T: Serialize>(store: &Store, table: &str, name: &str, fetched: &Result<T, String>) {
+    let stored = match fetched {
+        Ok(list) => store.save_list(table, name, SystemTime::now(), list).await,
+        Err(error) => return tracing::warn!(%error, table, list = name, "cannot fetch the list"),
+    };
+    if let Err(error) = stored {
+        tracing::warn!(%error, table, list = name, "cannot store the list");
+    }
+}
+
 /// The tables of the lists: `model_lists` and `price_lists` by provider, `directories` by
 /// source.
 impl Store {
     /// The lists in `table` by provider or source, as stored last, with when each was
-    /// fetched.
-    pub(crate) async fn lists<T: DeserializeOwned>(
-        &self,
-        table: &str,
-    ) -> Result<HashMap<String, (SystemTime, T)>, turso::Error> {
-        let mut rows = self.connect()?.query(&format!("SELECT * FROM {table}"), ()).await?;
-        let mut lists = HashMap::new();
-        while let Some(row) = rows.next().await? {
+    /// fetched; none if they cannot be read.
+    pub(crate) async fn lists<T: DeserializeOwned>(&self, table: &str) -> HashMap<String, (SystemTime, T)> {
+        let list = |row: &Row| {
             let list = serde_json::from_str(&row.get::<String>(2)?)
                 .map_err(|e| turso::Error::Error(format!("a list stored in {table} is not valid: {e}")))?;
-            lists.insert(row.get(0)?, (time(row.get(1)?), list));
-        }
-        Ok(lists)
+            Ok((row.get(0)?, (time(row.get(1)?), list)))
+        };
+        let sql = format!("SELECT * FROM {table}");
+        let lists = async { all(&self.connect()?, &sql, (), list).await };
+        lists.await.map(HashMap::from_iter).unwrap_or_else(|error| {
+            tracing::warn!(%error, table, "cannot read the stored lists");
+            HashMap::new()
+        })
     }
 
     /// Stores the list of a provider or source in `table`, fetched at `fetched`, in place of

@@ -605,21 +605,21 @@ and the provider can run, the one with the highest score, the cheaper of two. Se
 that the latest list dropped count only for a model that it no longer lists. Artificial
 Analysis names the effort of a setting, such as `Gemini 4 Argon (High)`; a name without
 one is the model's default, `Non-reasoning` is the effort `none`, and a setting no
-request can ask for, such as `Reasoning`, does not count. A provider takes the efforts
-its model list names, every effort if it names none, and only the default if it lacks
-`reasoning_effort`. A setting runs at the nearest effort that its provider takes, the
-lower of two, and still counts at its score, such as Muse Spark 1.3's `max` at OpenCode
-Go's `xhigh`. A request without an effort runs at the best setting: slopfarm sends its
-effort as `reasoning_effort`, and none for the default. On models paid by use, the
-best setting is often the highest effort, which costs more per task and takes longer to
-the first token than the provider's default. A consumer's effort, as `reasoning_effort`,
-OpenRouter's `reasoning.effort`, or `none` where `reasoning`, `thinking` or
-`enable_thinking` turn reasoning off, is sent in its place, or the nearest effort that
-the provider lists, the lower of two. The model still counts at its best setting, since
-the effort barely changes the order of models. The `slopfarm-ignored` header names
-`reasoning_effort` when the consumer asked for an effort that is not the one sent, or
-that the provider left out, and for a budget of thinking tokens, which slopfarm leaves
-out.
+request can ask for, such as `Reasoning`, does not count. A model takes the efforts
+its provider's model list names, every effort if it names none, and only its default if
+it or its provider lacks `reasoning_effort`. A setting runs at the nearest effort that
+its provider takes, the lower of two, and still counts at its score, such as Muse Spark
+1.3's `max` at OpenCode Go's `xhigh`. A request without an effort runs at the best
+setting: slopfarm sends its effort as `reasoning_effort`, and none for the default. On
+models paid by use, the best setting is often the highest effort, which costs more per
+task and takes longer to the first token than the provider's default. A consumer's
+effort, as `reasoning_effort`, OpenRouter's `reasoning.effort`, or `none` where
+`reasoning`, `thinking` or `enable_thinking` turn reasoning off, is sent in its place,
+or the nearest effort that the provider lists, the lower of two. The model still counts
+at its best setting, since the effort barely changes the order of models. The
+`slopfarm-ignored` header names `reasoning_effort` when the consumer asked for an effort
+that is not the one sent, or that the provider left out, and for a budget of thinking
+tokens, which slopfarm leaves out.
 
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
@@ -842,7 +842,7 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 | `gen_ai_client_inference_usage_cache_read_input_tokens_total`, `gen_ai_client_inference_usage_cache_write_input_tokens_total`, `gen_ai_client_inference_usage_reasoning_output_tokens_total` | counter | The parts of them read from the cache, written to it, and spent on reasoning. |
 | `gen_ai_client_inference_operation_input_tokens`, `gen_ai_client_inference_operation_output_tokens` | histogram | The input and output tokens of each answer. |
 | `gen_ai_execute_tool_duration_seconds` | histogram | Each web search that slopfarm ran for a request. |
-| `gen_ai_client_operation_cost` | histogram | What each attempt cost in USD: as the provider reported it, or by its price, times the provider's cost multiplier. Its `_sum` adds up the costs. |
+| `gen_ai_client_operation_cost` | histogram | What each attempt cost in USD: as the provider reported it, or by its price at the model's share of a plan, times the provider's cost multiplier. Its `_sum` adds up the costs. |
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
 | `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `slopfarm_provider`, `slopfarm_window` and `gen_ai_request_model`, where slopfarm sizes the windows, such as MiniMax's. |

@@ -9,10 +9,11 @@ use hyper::body::{Body, Incoming};
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, Sleep};
 
+use crate::Error;
 use crate::error::error_body;
+use crate::normalize::Normalize;
 use crate::sse::{Decoder, Event};
 use crate::tape::Track;
-use crate::{Error, Normalize};
 
 /// The chunks of a streamed response, decoded as soon as their bytes arrive.
 ///

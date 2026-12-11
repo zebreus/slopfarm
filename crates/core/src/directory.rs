@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use ruzstd::decoding::StreamingDecoder;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use slopfarm_upstream::Web;
 use crate::benchmarks::OFTEN;
 use crate::cache::{Cache, Fetch};
 use crate::journal::Store;
+use crate::lists::{cache, keep};
 
 /// Where models.dev publishes the list.
 const URL: &str = "https://models.dev/api.json";
@@ -95,17 +96,12 @@ impl Directory {
     /// The list that the database keeps, fetched from `url`, else from models.dev, when it
     /// is due.
     pub(crate) async fn new(url: Option<&str>, store: Store) -> Self {
-        let mut kept = store.lists::<Providers>(TABLE).await.unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot read the kept directory");
-            Default::default()
-        });
-        let list = kept.remove(SOURCE).map(|(at, list)| (at, Arc::new(list)));
-        let due = list.as_ref().map_or(UNIX_EPOCH, |(at, _)| *at + OFTEN);
+        let list = cache(store.lists::<Providers>(TABLE).await.remove(SOURCE), OFTEN);
         Self(Arc::new(Source {
             url: url.unwrap_or(URL).to_owned(),
             web: Web::default(),
             store,
-            list: Cache::new(list, due),
+            list,
         }))
     }
 
@@ -131,14 +127,7 @@ impl Source {
     /// Fetches the list and keeps it.
     async fn refresh(self: Arc<Self>) -> Fetch<Arc<Providers>> {
         let fetched = self.fetch().await;
-        match &fetched {
-            Ok(providers) => {
-                if let Err(error) = self.store.save_list(TABLE, SOURCE, SystemTime::now(), providers).await {
-                    tracing::warn!(%error, "cannot keep the directory");
-                }
-            }
-            Err(error) => tracing::warn!(%error, "cannot fetch the directory"),
-        }
+        keep(&self.store, TABLE, SOURCE, &fetched).await;
         Fetch {
             value: fetched.map(Arc::new),
             next: OFTEN,

@@ -5,12 +5,13 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use slopfarm_types::{
-    ChatRequest, CompletionRequest, Content, ContentPart, Endpoint, Modality, NamedToolChoice, ResponseFormat, Role,
-    Tool, ToolChoice, ToolChoiceMode,
+    ChatRequest, CompletionRequest, Content, ContentPart, Endpoint, Message, Modality, NamedToolChoice, ResponseFormat,
+    Role, Tool, ToolChoice, ToolChoiceMode,
 };
 
+use crate::Dialect;
 use crate::dialect::stable_hash;
-use crate::{Dialect, Normalize};
+use crate::normalize::Normalize;
 
 /// A part of the OpenAI API that an endpoint may lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -224,7 +225,7 @@ impl Wire for ChatRequest {
                 || all_parts().any(|part| part.prompt_cache_breakpoint().is_some()),
         );
         uses(EndUserIds, self.user.is_some() || self.safety_identifier.is_some());
-        uses(Metadata, self.metadata.as_ref().is_some_and(|m| !m.is_empty()));
+        uses(Metadata, self.metadata.is_some());
         uses(Store, self.store == Some(true));
         uses(Moderation, self.moderation.is_some());
         uses(WebSearch, self.web_search_options.is_some());
@@ -244,7 +245,11 @@ impl Wire for ChatRequest {
         uses(ToolChoice, self.tool_choice.is_some());
         uses(AllowedTools, allows_tools(self.tool_choice.as_ref()));
         uses(ParallelToolCalls, self.parallel_tool_calls.is_some());
-        uses(Functions, self.functions.is_some() || self.function_call.is_some());
+        let called = |m: &Message| m.function_call.is_some() || m.role == Role::Function;
+        uses(
+            Functions,
+            self.functions.is_some() || self.function_call.is_some() || self.messages.iter().any(called),
+        );
         uses(Images, all_parts().any(|p| matches!(p, ContentPart::ImageUrl { .. })));
         let remote = |p: &ContentPart| matches!(p, ContentPart::ImageUrl { image_url, .. } if !image_url.url.starts_with("data:"));
         uses(RemoteImages, all_parts().any(remote));

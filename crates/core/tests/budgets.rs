@@ -1,8 +1,8 @@
 //! Rolling budgets behind the gateway: requests are charged by price, as configured or as
 //! the provider's model list says, or by the cost the provider reports, times the
-//! provider's multiplier, for the model requested and for
-//! the target that answered. Past a budget of the model, requests are refused or
-//! throttled; past one of a target, aliases try their next target. Also after a restart.
+//! provider's multiplier, for the model requested, the target that answered and the
+//! client. Past a budget of the model or the client, requests are refused or throttled;
+//! past one of a target, aliases try their next target. Also after a restart.
 
 mod common;
 
@@ -506,7 +506,7 @@ async fn streamed_copies_that_finished_count_when_another_fails() {
     for (model, stream) in [("streaming/m", true), ("assembled/m", false)] {
         let request =
             json!({"model": model, "n": 2, "stream": stream, "messages": [{"role": "user", "content": "hi"}]});
-        let body = common::text(setup.post(None, &request).await).await;
+        let body = text(setup.post(None, &request).await).await;
         assert!(body.contains("overloaded"), "{body}");
     }
     let costs: Vec<_> = setup.records().await.iter().map(|r| r.cost).collect();

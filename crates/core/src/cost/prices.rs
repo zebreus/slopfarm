@@ -22,7 +22,7 @@ static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
 /// What a request to a model counts against its provider's plan, in USD of the plan per
 /// USD of its API price, where the provider publishes no allowance: the share that its
 /// dialect knows.
-pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
+fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
     let shares = provider.dialect.plan_shares();
     let share = shares.iter().find(|(name, _)| *name == model);
     share.map(|(_, share)| *share).filter(|_| provider.plan)

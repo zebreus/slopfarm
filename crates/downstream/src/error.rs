@@ -57,6 +57,12 @@ impl Error {
         self.body.code = Some(code.into());
         self
     }
+
+    /// The error with the parameter of the request that it is about.
+    pub fn with_param(mut self, param: impl std::fmt::Display) -> Self {
+        self.body.param = Some(param.to_string());
+        self
+    }
 }
 
 impl std::fmt::Display for Error {

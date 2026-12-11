@@ -180,10 +180,16 @@ pub(crate) fn retain_serving<T, E: Emulate>(
     }
 }
 
-/// Leaves out a hint that the provider lacks.
-fn drop_hint(capabilities: &Capabilities, plan: &mut Plan, feature: Feature, present: bool, clear: impl FnOnce()) {
-    if present && !capabilities.supports(feature) {
-        clear();
+/// Leaves out a hint that the request uses and the provider lacks.
+fn drop_hint<R: Wire>(
+    request: &mut R,
+    capabilities: &Capabilities,
+    plan: &mut Plan,
+    feature: Feature,
+    clear: fn(&mut R),
+) {
+    if !capabilities.supports(feature) && request.features().contains(&feature) {
+        clear(request);
         plan.ignored.push(feature);
     }
 }
@@ -244,9 +250,10 @@ impl Emulate for ChatRequest {
         if lacks(ParallelToolCalls) {
             plan.single_tool_call = self.parallel_tool_calls.take() == Some(false);
         }
-        if lacks(Functions) && (self.functions.is_some() || self.function_call.is_some()) {
+        if lacks(Functions) && self.features().contains(&Functions) {
+            // Answers call functions again only where the request offers them.
+            plan.functions = self.functions.is_some() || self.function_call.is_some();
             functions_to_tools(self);
-            plan.functions = true;
         }
         if lacks(AllowedTools) {
             allow_tools(self);
@@ -277,10 +284,7 @@ impl Emulate for ChatRequest {
             self.max_completion_tokens = Some(self.max_completion_tokens.map_or(max, |m| m.min(max)));
         }
         // Before text parts are flattened, which keeps parts with a breakpoint.
-        let caching = self.features().contains(&PromptCaching);
-        drop_hint(capabilities, plan, PromptCaching, caching, || {
-            without_prompt_caching(self)
-        });
+        drop_hint(self, capabilities, plan, PromptCaching, without_prompt_caching);
         for message in &mut self.messages {
             if lacks(DeveloperRole) && message.role == Role::Developer {
                 message.role = Role::System;
@@ -290,36 +294,18 @@ impl Emulate for ChatRequest {
             }
         }
 
-        let (s, p) = (&mut *self, &mut *plan);
-        drop_hint(capabilities, p, Seed, s.seed.is_some(), || s.seed = None);
-        let penalties = s.frequency_penalty.is_some() || s.presence_penalty.is_some();
-        drop_hint(capabilities, p, Penalties, penalties, || {
-            (s.frequency_penalty, s.presence_penalty) = (None, None)
-        });
-        let sampling = s.temperature.is_some() || s.top_p.is_some();
-        drop_hint(capabilities, p, Sampling, sampling, || {
-            (s.temperature, s.top_p) = (None, None)
-        });
-        drop_hint(capabilities, p, ReasoningEffort, s.reasoning_effort.is_some(), || {
-            s.reasoning_effort = None
-        });
-        drop_hint(capabilities, p, Verbosity, s.verbosity.is_some(), || s.verbosity = None);
-        drop_hint(capabilities, p, ServiceTier, s.service_tier.is_some(), || {
-            s.service_tier = None
-        });
+        let mut hint = |feature, clear| drop_hint(self, capabilities, plan, feature, clear);
+        hint(Seed, |s| s.seed = None);
+        hint(Penalties, |s| (s.frequency_penalty, s.presence_penalty) = (None, None));
+        hint(Sampling, |s| (s.temperature, s.top_p) = (None, None));
+        hint(ReasoningEffort, |s| s.reasoning_effort = None);
+        hint(Verbosity, |s| s.verbosity = None);
+        hint(ServiceTier, |s| s.service_tier = None);
         // Predicted output only makes answers faster.
-        drop_hint(capabilities, p, Prediction, s.prediction.is_some(), || {
-            s.prediction = None
-        });
-        let users = s.user.is_some() || s.safety_identifier.is_some();
-        drop_hint(capabilities, p, EndUserIds, users, || {
-            (s.user, s.safety_identifier) = (None, None)
-        });
-        drop_hint(capabilities, p, Metadata, s.metadata.is_some(), || s.metadata = None);
-        let names = s.messages.iter().any(|m| m.name.is_some());
-        drop_hint(capabilities, p, MessageNames, names, || {
-            s.messages.iter_mut().for_each(|m| m.name = None)
-        });
+        hint(Prediction, |s| s.prediction = None);
+        hint(EndUserIds, |s| (s.user, s.safety_identifier) = (None, None));
+        hint(Metadata, |s| s.metadata = None);
+        hint(MessageNames, |s| s.messages.iter_mut().for_each(|m| m.name = None));
     }
 }
 
@@ -433,17 +419,11 @@ impl Emulate for CompletionRequest {
         if lacks(Stop) {
             plan.stops = stop_list(self.stop.take());
         }
-        let (s, p) = (&mut *self, &mut *plan);
-        drop_hint(capabilities, p, Seed, s.seed.is_some(), || s.seed = None);
-        let penalties = s.frequency_penalty.is_some() || s.presence_penalty.is_some();
-        drop_hint(capabilities, p, Penalties, penalties, || {
-            (s.frequency_penalty, s.presence_penalty) = (None, None)
-        });
-        let sampling = s.temperature.is_some() || s.top_p.is_some();
-        drop_hint(capabilities, p, Sampling, sampling, || {
-            (s.temperature, s.top_p) = (None, None)
-        });
-        drop_hint(capabilities, p, EndUserIds, s.user.is_some(), || s.user = None);
+        let mut hint = |feature, clear| drop_hint(self, capabilities, plan, feature, clear);
+        hint(Seed, |s| s.seed = None);
+        hint(Penalties, |s| (s.frequency_penalty, s.presence_penalty) = (None, None));
+        hint(Sampling, |s| (s.temperature, s.top_p) = (None, None));
+        hint(EndUserIds, |s| s.user = None);
     }
 }
 
@@ -1109,6 +1089,35 @@ mod tests {
             super::plan(&request, &Capabilities::without([ContentParts, PromptCaching]), false).unwrap();
         assert_eq!(adapted.unwrap().messages[0].content, Some(Content::Text("hi".into())));
         assert_eq!(plan.ignored, [PromptCaching]);
+    }
+
+    /// Metadata, even empty, goes only to a provider that takes it.
+    #[test]
+    fn metadata_goes_only_where_it_is_taken() {
+        let request: ChatRequest = serde_json::from_value(
+            json!({"model": "m", "metadata": {}, "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .unwrap();
+        let (adapted, plan) = super::plan(&request, &Capabilities::without([Feature::Metadata]), false).unwrap();
+        assert_eq!(adapted.unwrap().metadata, None);
+        assert_eq!(plan.ignored, [Feature::Metadata]);
+    }
+
+    /// Calls of functions in the history go to a provider without functions as tool calls,
+    /// also where the request offers no functions.
+    #[test]
+    fn function_calls_in_the_history_become_tool_calls() {
+        let request: ChatRequest = serde_json::from_value(json!({"model": "m", "messages": [
+            {"role": "assistant", "content": null, "function_call": {"name": "f", "arguments": "{}"}},
+            {"role": "function", "name": "f", "content": "42"},
+            {"role": "user", "content": "and?"}
+        ]}))
+        .unwrap();
+        let (adapted, plan) = super::plan(&request, &Capabilities::without([Feature::Functions]), false).unwrap();
+        let adapted = serde_json::to_value(adapted.unwrap()).unwrap();
+        assert_eq!(adapted["messages"][0]["tool_calls"][0]["id"], "call_function_0");
+        assert_eq!(adapted["messages"][1]["role"], "tool");
+        assert!(!plan.functions, "answers keep their tool calls");
     }
 
     #[test]

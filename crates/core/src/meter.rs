@@ -182,7 +182,7 @@ impl Ticket {
     /// request whose other copy failed.
     pub(crate) fn lose(&mut self, usage: &Usage) {
         if let Some(watching) = &mut self.watching {
-            watching.usd += self.pricing.price.map_or(0.0, |price| price.estimate(usage));
+            watching.usd += self.pricing.estimate(usage).unwrap_or_default();
         }
         let (cost, charged) = self.costs(usage);
         if let Some(attempt) = self.trail.attempts.last_mut() {
@@ -202,7 +202,7 @@ impl Ticket {
 
     fn usage(&mut self, usage: &mut Usage) {
         if let Some(watching) = &mut self.watching {
-            watching.usd = self.pricing.price.map_or(0.0, |price| price.estimate(usage));
+            watching.usd = self.pricing.estimate(usage).unwrap_or_default();
         }
         let (cost, charged) = self.costs(usage);
         if let Some(record) = &mut self.record {

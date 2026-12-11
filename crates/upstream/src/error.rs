@@ -7,7 +7,8 @@ use slopfarm_types::ErrorBody;
 /// Why a request to an upstream endpoint failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid client configuration: {0}")]
+    /// What the client was given cannot work, such as a URL; the message says what.
+    #[error("{0}")]
     Config(String),
     #[error("cannot reach the upstream endpoint: {}", chain(.0))]
     Request(hyper_util::client::legacy::Error),

@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::{get, post};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
-use slopfarm_upstream::{Client, Dialect, Error, Exchange, Tape, Web};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, Tape, Web};
 use tokio::sync::mpsc;
 
 use common::{chat, chunk, connect, event_stream, request, serve, sse};
@@ -431,5 +431,60 @@ fn invalid_configuration() {
             .unwrap()
             .api_key("bad\nkey")
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn stored_completions_pass_through() {
+    let client = connect(Router::new().route(
+        "/v1/chat/completions/{*rest}",
+        any(|method: Method, uri: axum::http::Uri, body: Bytes| async move {
+            axum::Json(
+                json!({"method": method.as_str(), "uri": uri.to_string(), "body": String::from_utf8_lossy(&body)}),
+            )
+        }),
+    ))
+    .await;
+    let answer = client
+        .stored(Method::GET, "/chatcmpl-1/messages?limit=2", Bytes::new())
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["uri"], "/v1/chat/completions/chatcmpl-1/messages?limit=2");
+    let answer = client
+        .stored(Method::POST, "/chatcmpl-1", Bytes::from(r#"{"metadata":{}}"#))
+        .await
+        .unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(
+        (answer["method"].as_str(), answer["body"].as_str()),
+        (Some("POST"), Some(r#"{"metadata":{}}"#))
+    );
+}
+
+#[tokio::test]
+async fn what_the_provider_lacks_is_refused_before_sending() {
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counter = hits.clone();
+    let client = connect(chat(post(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async { "{}" }
+    })))
+    .await;
+    let client = client.with_capabilities(Capabilities::without([Feature::Logprobs, Feature::Streaming]));
+    let mut asking = request();
+    asking.logprobs = Some(true);
+    assert!(matches!(
+        client.send(&mut asking).await,
+        Err(Error::Unsupported(Feature::Logprobs))
+    ));
+    assert!(matches!(
+        client.stream(&mut request()).await,
+        Err(Error::Unsupported(Feature::Streaming))
+    ));
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing reached the provider"
     );
 }

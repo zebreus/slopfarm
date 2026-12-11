@@ -7,11 +7,11 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Bytes;
 use axum::http::StatusCode;
-use axum::routing::{any, post};
+use axum::routing::post;
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::json;
 use slopfarm_types::{FinishReason, Role};
-use slopfarm_upstream::{Error, Method};
+use slopfarm_upstream::Error;
 
 use common::{chat, chunk, connect, event_stream, request, sse};
 
@@ -245,62 +245,4 @@ async fn refusals_stream_as_typed_deltas() {
         Some("I can't help with that.")
     );
     assert_eq!(chunks[2].choices[0].finish_reason, Some(FinishReason::ContentFilter));
-}
-
-#[tokio::test]
-async fn stored_completions_pass_through() {
-    let client = connect(Router::new().route(
-        "/v1/chat/completions/{*rest}",
-        any(
-            |method: axum::http::Method, uri: axum::http::Uri, body: Bytes| async move {
-                axum::Json(
-                    json!({"method": method.as_str(), "uri": uri.to_string(), "body": String::from_utf8_lossy(&body)}),
-                )
-            },
-        ),
-    ))
-    .await;
-    let answer = client
-        .stored(Method::GET, "/chatcmpl-1/messages?limit=2", Bytes::new())
-        .await
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(answer["uri"], "/v1/chat/completions/chatcmpl-1/messages?limit=2");
-    let answer = client
-        .stored(Method::POST, "/chatcmpl-1", Bytes::from(r#"{"metadata":{}}"#))
-        .await
-        .unwrap();
-    let answer: Value = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(
-        (answer["method"].as_str(), answer["body"].as_str()),
-        (Some("POST"), Some(r#"{"metadata":{}}"#))
-    );
-}
-
-#[tokio::test]
-async fn what_the_provider_lacks_is_refused_before_sending() {
-    let hits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let counter = hits.clone();
-    let client = connect(chat(post(move || {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        async { "{}" }
-    })))
-    .await;
-    use slopfarm_upstream::{Capabilities, Feature};
-    let client = client.with_capabilities(Capabilities::without([Feature::Logprobs, Feature::Streaming]));
-    let mut asking = request();
-    asking.logprobs = Some(true);
-    assert!(matches!(
-        client.send(&mut asking).await,
-        Err(Error::Unsupported(Feature::Logprobs))
-    ));
-    assert!(matches!(
-        client.stream(&mut request()).await,
-        Err(Error::Unsupported(Feature::Streaming))
-    ));
-    assert_eq!(
-        hits.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "nothing reached the provider"
-    );
 }

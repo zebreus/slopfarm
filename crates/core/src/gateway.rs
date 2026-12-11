@@ -21,7 +21,7 @@ use crate::cost::{FetchedPrices, Prices, Pricing};
 use crate::directory::Directory;
 use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
-use crate::images::{MAX_TOTAL, inline, remote};
+use crate::images;
 use crate::journal::{Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
@@ -371,24 +371,14 @@ impl Gateway {
     fn targets(&self, model: &str) -> Result<Vec<Target>, Error> {
         let mut targets = self.route(model)?;
         for target in &mut targets {
-            target.lacks = self.offer(&target.provider, &target.model).lacks;
+            target.lacks = self.models.offer(&target.provider, &target.model).lacks;
         }
         Ok(targets)
     }
 
-    /// What a provider's model list says about its model, with what the configuration
-    /// says of it.
-    fn offer(&self, provider: &Provider, model: &str) -> Offer {
-        let latest = self.models.get(provider).value;
-        let listed = latest
-            .as_ref()
-            .and_then(|(_, list)| list.iter().find(|m| m.id == model));
-        provider.offer(listed.unwrap_or(&Model::new(model, "")))
-    }
-
     /// How the requests to a target are paid.
     fn pricing(&self, target: &Target) -> Pricing {
-        (self.prices).pricing(&target.provider, &self.offer(&target.provider, &target.model))
+        (self.prices).pricing(&target.provider, &self.models.offer(&target.provider, &target.model))
     }
 
     /// Names in a model's entry in the model list the input that some of its targets take.
@@ -659,11 +649,6 @@ pub(crate) fn internal(message: String) -> Error {
     Error::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
 }
 
-/// The error for an image that slopfarm could not fetch.
-fn invalid_image(url: &str, reason: &str) -> Error {
-    Error::bad_request(format!("could not fetch the image {url}: {reason}")).with_code("invalid_image_url")
-}
-
 /// Whether the consumer got the request wrong, so that every provider would refuse it.
 pub(crate) fn wrong(error: &Error) -> bool {
     matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking(error)
@@ -677,12 +662,11 @@ pub(crate) fn lacking(error: &Error) -> bool {
 /// The error for a feature that a model lacks and slopfarm cannot emulate, for the
 /// model as the message names it, such as `the model openrouter/x`.
 fn unsupported(model: &str, feature: Feature) -> Error {
-    let mut error = Error::bad_request(format!(
+    Error::bad_request(format!(
         "{model} does not support {feature}, and slopfarm cannot emulate it"
     ))
-    .with_code("unsupported_feature");
-    error.body.param = Some(feature.to_string());
-    error
+    .with_code("unsupported_feature")
+    .with_param(feature)
 }
 
 /// What a message may carry besides text, as model lists name it. slopfarm cannot emulate
@@ -751,9 +735,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let prepared = async {
             permit(caller.as_ref(), &model)?;
             if request.choices() > MAX_CHOICES {
-                let mut error = Error::bad_request(format!("`n` may be at most {MAX_CHOICES}"));
-                error.body.param = Some("n".into());
-                return Err(error);
+                return Err(Error::bad_request(format!("`n` may be at most {MAX_CHOICES}")).with_param("n"));
             }
             // Where a provider searches the web, slopfarm searches itself, the same for
             // every model, so that no model is asked to.
@@ -779,8 +761,13 @@ impl<E: Emulate> Generate<E> for Gateway {
                     (targets, None)
                 }
             };
-            let (pace, hidden) = self.prepare(caller.as_deref(), &model, &targets, &mut request).await?;
-            // The secrets are hidden by now, so that none reaches a search provider.
+            let pace = self.admit(caller.as_deref(), &model, &targets).await?;
+            // Secrets never reach a provider, nor a search provider; the answer gets them back.
+            let hidden = match &self.secrets {
+                Some(secrets) => (secrets.hide(&mut request))
+                    .map_err(|e| internal(format!("cannot hide the secrets of the request: {e}")))?,
+                None => Hidden::default(),
+            };
             if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {
                 let started = SystemTime::now();
                 let searched = searcher.answer(chat, options).await;
@@ -945,26 +932,6 @@ impl<E: Emulate> Generate<E> for Gateway {
 }
 
 impl Gateway {
-    /// Readies a request for its providers: admits it under its budgets, which may mean
-    /// waiting for a throttled turn, and hides its secrets.
-    async fn prepare<E: Emulate>(
-        &self,
-        caller: Option<&Caller>,
-        model: &str,
-        targets: &[Target],
-        request: &mut E,
-    ) -> Result<(Option<Pace>, Hidden), Error> {
-        let pace = self.admit(caller, model, targets).await?;
-        // Secrets never reach a provider; the answer gets them back.
-        let hidden = match &self.secrets {
-            Some(secrets) => secrets
-                .hide(request)
-                .map_err(|e| internal(format!("cannot hide the secrets of the request: {e}")))?,
-            None => Hidden::default(),
-        };
-        Ok((pace, hidden))
-    }
-
     /// Whether a budget limits what a client's requests are charged.
     fn budgeted(&self, caller: Option<&Caller>) -> bool {
         caller.is_some_and(|caller| self.budgets.limit(Layer::Client, &caller.name))
@@ -976,14 +943,10 @@ impl Gateway {
         self.budgets.limit(Layer::Downstream, model) || self.budgeted(caller)
     }
 
-    /// Whether a budget would count what a target costs, but slopfarm cannot tell. A
-    /// budget counts a target at its price, or at the cost its provider reports; those of
-    /// the model as requested and of the client count a free pick of a routing model at
-    /// its list price.
+    /// Whether a budget would count what a target costs, but slopfarm cannot tell: a budget
+    /// counts a target at its price, or at the cost its provider reports.
     fn uncounted(&self, caller: Option<&Caller>, model: &str, target: &Target, pricing: &Pricing) -> bool {
-        let costless = pricing.costless();
-        let uncharged = costless && (target.routed.as_ref()).is_none_or(|routed| routed.price.is_none());
-        (self.charged(caller, model) && uncharged) || (self.budgets.limit(Layer::Upstream, &target.name()) && costless)
+        pricing.costless() && (self.charged(caller, model) || self.budgets.limit(Layer::Upstream, &target.name()))
     }
 
     /// Lets a request go ahead if the budgets of its model and of its client have money
@@ -1073,19 +1036,6 @@ impl Gateway {
         )
     }
 
-    /// Fetches the images of a request one after another and puts them in it, for a
-    /// provider that takes images only inline. Later attempts get them inline too.
-    async fn inline_images<E: Emulate>(&self, request: &mut E) -> Result<(), Error> {
-        let Some(chat) = request.chat() else {
-            return Ok(());
-        };
-        let mut left = MAX_TOTAL;
-        for url in remote(chat) {
-            *url = (inline(&self.web, url, &mut left).await).map_err(|reason| invalid_image(url, &reason))?;
-        }
-        Ok(())
-    }
-
     /// Serves a request with one target, emulating what the target lacks; `start` begins
     /// the attempt once the request is ready to go. Returns the answer and the hints that
     /// were left out.
@@ -1098,8 +1048,11 @@ impl Gateway {
         ticket: &mut Ticket,
         start: impl FnOnce(&mut Ticket) -> Option<Tape>,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
-        if emulate::fetches_images(capabilities) {
-            self.inline_images(request).await?;
+        // A provider that takes images only inline gets them so, and later attempts too.
+        if emulate::fetches_images(capabilities)
+            && let Some(chat) = request.chat()
+        {
+            images::inline(&self.web, chat).await?;
         }
         let choices = request.choices();
         let (mut adapted, mut plan) = emulate::plan(&*request, capabilities, stream)

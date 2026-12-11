@@ -23,8 +23,8 @@ use std::time::SystemTime;
 use slopfarm_types::Usage;
 use slopfarm_upstream::{Price, Window};
 
+pub(crate) use self::prices::Prices;
 pub use self::prices::{FetchedPrices, ListedPrice, ProviderPrices};
-pub(crate) use self::prices::{Prices, plan_share};
 use crate::config::CostMultiplier;
 
 /// The least and the most that a window's pace counts.
@@ -83,18 +83,24 @@ impl Pricing {
     }
 
     /// What a request cost in USD, times its multiplier: as a provider that reports costs
-    /// reports it, else estimated from the price at the model's share of a plan. A relay
-    /// may pass on the cost of its own provider, which is not what it bills.
+    /// reports it, else as [estimated](Self::estimate). A relay may pass on the cost of its
+    /// own provider, which is not what it bills.
     pub(crate) fn cost(&self, usage: &Usage) -> Option<f64> {
         match usage.cost {
             Some(cost) if self.reported(usage) => Some(cost * self.multiplier.reported),
-            _ => Some(self.price?.estimate(usage) * self.share.unwrap_or(1.0) * self.multiplier.estimated),
+            _ => Some(self.estimate(usage)? * self.multiplier.estimated),
         }
     }
 
-    /// What a million tokens count against budgets, in USD: at the price, else at the
-    /// guess, at the model's share of a plan, times the multiplier of the costs that its
-    /// answers report, or else of those estimated; `None` without either price.
+    /// What a request cost in USD by its tokens at the price, at the model's share of a
+    /// plan, which is what it used of the plan; `None` without a price.
+    pub(crate) fn estimate(&self, usage: &Usage) -> Option<f64> {
+        Some(self.price?.estimate(usage) * self.share.unwrap_or(1.0))
+    }
+
+    /// What a million tokens would count against budgets, in USD: at the price, else at
+    /// the guess, at the model's share of a plan, times the multiplier of the costs that
+    /// its answers report, or else of those estimated; `None` without either price.
     pub fn rates(&self) -> Option<Price> {
         let multiplier = match self.reports {
             true => self.multiplier.reported,
@@ -124,7 +130,7 @@ impl Pricing {
 /// What a request is expected to cost on a target.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quote {
-    /// What it counts against budgets, in USD; `None` without rates.
+    /// What it would count against budgets, in USD; `None` without rates.
     pub usd: Option<f64>,
     /// The pace of the target's plan; `None` off a plan.
     pub pace: Option<f64>,

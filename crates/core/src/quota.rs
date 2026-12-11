@@ -18,7 +18,6 @@ use slopfarm_upstream::{Dialect, Window};
 
 use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
-use crate::cost::plan_share;
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
@@ -205,11 +204,8 @@ impl Quotas {
 
     /// Whether the provider's model list prices the model at nothing.
     fn free(&self, provider: &Provider, model: &str) -> bool {
-        let listed = self.models.get(provider).value;
-        (listed.iter().flat_map(|(_, models)| models.iter()))
-            .find(|listed| listed.id == model)
-            .and_then(|listed| provider.dialect.offer(listed).price)
-            .is_some_and(|price| price.input == 0.0 && price.output == 0.0)
+        let price = self.models.offer(provider, model).price;
+        price.is_some_and(|price| price.input == 0.0 && price.output == 0.0)
     }
 
     /// The provider's limit for the model that is used up, as last known: of several, the
@@ -386,7 +382,7 @@ struct Watch {
     /// The windows when the period began; `None` while unread, if the read failed, and if it
     /// came after a request had ended.
     before: Option<Vec<Window>>,
-    /// What the period's requests cost at API prices, by model.
+    /// What the period's requests used of the plan, in USD of the plan, by model.
     spent: BTreeMap<String, f64>,
     /// The points seen and expected since slopfarm started, by window and model.
     points: BTreeMap<(String, String), (f64, f64)>,
@@ -397,7 +393,7 @@ struct Watch {
 pub(crate) struct Watching {
     watched: Arc<Watched>,
     model: String,
-    /// What the request cost at API prices.
+    /// What the request used of the plan, in USD of the plan.
     pub(crate) usd: f64,
 }
 
@@ -454,7 +450,7 @@ impl Watched {
             let Ok(Some(after)) = read(&watched.provider).await else {
                 return;
             };
-            let points = compare(&watched.provider, &before, &after, &spent);
+            let points = compare(&before, &after, &spent);
             let mut watch = lock(&watched.watch);
             for (key, (seen, expected)) in points {
                 let total = watch.points.entry(key).or_default();
@@ -478,16 +474,11 @@ impl Watched {
 }
 
 /// The points that each window went down by between two reads, and those that the
-/// requests that ran in between were expected to use: what they cost at API prices, at
-/// their models' shares of the plan as budgets count them, by window and model. A window's
+/// requests that ran in between were expected to use: what they used of the plan as
+/// budgets estimate it, by window and model. A window's
 /// points go to the models that it limits, by what each was expected to use. A window that
 /// began anew in between, or that none of them was expected to use, counts nothing.
-fn compare(
-    provider: &Provider,
-    before: &[Window],
-    after: &[Window],
-    spent: &BTreeMap<String, f64>,
-) -> Vec<((String, String), (f64, f64))> {
+fn compare(before: &[Window], after: &[Window], spent: &BTreeMap<String, f64>) -> Vec<((String, String), (f64, f64))> {
     let mut points = Vec::new();
     for window in after {
         let earlier = before
@@ -499,7 +490,7 @@ fn compare(
         let seen = ((window.used - earlier.used) * 100.0).round().max(0.0);
         let expected: Vec<_> = (spent.iter())
             .filter(|(model, _)| window.limits(model))
-            .map(|(model, usd)| (model, usd * plan_share(provider, model).unwrap_or(1.0) / holds * 100.0))
+            .map(|(model, usd)| (model, usd / holds * 100.0))
             .collect();
         let total: f64 = expected.iter().map(|(_, points)| points).sum();
         if total == 0.0 {

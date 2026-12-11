@@ -161,8 +161,7 @@ impl Store {
             };
             Ok((place, row.get::<i64>(3)? as u64))
         };
-        let bodies = all(&self.connect()?, sql, (request,), body).await?;
-        Ok(bodies)
+        all(&self.connect()?, sql, (request,), body).await
     }
 
     /// How much room the kept bodies take.

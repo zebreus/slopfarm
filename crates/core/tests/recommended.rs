@@ -197,6 +197,8 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
     let go1 = go("go-1", used_up.contains(&"go-1"), 50, seen.clone()).await;
     let go2 = go("go-2", used_up.contains(&"go-2"), 50, seen.clone()).await;
     let router = serve(openrouter(free, seen.clone())).await;
+    let models = ["kimi-k3.1-pro", "minimax-m4", "small-model"];
+    let plain = serve(plain_provider("plain", &models, seen.clone(), Arc::default())).await;
     let config = format!(
         r#"image_networks = ["127.0.0.0/8"]
         {aa}
@@ -210,7 +212,7 @@ async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<See
         base_url = "{router}"
         dialect = "openrouter"
         [providers.plain]
-        base_url = "{go1}"
+        base_url = "{plain}"
         plan = true
         [providers.plain.models."minimax-m4"]
         context = 1_000_000
@@ -453,8 +455,7 @@ async fn free_models_count_at_their_list_price() {
 }
 
 /// A client's budget counts what one of the routing model counts: a free model at its list
-/// price. The routing model leaves out what such a budget cannot count, the plain
-/// provider's models without prices, only for clients with a budget.
+/// price.
 #[tokio::test]
 async fn a_client_budget_counts_free_models_at_their_list_price() {
     let clients = "[clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
@@ -488,7 +489,7 @@ async fn a_client_budget_leaves_out_what_it_cannot_count() {
     let mine = setup.post(Some(&setup.key("me")), &ask("two", None)).await;
     assert_eq!(mine.status(), StatusCode::OK);
     let reached: Vec<_> = got(&setup.mock).into_iter().map(|(name, ..)| name).collect();
-    assert_eq!(reached, ["go-1"], "the plain provider, at Go's mock");
+    assert_eq!(reached, ["plain"]);
 }
 
 /// The model list names the input of the models a client's requests may go to: for a
@@ -519,28 +520,26 @@ async fn a_client_budget_lists_the_input_of_what_it_can_count() {
     assert_eq!(input("guest").await, json!(["text"]));
 }
 
-/// A gateway with one provider on a plan, at Go's mock, that neither lists prices nor is
-/// known to report costs, with more settings of it in `settings`; the configuration
-/// gives the contexts. Of its models, Artificial Analysis benchmarks MiniMax-M4 at its
-/// default and Kimi at max.
+/// A gateway with one provider on a plan that neither lists prices nor is known to report
+/// costs, with more settings of it in `settings`; the configuration gives the contexts.
+/// Of its models, Artificial Analysis benchmarks MiniMax-M4 at its default and Kimi at max.
 async fn plain(settings: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
     let (dir, aa) = artificial_analysis(json!([minimax, kimi])).await;
-    let go = go("go-1", false, 50, seen.clone()).await;
+    let models = ["minimax-m4", "kimi-k3.1-pro"];
+    let plain = serve(plain_provider("plain", &models, seen.clone(), Arc::default())).await;
     let config = format!(
         r#"{aa}
         [providers.plain]
-        base_url = "{go}"
+        base_url = "{plain}"
         plan = true
+        models."minimax-m4".context = 1_000_000
+        models."kimi-k3.1-pro".context = 1_048_576
         {settings}
         [budgets.downstream]
         "slopfarm/recommended-option" = {{ "1d" = 1 }}
-        [providers.plain.models."minimax-m4"]
-        context = 1_000_000
-        [providers.plain.models."kimi-k3.1-pro"]
-        context = 1_048_576
         "#
     );
     Setup::new(seen, dir, &config).await
@@ -563,29 +562,34 @@ async fn a_plan_counts_what_its_answers_cost() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["model"], "minimax-m4");
     // Measured at its default only: no effort is sent.
-    assert_eq!(got(&setup.mock), [("go-1", "minimax-m4".into(), Value::Null)]);
+    assert_eq!(got(&setup.mock), [("plain", "minimax-m4".into(), Value::Null)]);
     let records = setup.records().await;
     assert_eq!(records[0].charged, records[0].cost);
     let charged = records[0].charged.unwrap();
     assert!((charged - 0.000555).abs() < 1e-12, "{charged}");
 }
 
+/// The provider, or each of its models, lacks `reasoning_effort`.
 #[tokio::test]
-async fn an_effort_the_provider_leaves_out_is_ignored_only_if_asked_for() {
+async fn an_effort_left_out_is_ignored_only_if_asked_for() {
     let prices = "[prices]\n\"plain/*\" = { input = 0.8, output = 3.1 }";
-    let setup = plain(&format!("lacks = [\"reasoning_effort\"]\n{prices}")).await;
-    // Kimi, measured at max only, cannot run there.
-    let status = setup.router(RECOMMENDED).status();
-    let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
-    assert_eq!(targets, ["plain/minimax-m4"]);
-    for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
-        let response = setup.post(None, &ask("one", effort)).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let header = response.headers().get("slopfarm-ignored");
-        assert_eq!(header.map(|h| h.to_str().unwrap()), ignored, "{effort:?}");
+    let models = "models.\"minimax-m4\".lacks = [\"reasoning_effort\"]\n\
+                  models.\"kimi-k3.1-pro\".lacks = [\"reasoning_effort\"]";
+    for lacks in ["lacks = [\"reasoning_effort\"]", models] {
+        let setup = plain(&format!("{lacks}\n{prices}")).await;
+        // Kimi, measured at max only, cannot run there.
+        let status = setup.router(RECOMMENDED).status();
+        let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+        assert_eq!(targets, ["plain/minimax-m4"], "{lacks}");
+        for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
+            let response = setup.post(None, &ask("one", effort)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let header = response.headers().get("slopfarm-ignored");
+            assert_eq!(header.map(|h| h.to_str().unwrap()), ignored, "{lacks} {effort:?}");
+        }
+        assert!(got(&setup.mock).iter().all(|(.., effort)| effort.is_null()));
+        assert_eq!(journaled(setup).await, [[None], [None]], "as sent");
     }
-    assert!(got(&setup.mock).iter().all(|(.., effort)| effort.is_null()));
-    assert_eq!(journaled(setup).await, [[None], [None]], "as sent");
 }
 
 #[tokio::test]

@@ -91,9 +91,8 @@ impl Seen {
     }
 }
 
-/// Serves an image at `/a.png`, a relative redirect to it at `/old/moved` and a web page
-/// at `/page`;
-/// the base URL.
+/// Serves an image at `/a.png`, one of 17 MiB at `/large.png`, a relative redirect to
+/// the first at `/old/moved` and a web page at `/page`: the base URL.
 pub async fn serve_images() -> String {
     use axum::routing::get;
     let router = Router::new()

@@ -61,7 +61,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_farm_keeps_a_day_of_donations() {
-        let dir = std::env::temp_dir().join(format!("slopfarm-donations-test-{}", std::process::id()));
+        let dir = crate::temp_dir();
         let store = Store::open(&dir.join("slopfarm.db")).await.unwrap();
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let donation = |n: u64, at: SystemTime| Donation {

@@ -30,12 +30,10 @@ pub(crate) fn count(value: &Value) -> u64 {
     match value {
         Value::String(text) => tokens(text),
         Value::Array(items) => items.iter().map(count).sum(),
-        Value::Object(fields) => (fields.iter())
-            .map(|(name, value)| match name.as_str() {
-                "image_url" | "input_audio" | "file" => MEDIA_TOKENS,
-                _ => tokens(name) + count(value),
-            })
-            .sum(),
+        Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
+            Some("image_url" | "input_audio" | "file") => MEDIA_TOKENS,
+            _ => (fields.iter()).map(|(name, value)| tokens(name) + count(value)).sum(),
+        },
         _ => 0,
     }
 }
@@ -77,9 +75,16 @@ mod tests {
             {"type": "text", "text": "The quick brown fox jumps over the lazy dog."},
             {"type": "image_url", "image_url": {"url": image}},
         ]}]});
-        // 18 for the sentence, 1,600 for the image however large, and 12 for the names
-        // and the other values.
-        assert_eq!(count(&request), 1_630);
+        // 18 for the sentence, 1,600 for the image part however large, and 8 for the
+        // names and the other values.
+        assert_eq!(count(&request), 1_626);
+    }
+
+    /// A field of a tool's schema named like a part, such as `file`, is text.
+    #[test]
+    fn only_parts_count_as_media() {
+        let schema = json!({"type": "object", "properties": {"file": {"type": "string"}}});
+        assert_eq!(count(&schema), 7);
     }
 
     #[test]

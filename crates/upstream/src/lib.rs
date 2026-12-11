@@ -34,8 +34,6 @@ pub use client::{Client, Web};
 pub use dialect::Dialect;
 pub use error::Error;
 pub use features::{Capabilities, Feature, Wire};
-pub use http::Method;
-pub use normalize::Normalize;
 pub use offer::Offer;
 pub use price::Price;
 pub use quota::Window;
