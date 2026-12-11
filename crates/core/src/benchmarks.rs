@@ -33,7 +33,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a caller waits for the first list.
 const WAIT: Duration = Duration::from_secs(60);
-/// The most pages and bytes a fetch reads.
+/// The most pages a fetch reads, and the most bytes of each.
 const PAGES: u32 = 50;
 const PAGE_BYTES: usize = 32 << 20;
 
@@ -66,7 +66,7 @@ pub struct Benchmark {
 }
 
 /// The benchmarks as they stand.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct BenchmarkStatus {
     /// Every model ever listed, the most intelligent first.
     pub models: Vec<Benchmark>,
@@ -175,7 +175,7 @@ impl Source {
                     let history = history.map_err(|e| format!("cannot read the benchmarks: {e}"))?;
                     Ok(Listing::new(&history, fetched.version, fetched.free))
                 };
-                (listing.await, next_fetch(now, fetched.pages, fetched.quota.as_ref()))
+                (listing.await, next_fetch(now, fetched.requests, fetched.quota.as_ref()))
             }
             Err(failure) => (Err(failure.message), now + failure.wait.unwrap_or(OFTEN).max(OFTEN)),
         };
@@ -215,6 +215,7 @@ impl Source {
                 }),
                 _ => fetched.quota,
             };
+            fetched.requests += 1;
             let status = response.status().as_u16();
             if status == 403 && !free {
                 // A free key; the free list has the rest.
@@ -235,7 +236,6 @@ impl Source {
                 serde_json::from_slice(body).map_err(|e| Failure::from(format!("cannot read the list: {e}")))?;
             fetched.models.extend(page_of.data);
             fetched.version = page_of.intelligence_index_version;
-            fetched.pages += 1;
             if !page_of.pagination.has_more {
                 break;
             }
@@ -252,7 +252,7 @@ struct Fetched {
     models: Vec<Listed>,
     version: Option<f64>,
     free: bool,
-    pages: u32,
+    requests: u32,
     quota: Option<Quota>,
 }
 
@@ -280,14 +280,14 @@ struct Quota {
 /// When the next fetch may start: at least 10 minutes on, no sooner than the daily quota
 /// allows with a fifth to spare, and only after the quota resets if what is left would
 /// not do.
-fn next_fetch(now: SystemTime, pages: u32, quota: Option<&Quota>) -> SystemTime {
+fn next_fetch(now: SystemTime, requests: u32, quota: Option<&Quota>) -> SystemTime {
     let Some(quota) = quota else {
         return now + OFTEN;
     };
-    let share = DAY.mul_f64(f64::from(pages.max(1)) / (quota.limit as f64 * 0.8).max(1.0));
+    let share = DAY.mul_f64(f64::from(requests.max(1)) / (quota.limit as f64 * 0.8).max(1.0));
     let next = now + share.max(OFTEN);
     match quota.reset {
-        Some(reset) if quota.remaining < u64::from(pages) => next.max(reset),
+        Some(reset) if quota.remaining < u64::from(requests) => next.max(reset),
         _ => next,
     }
 }
@@ -673,7 +673,7 @@ mod tests {
             remaining,
             reset: Some(now + Duration::from_secs(5 * 3600)),
         };
-        let after = |pages, quota: Option<&Quota>| next_fetch(now, pages, quota).duration_since(now).unwrap();
+        let after = |requests, quota: Option<&Quota>| next_fetch(now, requests, quota).duration_since(now).unwrap();
         assert_eq!(after(2, None), OFTEN);
         assert_eq!(
             after(2, Some(&quota(100, 50))),
@@ -764,8 +764,8 @@ mod tests {
             .duration_since(status.fetched.unwrap());
         let next = next.unwrap().as_secs();
         assert!(
-            (36 * 60 - 5..=36 * 60).contains(&next),
-            "two pages of a quota of 100 a day: {next}"
+            (54 * 60 - 5..=54 * 60).contains(&next),
+            "the refused request and two pages, of a quota of 100 a day: {next}"
         );
 
         // After a restart, the list stored last counts, and is not fetched before it is due.

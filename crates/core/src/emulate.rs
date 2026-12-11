@@ -507,11 +507,16 @@ fn add_usage(into: &mut Usage, more: &Usage) {
         add(&mut into.cached_tokens, details.cached_tokens);
         add(&mut into.cache_write_tokens, details.cache_write_tokens);
         add(&mut into.audio_tokens, details.audio_tokens);
+        add(&mut into.image_tokens, details.image_tokens);
+        add(&mut into.text_tokens, details.text_tokens);
     }
     if let Some(details) = &more.completion_tokens_details {
         let into = into.completion_tokens_details.get_or_insert_default();
         add(&mut into.reasoning_tokens, details.reasoning_tokens);
         add(&mut into.audio_tokens, details.audio_tokens);
+        add(&mut into.accepted_prediction_tokens, details.accepted_prediction_tokens);
+        add(&mut into.rejected_prediction_tokens, details.rejected_prediction_tokens);
+        add(&mut into.text_tokens, details.text_tokens);
     }
     if let Some(cost) = more.cost {
         *into.cost.get_or_insert(0.0) += cost;
@@ -1011,14 +1016,23 @@ mod tests {
     fn reported_usage_and_costs_add_up() {
         let usage = |cost: f64| -> Usage {
             serde_json::from_value(json!({"prompt_tokens": 5, "completion_tokens": 2, "cost": cost,
-                "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1}}))
+                "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1, "image_tokens": 2},
+                "completion_tokens_details": {"accepted_prediction_tokens": 1, "text_tokens": 2}}))
             .unwrap()
         };
         let mut total = usage(0.25);
         add_usage(&mut total, &usage(0.5));
         assert_eq!((total.prompt_tokens, total.completion_tokens), (10, 4));
         let details = total.prompt_tokens_details.unwrap();
-        assert_eq!((details.cached_tokens, details.cache_write_tokens), (Some(6), Some(2)));
+        assert_eq!(
+            (details.cached_tokens, details.cache_write_tokens, details.image_tokens),
+            (Some(6), Some(2), Some(4))
+        );
+        let details = total.completion_tokens_details.unwrap();
+        assert_eq!(
+            (details.accepted_prediction_tokens, details.text_tokens),
+            (Some(2), Some(4))
+        );
         assert_eq!(total.cost, Some(0.75));
     }
 
