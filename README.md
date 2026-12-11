@@ -147,14 +147,16 @@ values, such as `dev` in `postgres://app:dev@db`, stay, since their placeholders
 be in ordinary words. So do words, letters in one case or capitalized, such as
 `password` in `http://user:password@proxy`: hidden, the word would change wherever it
 appears, also in the descriptions of tools. What the database remembers that is no
-secret by these rules, slopfarm forgets at start; every secret keeps its placeholder.
+secret by the rules of the kind that found it, slopfarm forgets at start; every secret
+keeps its placeholder.
 
 Keys of providers that the list does not name are found by their shape: a prefix of
 lowercase words that each end in `_` or `-`, such as `sk_` or `dfsa_sk_`, then random
 letters and digits: at least 20 in a row, or runs that `-` or `_` split, with shorter
 runs between them, of at least 12 and 6 letters and digits, or three of 6. Names of
 words, maybe numbered, numbers and UUIDs, such as `user-<uuid>-v2`, are no keys. Nor
-are MCP tool names, `mcp__<server>__<tool>`, ids after `id`, such as `"id": "call_…"`
+are MCP tool names, `mcp__<server>__<tool>`, OpenCode's ids of sessions, messages and
+parts, such as `ses_…`, ids after `id`, such as `"id": "call_…"`
 or `<tool-use-id>toolu_…`, hashes named by their algorithm, such as `sha256-<hash>`,
 names that start with `tmp` or `temp`, such as `tmp_<random>`, names in paths, after a
 `/` or `\`, and names of files and hosts, before a `.` and a letter or digit, such as
@@ -190,9 +192,14 @@ read it. The dashboard lists each secret with its placeholder, its kind and when
 first hidden. Turn hiding off with `hide_secrets = false`.
 
 Some secrets still reach a provider: those that no kind finds and that were not found
-before. Such are unquoted values that read like code or a name, as `password:
-getPassword()` or `password: Password123` do, since source code is full of them, and
-keys of unnamed providers whose random part `-` or `_` splits into short runs: about
+before. Such are values that read like code, a name or a placeholder, since source code
+and examples are full of them: `password: getPassword()`, `API_KEY =
+os.path.expanduser(…)`, `password: Password123`, values with `xxxx`, `placeholder`,
+`your_` or `your-`, such as `your-api-key-here`, and passwords in URLs with braces or
+angle brackets, as in `postgres://{user}:{password}@{host}`. In shells and `.env`
+files, an unquoted value with brackets, commas, semicolons, `&`, `|`, `<` or `>` reads
+like code: a password with one of them is found only when quoted. Keys of unnamed
+providers whose random part `-` or `_` splits into short runs reach a provider too: about
 one in a thousand of base64url keys of 32 to 64 characters.
 
 The [types](crates/types) cover every property of OpenAI's

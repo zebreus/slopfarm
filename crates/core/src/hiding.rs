@@ -290,8 +290,8 @@ pub(crate) struct Hidden(HashMap<String, String>);
 
 impl Secrets {
     /// The key and the placeholders made so far, from the database. What it remembers
-    /// that may be no secret by the rules, such as a word, it forgets; every secret keeps
-    /// its placeholder.
+    /// that is no secret by the rules of the kind that found it, such as a word or code, it
+    /// forgets; every secret keeps its placeholder.
     pub(crate) async fn load(store: Store) -> Result<Self, turso::Error> {
         let key = store.hiding_key().await?;
         let catalog: Catalog = toml::from_str(CATALOG).expect("the catalog is valid");
@@ -310,8 +310,13 @@ impl Secrets {
             known: RwLock::default(),
             store,
         };
-        let (kept, forgotten): (Vec<_>, Vec<_>) = (secrets.store.hidden_secrets().await?.into_iter())
-            .partition(|hidden| secrets.may_be_secret(&hidden.secret));
+        let (kept, forgotten): (Vec<_>, Vec<_>) =
+            (secrets.store.hidden_secrets().await?.into_iter()).partition(|hidden| {
+                match secrets.kinds.iter().find(|kind| kind.name == hidden.kind) {
+                    Some(kind) => secrets.is_secret(kind, &hidden.secret),
+                    None => secrets.may_be_secret(&hidden.secret),
+                }
+            });
         if !forgotten.is_empty() {
             tracing::info!(
                 count = forgotten.len(),
@@ -1507,6 +1512,19 @@ mod tests {
                 fill(B62, 24, 117)
             ),
             format!("{{\"path\": \"C:\\\\Temp\\\\tmp-{}\\\\file.txt\"}}", fill(B62, 24, 118)),
+            // OpenCode's ids of sessions, messages and parts.
+            format!(
+                "opencode run --session ses_{}{} again",
+                fill(HEX, 12, 121),
+                fill(B62, 14, 122)
+            ),
+            format!(
+                "part prt_{}{} of msg_{}{}",
+                fill(HEX, 12, 123),
+                fill(B62, 14, 124),
+                fill(HEX, 12, 125),
+                fill(B62, 14, 126)
+            ),
         ];
         let hidden = [
             "MAX_TOKENS=100000000",
@@ -1547,6 +1565,14 @@ mod tests {
             "  api_key: os.environ/SLOPFARM_KEY",
             "/tmp/tool-results/mcp-Claude_Browser-shot-1765400000000-x7k2p9.jpg",
             "cannot remove `incremental/default_free_core-2ac0bl1rjcbfc/s-hcx8rqb0fe-1y2v3k5-working`",
+            // Code, placeholders and templates, all seen live.
+            "API_KEY_FILE = os.path.expanduser(\"~/.config/key\")",
+            "TOKEN_FILE = os.path.join(SECRETS_DIR, \"token\")",
+            "API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "export OPENAI_API_KEY=sk-proj-1234xxxxxxxxxxxxxxxxxxxx",
+            "use codeva-placeholder2bcdefghijklmnop for now",
+            "{\"api_key\": \"your-api-key-here\"}",
+            "f\"postgres://{user}:{password}@{host}/db\"",
         ]
         .map(str::to_owned)
         .into_iter()
@@ -1587,6 +1613,7 @@ mod tests {
             ),
             (format!("psql \"host=db user=app pass{}={password}\"", "word"), password),
             (format!("gh auth login --to{}={key}", "ken"), &key),
+            (format!("export API_{}={key};make", "KEY"), &key),
         ] {
             let parts = secrets.parts(&text, &Known::default());
             let found: Vec<_> = parts.iter().map(|(range, ..)| &text[range.clone()]).collect();
@@ -1865,12 +1892,22 @@ mod tests {
         assert!(secrets.hide_value(&mut json!("postgres://app:xKqPzRmTvB@db/app"), &mut Hidden::default()));
     }
 
-    /// What the database remembers that is no secret by the rules, such as a word, is
-    /// forgotten at start; every secret keeps its placeholder.
+    /// What the database remembers that is no secret by the rules of the kind that found
+    /// it, such as a word, code or a placeholder, is forgotten at start; every secret keeps
+    /// its placeholder.
     #[tokio::test]
-    async fn remembered_words_are_forgotten_at_start() {
+    async fn remembered_values_that_are_no_secrets_are_forgotten_at_start() {
         let store = Store::open(&crate::temp_dir().join("journal.db")).await.unwrap();
-        store.remember("url_password", "cmmfrdot", "password").await.unwrap();
+        for (kind, placeholder, value) in [
+            ("url_password", "cmmfrdot", "password"),
+            ("url_password", "{qbmmwtzj},\\\"", "{password},\\\""),
+            ("env", "ga.anhl.ngbzbhrrby(", "os.path.expanduser("),
+            ("env", "rsjt_gjkqox_xxxx", "your_secret_xxxx"),
+            ("assignment", "lkpw-rvx-dzc", "your-api-key"),
+            ("gone", "cmmfrdot2", "password"),
+        ] {
+            store.remember(kind, placeholder, value).await.unwrap();
+        }
         store
             .remember("url_password", "Qw7rTy2uIo", "Xk9qPz2mWv")
             .await
