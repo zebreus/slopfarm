@@ -434,8 +434,9 @@ impl Secrets {
     /// earlier one and has letters or digits outside its match: then the earlier kind
     /// found only a piece of it, as `prefixed_key` finds the start of
     /// `DB_PASSWORD=pw_…!…`. Secrets and placeholders known before come last, without
-    /// a kind, so they count whatever they look like. A placeholder that comes back is
-    /// never a piece.
+    /// a kind, so they count whatever they look like, and win over the secrets they hold,
+    /// such as a placeholder's rest after a start that looks like a word. A placeholder
+    /// that comes back is never a piece.
     fn parts(&self, text: &str, known: &Known) -> Vec<Part<'_>> {
         let seen = self.keywords(text);
         let read = &Unescaped::new(text);
@@ -481,7 +482,9 @@ impl Secrets {
                     !known.secrets.contains_key(&unescaped(&text[other.clone()]))
                         && range.start <= other.start
                         && other.end <= range.end
-                        && alphanumeric(range.clone()) > alphanumeric(range.start.max(of.start)..range.end.min(of.end))
+                        && (kind.is_none()
+                            || alphanumeric(range.clone())
+                                > alphanumeric(range.start.max(of.start)..range.end.min(of.end)))
                 });
             let secret: String = (pieces.iter())
                 .map(|piece| String::from_utf8_lossy(&read.bytes[piece.clone()]))
@@ -1850,6 +1853,17 @@ mod tests {
         let mut hidden = Hidden::default();
         assert!(!secrets.hide_value(&mut json!(prose), &mut hidden));
         assert_eq!(hidden.reveal_text(&prose).unwrap(), "it is the real one now");
+        // Also where a kind finds only its rest, after a start that looks like a word.
+        let placeholder = "sk-proj-X-fBwy50O1TQbfPxCzWyT3BlbkFJdAHCfPixKL4SQ4Vx3fdQ";
+        secrets
+            .known
+            .write()
+            .unwrap()
+            .insert(placeholder.into(), "the real key".into());
+        let env = format!("OPENAI_API_KEY={placeholder}\n");
+        let mut hidden = Hidden::default();
+        assert!(!secrets.hide_value(&mut json!(env), &mut hidden), "{env}");
+        assert_eq!(hidden.reveal_text(&env).unwrap(), "OPENAI_API_KEY=the real key\n");
     }
 
     #[tokio::test]
