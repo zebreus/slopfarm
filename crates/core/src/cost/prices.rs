@@ -216,6 +216,7 @@ mod tests {
             plan,
             plan_price: plan.then_some(55.0),
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+            uncensored: Vec::new(),
             models: Default::default(),
         }
     }
@@ -352,6 +353,7 @@ mod tests {
             efforts: None,
             plan_share,
             lacks: Vec::new(),
+            uncensored: Default::default(),
         };
         let go = provider("go", Dialect::OpenCode, base, false);
         let kimi = prices.pricing(&go, &listed("kimi-k3.1-pro", Some(price(2.0)), Some(1.0 / 6.0)));

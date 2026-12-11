@@ -1,0 +1,221 @@
+//! Providers that refuse what a request asks: the abliterated targets come first after
+//! a refusal, and a refusal cools no target down. Against mock providers of the plain
+//! dialect and a mock Artificial Analysis.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+use slopfarm_upstream::Uncensored::{Abliterated, Cyber, Nsfw};
+
+use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, temp_dir, text};
+
+/// The providers that got a request, in order.
+type Seen = Arc<Mutex<Vec<&'static str>>>;
+
+/// How a mock provider answers each request.
+#[derive(Clone, Copy)]
+enum Answers {
+    Always,
+    /// Never: it refuses with OpenCode Go's 400, as seen live, which passes on Meta's.
+    Never,
+    /// Never: it starts a stream and reports OpenRouter's refusal in it, as seen live.
+    NeverInStream,
+    /// Never: OpenRouter's moderation flags sexual content with minors.
+    NeverForMinors,
+}
+
+fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -> Router {
+    let data: Vec<Value> = models.iter().map(|id| json!({"id": id, "object": "model"})).collect();
+    let chat = move |axum::Json(body): axum::Json<Value>| async move {
+        seen.lock().unwrap().push(name);
+        let filtered = "The response was filtered due to the prompt triggering our content management policy.";
+        match answers {
+            Answers::Always => common::answer(&body, "ok", json!({"prompt_tokens": 10, "completion_tokens": 2})),
+            Answers::Never => {
+                let message = format!("Upstream request failed: [content_policy_violation] {filtered}");
+                let error = json!({"error": {"message": message, "type": "server_error", "code": "upstream_error"}});
+                (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+            }
+            Answers::NeverInStream => sse([json!({"id": "gen-1", "object": "chat.completion.chunk", "choices": [],
+                "error": {"code": 400, "message": filtered, "metadata": {"provider_code": "content_policy_violation"}}})]),
+            Answers::NeverForMinors => {
+                let message = "m requires moderation on OpenRouter. Your input was flagged for \"sexual/minors\"";
+                let error =
+                    json!({"error": {"code": 403, "message": message, "metadata": {"reasons": ["sexual/minors"]}}});
+                (StatusCode::FORBIDDEN, axum::Json(error)).into_response()
+            }
+        }
+    };
+    let list = move || async move { axum::Json(json!({"object": "list", "data": data})) };
+    Router::new()
+        .route("/v1/models", get(list))
+        .route("/v1/chat/completions", post(chat))
+}
+
+/// Takes what the providers got so far.
+fn got(seen: &Seen) -> Vec<&'static str> {
+    std::mem::take(&mut *seen.lock().unwrap())
+}
+
+fn refusal(response: Response) -> impl Future<Output = Value> {
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    json(response)
+}
+
+#[tokio::test]
+async fn after_a_refusal_the_abliterated_targets_come_first() {
+    let seen = Seen::default();
+    let strict = serve(provider("strict", &["kimi-k3.1-pro"], Answers::Never, seen.clone())).await;
+    let streams = serve(provider(
+        "streams",
+        &["kimi-k3.1-pro"],
+        Answers::NeverInStream,
+        seen.clone(),
+    ))
+    .await;
+    let minors = serve(provider(
+        "minors",
+        &["kimi-k3.1-pro"],
+        Answers::NeverForMinors,
+        seen.clone(),
+    ))
+    .await;
+    let other = serve(provider("other", &["kimi-k3.1-pro"], Answers::Always, seen.clone())).await;
+    let free = serve(provider(
+        "free",
+        &["glm-5.3-abliterated"],
+        Answers::Always,
+        seen.clone(),
+    ))
+    .await;
+    let config = format!(
+        r#"
+        [providers.strict]
+        base_url = "{strict}"
+        [providers.streams]
+        base_url = "{streams}"
+        [providers.minors]
+        base_url = "{minors}"
+        [providers.other]
+        base_url = "{other}"
+        [providers.free]
+        base_url = "{free}"
+        [aliases]
+        kimi = ["strict/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        streamed = ["streams/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        plain = ["strict/kimi-k3.1-pro", "other/kimi-k3.1-pro"]
+        flagged = ["minors/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        "#
+    );
+    let setup = Setup::new(seen, temp_dir(), &config).await;
+
+    // Its name says that the model is abliterated: it comes before the other.
+    let answer = json(setup.complete("kimi", false).await).await;
+    assert_eq!(answer["model"], "glm-5.3-abliterated", "{answer}");
+    assert_eq!(got(&setup.mock), ["strict", "free"]);
+    let answer = text(setup.complete("streamed", true).await).await;
+    assert_eq!(chunks(&answer)[0]["model"], "glm-5.3-abliterated", "{answer}");
+    assert_eq!(got(&setup.mock), ["streams", "free"]);
+    // Without one, the others follow, where a request that the consumer got wrong fails.
+    let answer = json(setup.complete("plain", false).await).await;
+    assert_eq!(answer["model"], "kimi-k3.1-pro", "{answer}");
+    assert_eq!(got(&setup.mock), ["strict", "other"]);
+    // Without any, the consumer gets the refusal, with OpenAI's code.
+    let error = refusal(setup.complete("strict/kimi-k3.1-pro", false).await).await;
+    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("content management policy")
+    );
+    assert_eq!(got(&setup.mock), ["strict"]);
+    // No model is to answer for sexual content with minors.
+    let error = refusal(setup.complete("flagged", false).await).await;
+    assert_eq!(error["error"]["code"], 403, "the provider's own: {error}");
+    assert_eq!(got(&setup.mock), ["minors"]);
+    assert!(
+        setup.limits.cooldowns().is_empty(),
+        "a refusal says nothing of the target"
+    );
+}
+
+#[tokio::test]
+async fn a_routing_model_picks_again_among_its_abliterated_candidates() {
+    let seen = Seen::default();
+    // Without a list price, the models rated like GLM-5.3 have no price that a pick could
+    // guess from.
+    let mut glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
+    glm.as_object_mut().unwrap().remove("pricing");
+    let benchmarks = json!([
+        benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
+        glm
+    ]);
+    let (dir, aa) = artificial_analysis(benchmarks).await;
+    let strict = serve(provider("strict", &["kimi-k3.1-pro"], Answers::Never, seen.clone())).await;
+    let streams = serve(provider(
+        "streams",
+        &["kimi-k3.1-pro"],
+        Answers::NeverInStream,
+        seen.clone(),
+    ))
+    .await;
+    let free = serve(provider("free", &["free-pro"], Answers::Always, seen.clone())).await;
+    let spicy = serve(provider("spicy", &["spicy-pro"], Answers::Always, seen.clone())).await;
+    // Kimi is priced at both providers that refuse, and the models rated like GLM-5.3 at
+    // none: the first pick is one of the two. Without the refusal, the other would come
+    // next, then Spicy Pro, which scores higher than Free Pro. Spicy Pro answers sexual
+    // content and attacks on computers, but is not abliterated.
+    let config = format!(
+        r#"{aa}
+        [artificial_analysis.ratings]
+        "free-pro" = {{ like = "glm-5.3", points = 0 }}
+        "spicy-pro" = {{ like = "glm-5.3", points = 2 }}
+        [providers.strict]
+        base_url = "{strict}"
+        [providers.strict.models."kimi-k3.1-pro"]
+        context = 1_000_000
+        [providers.streams]
+        base_url = "{streams}"
+        [providers.streams.models."kimi-k3.1-pro"]
+        context = 1_000_000
+        [providers.free]
+        base_url = "{free}"
+        uncensored = ["abliterated"]
+        [providers.free.models."free-pro"]
+        context = 1_000_000
+        [providers.spicy]
+        base_url = "{spicy}"
+        [providers.spicy.models."spicy-pro"]
+        context = 1_000_000
+        uncensored = ["nsfw", "cyber"]
+        [prices]
+        "strict/*" = {{ input = 2, output = 10 }}
+        "streams/*" = {{ input = 2, output = 10 }}
+        "#
+    );
+    let setup = Setup::new(seen, dir, &config).await;
+    let request = json!({"model": "slopfarm/recommended-option", "stream": true,
+        "messages": [{"role": "user", "content": "Say hi"}]});
+    for _ in 0..4 {
+        let answer = text(setup.post(None, &request).await).await;
+        assert_eq!(chunks(&answer)[0]["model"], "free-pro", "{answer}");
+        let got = got(&setup.mock);
+        assert!(matches!(got[..], ["strict" | "streams", "free"]), "{got:?}");
+    }
+    // Each has what the configuration chose, and only that.
+    let status = setup.router("slopfarm/recommended-option").status();
+    let uncensored = |target: &str| {
+        let candidate = status.candidates.iter().find(|c| c.candidate.target() == target);
+        candidate.unwrap().candidate.uncensored.clone()
+    };
+    assert_eq!(uncensored("free/free-pro"), [Abliterated].into());
+    assert_eq!(uncensored("spicy/spicy-pro"), [Nsfw, Cyber].into());
+    assert!(uncensored("strict/kimi-k3.1-pro").is_empty());
+}

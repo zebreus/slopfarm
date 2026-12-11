@@ -11,7 +11,7 @@ use futures_util::future::{join, join_all};
 use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Web, Window};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
@@ -83,18 +83,23 @@ pub(crate) struct Provider {
     /// What its plan costs a month, if configured.
     pub(crate) plan_price: Option<f64>,
     pub(crate) client: Watched<slopfarm_upstream::Client>,
+    /// What all its models answer that most models refuse, as configured.
+    pub(crate) uncensored: Vec<Uncensored>,
     /// What its model list does not say of its models.
     pub(crate) models: BTreeMap<String, config::Model>,
 }
 
 impl Provider {
     /// What its model list says about a model, with what the configuration says of it:
-    /// what it lacks besides, and the context it takes.
+    /// what it lacks besides, the context it takes, and what it answers that most models
+    /// refuse.
     pub(crate) fn offer(&self, model: &Model) -> Offer {
         let mut offer = self.dialect.offer(model);
+        offer.uncensored.extend(&self.uncensored);
         if let Some(configured) = self.models.get(&model.id) {
             offer.lacks.extend(&configured.lacks);
             offer.context = configured.context.or(offer.context);
+            offer.uncensored.extend(&configured.uncensored);
         }
         offer
     }
@@ -249,6 +254,7 @@ impl Gateway {
                     plan: provider.on_plan(),
                     plan_price: provider.plan_price,
                     client,
+                    uncensored: provider.uncensored.clone(),
                     models: provider.models.clone(),
                 }),
             );
@@ -571,6 +577,11 @@ enum Produced<E: Endpoint> {
     Stream(Upstream<E::Chunk>),
 }
 
+/// How long a stream may take to its first chunk while its failure, such as a refusal,
+/// can still go to another target. Then the consumer gets the stream, and slopfarm's
+/// keep-alives with it.
+const FIRST_CHUNK: Duration = Duration::from_secs(15);
+
 /// Sends a request to a provider, again with a new key where it rejects the one it had.
 async fn call<E: Emulate>(
     provider: &Provider,
@@ -582,13 +593,26 @@ async fn call<E: Emulate>(
     loop {
         let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
-            true => client.stream(request).await.map(Produced::Stream),
+            true => match client.stream(request).await {
+                Ok(chunks) => started(chunks).await.map(Produced::Stream),
+                Err(error) => Err(error),
+            },
             false => client.send(request).await.map(Produced::Whole),
         };
         match produced {
             Err(error) if provider.rekey(&mut used, &error) => {}
             produced => return produced,
         }
+    }
+}
+
+/// The stream once its first chunk came or [`FIRST_CHUNK`] passed, or what it failed
+/// with before.
+async fn started<T: Send + 'static>(mut chunks: Upstream<T>) -> Result<Upstream<T>, slopfarm_upstream::Error> {
+    match tokio::time::timeout(FIRST_CHUNK, chunks.next()).await {
+        Ok(Some(Err(error))) => Err(error),
+        Ok(Some(Ok(first))) => Ok(Box::pin(futures_util::stream::iter([Ok(first)]).chain(chunks))),
+        _ => Ok(chunks),
     }
 }
 
@@ -651,12 +675,18 @@ pub(crate) fn internal(message: String) -> Error {
 
 /// Whether the consumer got the request wrong, so that every provider would refuse it.
 pub(crate) fn wrong(error: &Error) -> bool {
-    matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking(error)
+    matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking(error) && !censored(error)
 }
 
 /// Whether the error is that a provider lacks a feature, which another may have.
 pub(crate) fn lacking(error: &Error) -> bool {
     error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature")
+}
+
+/// Whether the error is that a provider refused what the request asks, which another may
+/// answer.
+pub(crate) fn censored(error: &Error) -> bool {
+    error.body.code.as_ref().and_then(|c| c.as_str()) == Some("content_policy_violation")
 }
 
 /// The error for a feature that a model lacks and slopfarm cannot emulate, for the
@@ -742,23 +772,26 @@ impl<E: Emulate> Generate<E> for Gateway {
             let search = (self.searcher.as_ref()).and_then(|_| request.chat()?.web_search_options.take());
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
-            // The targets are those that can serve the request.
-            let (targets, asked) = match self.router(&model) {
+            // The targets are those that can serve the request; the abliterated ones, named
+            // in their own order, come first once one refused it.
+            let (targets, uncensored, asked) = match self.router(&model) {
                 Some(router) => {
                     let asked = request.chat().and_then(take_reasoning);
                     let budgeted = self.budgeted(caller.as_deref());
                     let effort = asked.clone().flatten();
-                    (
-                        router.route(&request, stream, tokens, &starts, effort, budgeted)?,
-                        asked,
-                    )
+                    let (targets, uncensored) = router.route(&request, stream, tokens, &starts, effort, budgeted)?;
+                    (targets, uncensored, asked)
                 }
                 None => {
                     let mut targets = self.targets(&model)?;
                     let last = targets.last().map(Target::name).unwrap_or_default();
                     emulate::retain_serving(&mut targets, Target::capabilities, &request, stream)
                         .map_err(|feature| unsupported(&format!("the model {last}"), feature))?;
-                    (targets, None)
+                    let abliterated = |t: &&Target| {
+                        (self.models.offer(&t.provider, &t.model).uncensored).contains(&Uncensored::Abliterated)
+                    };
+                    let uncensored = targets.iter().filter(abliterated).map(Target::name).collect();
+                    (targets, uncensored, None)
                 }
             };
             let pace = self.admit(caller.as_deref(), &model, &targets).await?;
@@ -776,9 +809,9 @@ impl<E: Emulate> Generate<E> for Gateway {
                 }
                 searched?;
             }
-            Ok((targets, asked, pace, hidden))
+            Ok((targets, uncensored, asked, pace, hidden))
         };
-        let (targets, asked, pace, hidden) = match prepared.await {
+        let (targets, uncensored, asked, pace, hidden) = match prepared.await {
             Ok(prepared) => prepared,
             Err(error) => {
                 ticket.finish(Err(&error));
@@ -790,6 +823,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         // Targets that failed recently go last, and only the one that cools down soonest is
         // tried.
         let mut targets = (self.cooldowns.order(targets, Target::name, SystemTime::now())).peekable();
+        let mut uncensored = Some(uncensored);
         // Of the targets past a limit, the refusal of the one that is free again first.
         let mut first_free: Option<Error> = None;
         while let Some(next) = targets.next() {
@@ -923,6 +957,17 @@ impl<E: Emulate> Generate<E> for Gateway {
             };
             ticket.fail(&error);
             self.quotas.refused(&provider.name, &error);
+            // Once a target refused what the request asks, the abliterated targets that are
+            // left come first.
+            if censored(&error)
+                && let Some(uncensored) = uncensored.take()
+            {
+                let mut left: Vec<Target> = targets.collect();
+                left.sort_by_cached_key(|t| {
+                    (uncensored.iter().position(|name| *name == t.name())).unwrap_or(usize::MAX)
+                });
+                targets = (self.cooldowns.order(left, Target::name, SystemTime::now())).peekable();
+            }
             // A request that the consumer got wrong fails with every provider; one that
             // a provider cannot serve may work with the next.
             if targets.peek().is_none() || wrong(&error) {
@@ -1351,6 +1396,15 @@ pub(crate) fn upstream_error(error: slopfarm_upstream::Error) -> Error {
             body.message
         )),
         Upstream::Reported(body) => Error::from_body(StatusCode::BAD_GATEWAY, body),
+        // However the provider spelled it, a refusal gets OpenAI's code, and another model
+        // may answer. None is to answer for sexual content with minors: that fails as it is.
+        Upstream::Censored(body) => {
+            let error = Error::from_body(StatusCode::BAD_REQUEST, body);
+            match slopfarm_upstream::about_minors(&error.body) {
+                true => error,
+                false => error.with_code("content_policy_violation"),
+            }
+        }
         Upstream::Unsupported(feature) => unsupported("this model", feature),
         Upstream::Timeout => Error::gateway_timeout("the provider did not answer in time"),
         Upstream::Stalled => Error::gateway_timeout("the provider stopped sending"),

@@ -1,6 +1,7 @@
 //! The server: command line, logging, and serving the API next to the dashboard and the
 //! farm, where visitors can donate keys.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -21,9 +22,9 @@ use slopfarm_core::{
 };
 
 use crate::api::{
-    AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, CoolingRow,
-    Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView,
-    RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
+    AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, ConfiguredModel,
+    CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow,
+    RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -288,10 +289,17 @@ impl State {
                     has_key: p.api_key_file.is_some(),
                     dialect: p.dialect().to_string(),
                     lacks: p.capabilities().lacks().map(|f| f.to_string()).collect(),
+                    uncensored: (p.dialect().uncensored().into_iter().chain(p.uncensored.iter().copied()))
+                        .collect::<BTreeSet<_>>()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
                     models: (p.models.iter())
-                        .map(|(model, m)| {
-                            let lacks = m.lacks.iter().map(ToString::to_string).collect();
-                            (model.clone(), lacks, m.context)
+                        .map(|(model, m)| ConfiguredModel {
+                            model: model.clone(),
+                            lacks: m.lacks.iter().map(ToString::to_string).collect(),
+                            context: m.context,
+                            uncensored: m.uncensored.iter().map(ToString::to_string).collect(),
                         })
                         .collect(),
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
@@ -566,6 +574,7 @@ impl State {
                     effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
                     benchmark: c.candidate.benchmark,
                     intelligence: c.candidate.intelligence,
+                    uncensored: c.candidate.uncensored.iter().map(ToString::to_string).collect(),
                     tier: match c.candidate.pricing.tier() {
                         Tier::Free => "free",
                         Tier::Plan => "plan",

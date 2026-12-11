@@ -244,6 +244,8 @@ idle_timeout = 300                          # seconds a stream may be silent
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
 # routing_models = []                       # default: ["slopfarm/recommended-option"]
+# What all its models answer that most models refuse; a model in `models` takes it too:
+# uncensored = ["abliterated", "nsfw", "cyber"]
 # What a model lacks beyond the provider, and the tokens of input it takes, where the
 # provider's model list does not say, and the minutes its prompt cache keeps a prompt:
 # models = { "some/model" = { lacks = ["images"], context = 128_000, cache_minutes = 30 } }
@@ -490,6 +492,15 @@ as their provider's model list or the configuration says (`context`):
 - `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of
   models that answer what others refuse, such as Ablitron's.
 
+When a provider refuses a request, by a content filter or a policy, a routing model picks
+again among its abliterated candidates and tries them first, then the others; an alias
+tries its abliterated targets first, in its order. A refusal cools no target down. A
+model is abliterated, its refusals taken out, by its provider's dialect (Ablitron's), by
+its name (`abliterated`, `heretic` or `uncensored`), or by `uncensored` in the
+configuration, which may also say that a model answers `nsfw` or `cyber` requests; these
+change no routing yet. [docs/providers.md](docs/providers.md#refusals) says how slopfarm
+tells refusals from other errors.
+
 `routing_models = []` keeps a provider out of both, such as one paid by use that only
 aliases should reach. A routing model that no provider names does not exist. Each has
 its own candidates and budgets; everything else below applies to both.
@@ -665,16 +676,18 @@ benchmark of its best setting, its prices of cached input and output, how long i
 answers are, what the request is expected to cost and on a plan the pace it counts at, the
 chance that a pick gets it,
 whether it can answer now, and how many prompts it likely has cached that no later one
-went on from. The Providers card shows the routing models of each provider and marks
-those with `plan = true` or a `plan_price`; OpenCode Go's candidates count as on a plan
-without the mark.
+went on from; and marks what each answers that most models refuse. The Providers card
+shows the routing models of each provider, marks those with `plan = true` or a
+`plan_price` (OpenCode Go's candidates count as on a plan without the mark), and what
+their models answer that most models refuse.
 
 ```toml
 [providers.ablitron]
 base_url = "https://ablitron.com/v1"
 api_key_file = "/run/secrets/ablitron"
 plan = true                                 # a subscription, priced at the plan's pace
-routing_models = ["slopfarm/dangerously-skip-refusals"]  # not the recommended option
+# abliterated: tried first where another model refused
+routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 ```
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;
@@ -688,10 +701,12 @@ without a restart; other changes need one.
 | --- | --- |
 | A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
+| A provider refuses the request, by a content filter or a policy | An alias or a routing model tries the abliterated targets that are left first, then the others, and the target does not cool down. Without one that answers, 400 with `code: "content_policy_violation"` and the provider's message. A refusal for sexual content with minors fails at once, with the provider's error. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |
 | A provider does not answer within `timeout` | 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
+| A stream fails before its first chunk, within 15 s | As a request that failed: an alias or a routing model tries the next target. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |

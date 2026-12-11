@@ -1,5 +1,9 @@
 //! What a provider's model list says about each model, in one shape for every provider.
 
+use std::collections::BTreeSet;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
 use slopfarm_types::{Model, ReasoningEffort, Value};
 
 use crate::price::GO_PRICE;
@@ -21,6 +25,33 @@ pub struct Offer {
     pub plan_share: Option<f64>,
     /// What the model lacks beyond what its provider lacks.
     pub lacks: Vec<Feature>,
+    /// What it answers that most models refuse, any of them.
+    pub uncensored: BTreeSet<Uncensored>,
+}
+
+/// One thing that a model answers although most models refuse it; a model may answer
+/// several, or all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Uncensored {
+    /// Whatever it is asked: its refusals were taken out.
+    Abliterated,
+    /// Sexual content.
+    Nsfw,
+    /// Attacks on computers, such as exploits and malware.
+    Cyber,
+}
+
+impl Uncensored {
+    /// What an abliterated model answers.
+    pub const ALL: [Self; 3] = [Self::Abliterated, Self::Nsfw, Self::Cyber];
+}
+
+/// The name in configuration files and on the dashboard, such as `abliterated`.
+impl fmt::Display for Uncensored {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?.replace('"', ""))
+    }
 }
 
 impl Dialect {
@@ -40,7 +71,20 @@ impl Dialect {
             efforts: None,
             plan_share: None,
             lacks: Vec::new(),
+            uncensored: self.uncensored(),
         };
+        // Models that say in the name that they are abliterated answer all; one named for
+        // cyber answers that.
+        let id = model.id.to_lowercase();
+        if ["abliterated", "heretic", "uncensored"]
+            .iter()
+            .any(|word| id.contains(word))
+        {
+            offer.uncensored.extend(Uncensored::ALL);
+        }
+        if id.contains("cyber") {
+            offer.uncensored.insert(Uncensored::Cyber);
+        }
         match self {
             Self::OpenCode => {
                 let text = &extra.get("cost").unwrap_or(&Value::Null)["text"];
@@ -258,5 +302,24 @@ mod tests {
         assert_eq!(offer.model, "MiniMax-M4");
         assert_eq!((offer.context, offer.price, offer.plan_share), (None, None, None));
         assert!(offer.lacks.is_empty());
+    }
+
+    #[test]
+    fn names_and_ablitron_tell_uncensored_models() {
+        use Uncensored::{Abliterated, Cyber, Nsfw};
+        let tags = |dialect: Dialect, id: &str| dialect.offer(&Model::new(id, "")).uncensored;
+        for (id, expected) in [
+            ("huihui-ai/Qwen3-8B-abliterated", vec![Abliterated, Nsfw, Cyber]),
+            ("p-e-w/gemma-4-12b-it-heretic", vec![Abliterated, Nsfw, Cyber]),
+            ("venice/Uncensored-24B", vec![Abliterated, Nsfw, Cyber]),
+            ("acme/CyberCoder-7B", vec![Cyber]),
+            ("moonshotai/kimi-k3.1-pro", vec![]),
+        ] {
+            assert_eq!(tags(Dialect::OpenAi, id), expected.into_iter().collect(), "{id}");
+        }
+        assert_eq!(
+            tags(Dialect::Ablitron, "ablitron-pro"),
+            [Abliterated, Nsfw, Cyber].into()
+        );
     }
 }

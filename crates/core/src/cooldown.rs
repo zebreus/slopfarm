@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use slopfarm_downstream::Error;
 
-use crate::gateway::{lacking, wrong};
+use crate::gateway::{censored, lacking, wrong};
 use crate::lock;
 
 /// How long a target cools down after a failure when the provider does not say.
@@ -59,12 +59,13 @@ impl Cooldowns {
     }
 
     /// Notes how an attempt at a target ended. An answer ends its cooldown, and a failure
-    /// cools it down unless the request was wrong, the provider only lacked a feature, or
-    /// the consumer went away, which says nothing about the target.
+    /// cools it down unless the request was wrong, the provider only lacked a feature or
+    /// refused what the request asks, or the consumer went away, which says nothing about
+    /// the target.
     pub(crate) fn note(&self, target: &str, result: Result<(), &Error>, now: SystemTime) {
         match result {
             Ok(()) => drop(lock(&self.0).remove(target)),
-            Err(error) if !wrong(error) && !lacking(error) && error.status.as_u16() != 499 => {
+            Err(error) if !wrong(error) && !lacking(error) && !censored(error) && error.status.as_u16() != 499 => {
                 let reason = format!("{} {}", error.status.as_u16(), error.body.message);
                 self.failed(target, error.retry_after, reason, now);
             }

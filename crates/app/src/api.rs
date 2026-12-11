@@ -188,6 +188,8 @@ pub struct CandidateRow {
     /// Artificial Analysis's name of the model and its best setting.
     pub benchmark: String,
     pub intelligence: f64,
+    /// What it answers that most models refuse, such as `abliterated`.
+    pub uncensored: Vec<String>,
     /// `free`, `plan` or `by use`.
     pub tier: String,
     /// What a million tokens of cached input and of output count against budgets here, in
@@ -285,9 +287,10 @@ pub struct ProviderRow {
     pub dialect: String,
     /// The features the provider lacks.
     pub lacks: Vec<String>,
-    /// What the configuration says of some of its models, by model: the features they lack
-    /// beyond the provider's, and the tokens of input they take.
-    pub models: Vec<(String, Vec<String>, Option<u64>)>,
+    /// What all its models answer that most models refuse, such as `abliterated`.
+    pub uncensored: Vec<String>,
+    /// What the configuration says of some of its models.
+    pub models: Vec<ConfiguredModel>,
     /// How much its requests count against budgets: estimated costs and reported ones.
     pub cost_multiplier: (f64, f64),
     /// Whether it is configured as paid by a subscription.
@@ -300,6 +303,17 @@ pub struct ProviderRow {
     pub searches: bool,
     /// Whether it serves models; those that only search serve none.
     pub serves_models: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfiguredModel {
+    pub model: String,
+    /// The features it lacks beyond the provider's.
+    pub lacks: Vec<String>,
+    /// The tokens of input it takes.
+    pub context: Option<u64>,
+    /// What it answers that most models refuse beyond the provider's.
+    pub uncensored: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

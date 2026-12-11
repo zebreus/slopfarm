@@ -316,16 +316,23 @@ async fn streams_pass_without_buffering_over_tcp() {
         std::future::pending(),
     ));
 
+    let event = |i: usize| {
+        let chunk = json!({"id": "1", "choices": [{"index": 0, "delta": {"content": i.to_string()}}]});
+        format!("data: {chunk}\n\n")
+    };
+    // The gateway passes a stream on once its first chunk came.
+    send.send(event(0)).await.unwrap();
     let client = slopfarm_upstream::Client::new(&gateway).unwrap();
     let mut chunks = client
         .stream(&mut ChatRequest::new("mock/m", vec![Message::user("hi")]))
         .await
         .unwrap();
+    let first = chunks.next().await.unwrap().unwrap();
+    assert_eq!(first.choices[0].delta.content.as_deref(), Some("0"));
     let mut times = Vec::new();
-    for i in 0..200 {
+    for i in 1..200 {
         let sent = Instant::now();
-        let chunk = json!({"id": "1", "choices": [{"index": 0, "delta": {"content": i.to_string()}}]});
-        send.send(format!("data: {chunk}\n\n")).await.unwrap();
+        send.send(event(i)).await.unwrap();
         let chunk = tokio::time::timeout(Duration::from_secs(5), chunks.next())
             .await
             .expect("no buffering")

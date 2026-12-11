@@ -16,7 +16,7 @@ use hyper_util::rt::TokioExecutor;
 use ipnet::IpNet;
 use slopfarm_types::ModelList;
 
-use crate::error::error_body;
+use crate::error::{censored, error_body};
 use crate::reach::Reach;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
@@ -437,6 +437,9 @@ impl Client {
         }
         if body.message.is_empty() {
             body.message = status.to_string();
+        }
+        if censored(&bytes) {
+            return Err(Error::Censored(Box::new(body)));
         }
         Err(Error::Api {
             status,

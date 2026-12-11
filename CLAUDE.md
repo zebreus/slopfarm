@@ -26,15 +26,18 @@ files changed, and asks once per set of changes to fit them into the project.
 
 - `types`: the OpenAI wire types. `upstream`: the provider client, and the web client
   for everything else slopfarm fetches; `Dialect` holds what each
-  provider lacks, how it spells the API and whether it reports costs, `quota.rs` reads
-  the usage limits a provider reports, `offer.rs` what its model list says about each
-  model, `price.rs` what models cost and the price lists a provider publishes for a key,
+  provider lacks, how it spells the API, whether it reports costs and what its models
+  answer that most models refuse, `error.rs` tells refusals from other errors, `quota.rs`
+  reads the usage limits a provider reports, `offer.rs` what its model list and the
+  model's name say about each model, `price.rs` what models cost and the price lists a
+  provider publishes for a key,
   `search.rs` the web search of providers that search, some of which serve no models,
   `tape.rs` records what goes over the wire, and `reach.rs` which addresses a client may
   connect to, public ones only for consumers' image URLs. Provider-specific APIs stay in
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
-  emulation of what providers lack, web search for every model (`search.rs`), secret
+  after a refusal to the abliterated models first, emulation of what providers lack, web
+  search for every model (`search.rs`), secret
   hiding, budgets, what requests cost and are expected to cost, with the pace of plans
   (`cost.rs`), and the prices of the models, wherever they come from
   (`cost/prices.rs`), the providers' limits

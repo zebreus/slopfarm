@@ -99,6 +99,71 @@ The names that `lacks`, `supports` and `unsupported_feature` errors use: `stream
 `message_names`, `max_completion_tokens`, `max_tokens`, `text_completions`, `suffix`,
 `echo`, `best_of`.
 
+## Refusals
+
+A provider refuses a request when a content filter, a moderation or a usage policy
+blocks it. Routers pass on the errors of the providers they relay in shapes of their
+own, so slopfarm does not tell refusals by provider. An error counts as a refusal when
+its body holds any of these words, in any case: in an error status, or as the error of
+a successful answer or of a stream.
+
+| Words | From |
+| --- | --- |
+| `content_policy`, `content management policy`, `ResponsibleAIPolicyViolation` | OpenAI's code `content_policy_violation`, and [Azure's content filter](https://learn.microsoft.com/azure/ai-foundry/openai/concepts/content-filter), which Meta passes on through OpenRouter, and OpenCode Go in its message (seen live on 2026-12-11) |
+| `safety system`, `moderation_blocked`, `flagged as potentially violating`, `cyber_policy` | OpenAI: [images](https://community.openai.com/t/constant-false-positives-image-may-contain-content-that-is-not-allowed-by-our-safety-system/782241), [gpt-image](https://community.openai.com/t/api-issue-moderation-over-refusals-on-gpt-image-2-with-moderation-low-where-chatgpt-always-succeeds/1388964), [`invalid_prompt`](https://community.openai.com/t/invalid-prompt-your-prompt-was-flagged-as-potentially-violating-our-usage-policy/1391512), [cyber safety checks](https://developers.openai.com/api/docs/guides/safety-checks/cybersecurity) |
+| `content filter` | Anthropic's "Output blocked by content filtering policy" ([refusals](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)) |
+| `requires moderation`, `input was flagged`, `"error_type":"refusal"` | [OpenRouter](https://openrouter.ai/docs/api/reference/errors-and-debugging.md): its moderation, and the refusals it relays |
+| `content exists risk` | [DeepSeek](https://api-docs.deepseek.com/guides/safety) |
+| `considered high risk` | [Kimi](https://platform.kimi.ai/docs/api/errors.md) |
+| `data_inspection_failed`, `DataInspectionFailed`, `inappropriate content` | [Alibaba](https://www.alibabacloud.com/help/en/model-studio/error-code) |
+| `unsafe or sensitive`, `敏感内容` | [Z.ai](https://docs.z.ai/api-reference/api-code.md) and [Zhipu](https://docs.bigmodel.cn/cn/api/api-code), 1301 |
+| `flagged as sensitive`, `涉敏` | [MiniMax](https://platform.minimax.io/docs/api-reference/errorcode), 1026 and 1027 |
+| `unsafe_request` | [Baidu Qianfan](https://cloud.baidu.com/doc/qianfan-api/s/Om9b4yj3w) |
+
+Broader words would catch other errors: `moderation` and `safety_` also name request
+fields, `content policy` is in [Azure's 403 for a blocked
+resource](https://learn.microsoft.com/en-us/answers/questions/5544419/azureopenai-error-403-forbidden-your-resource-has),
+`usage policy` in Z.ai's rate limit 1313 ("Fair Usage Policy"), `guardrail` in
+OpenRouter's 404 when a key's settings leave no endpoint, and `refusal` in every OpenAI
+answer, as `"refusal": null`. The tests in `crates/upstream/src/error.rs` hold refusals
+seen live and documented, and errors like these.
+
+A refusal reaches the consumer as 400 with OpenAI's `code: "content_policy_violation"`
+and the provider's message. Before that, an alias or a routing model tries its other
+targets: the abliterated ones first, then the rest. A refusal cools no target down. A
+refusal for sexual content with minors, as `sexual/minors` (OpenAI's moderation category,
+which OpenRouter names) or `csam`, is tried nowhere else and keeps the provider's error.
+
+slopfarm waits up to 15 seconds for the first chunk of a stream, so that a stream that
+refuses in its first event, as OpenRouter's do, goes to another target too. A refusal
+later in a stream ends it with an error event.
+
+Refusals in successful answers are not told yet, such as `finish_reason:
+"content_filter"`, Anthropic's `stop_reason: "refusal"`, or a refusal in the text.
+
+### What a model answers
+
+A model may answer any of three things that most models refuse: `abliterated`, whatever
+it is asked, since its refusals were taken out; `nsfw`, sexual content; and `cyber`,
+attacks on computers. After a refusal, the abliterated targets come first; `nsfw` and
+`cyber` change no routing yet, and are there for a later classification of requests.
+They come from:
+
+- the dialect: Ablitron's models answer all three;
+- the name: a model whose ID holds `abliterated`, `heretic` or `uncensored` answers all
+  three, and one that holds `cyber` answers `cyber`;
+- the configuration, as written: `uncensored` of a provider for all its models, and of a
+  model for that model.
+
+```toml
+[providers.uncensored-host]
+base_url = "https://uncensored-host.example/v1"
+uncensored = ["abliterated", "nsfw", "cyber"]
+
+[providers.openrouter.models."lab/model"]
+uncensored = ["nsfw", "cyber"]
+```
+
 ## Dialects
 
 slopfarm detects the dialect from `base_url`; unknown URLs get `generic`, which
@@ -452,9 +517,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   for 10 minutes, as after a 502; a request for it alone is still tried.
 - Ablitron passes requests on to an inference provider it does not name, and makes no
   claim of zero retention.
-- Configure it into `slopfarm/dangerously-skip-refusals` alone, on its plan. Artificial
-  Analysis does not list its models, so rate Pro like GLM-5.3; Core, without a rating,
-  is no candidate. Pro counts at GLM-5.3's best setting, `max` on 2026-12-07; Artificial
+- Configure it into both routing models, on its plan: its models are abliterated, so the
+  routing models try them first where another model refused a request (see
+  [refusals](#refusals)). Rated like GLM-5.3 less 2 points, Pro scores 30, above the
+  recommended option's floor of 29. Artificial Analysis does not list its models, so
+  rate Pro like GLM-5.3; Core, without a rating, is no candidate. Pro counts at GLM-5.3's best setting, `max` on 2026-12-07; Artificial
   Analysis measured GLM-5.3 only at `max` and `low`. At `max`, Pro reasoned through
   14,574 of its 16,384 tokens on a puzzle, against 989 at `high`, and used 5% of
   Starter's 5 hours; so it runs at `high` unless the request asks for an effort:
@@ -465,7 +532,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   api_key_file = "/run/secrets/ablitron"
   plan = true
   cost_multiplier = { estimated = 0.87 }
-  routing_models = ["slopfarm/dangerously-skip-refusals"]
+  routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 
   [artificial_analysis]
   api_key_file = "/run/secrets/artificial-analysis"

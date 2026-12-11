@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use tokio::time::{Instant, Sleep};
 
 use crate::Error;
-use crate::error::error_body;
+use crate::error::reported;
 use crate::normalize::Normalize;
 use crate::sse::{Decoder, Event};
 use crate::tape::Track;
@@ -158,7 +158,7 @@ fn decode<T: DeserializeOwned>(event: &Event<'_>) -> Next<T> {
         return Next::Skip;
     }
     if event.event == b"error" {
-        return Next::Item(Err(Error::Reported(Box::new(error_body(data)))));
+        return Next::Item(Err(reported(data)));
     }
     Next::Item(parse(data))
 }
@@ -171,7 +171,7 @@ pub(crate) fn parse<T: DeserializeOwned>(data: &[u8]) -> Result<T, Error> {
     if data.windows(7).any(|w| w == b"\"error\"")
         && serde_json::from_slice::<serde_json::Value>(data).is_ok_and(|v| !v["error"].is_null())
     {
-        return Err(Error::Reported(Box::new(error_body(data))));
+        return Err(reported(data));
     }
     serde_json::from_slice(data).map_err(Error::Decode)
 }

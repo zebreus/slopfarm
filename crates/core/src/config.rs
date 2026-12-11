@@ -225,6 +225,12 @@ pub struct Provider {
     /// Features the provider has, although its dialect says otherwise.
     #[serde(default)]
     pub supports: Vec<slopfarm_upstream::Feature>,
+    /// What all its models answer that most models refuse, beyond what its dialect says:
+    /// any of `abliterated`, whose refusals were taken out and which slopfarm tries first
+    /// after a refusal, `nsfw` and `cyber`. Each counts as written, so a provider of
+    /// abliterated models names all three.
+    #[serde(default)]
+    pub uncensored: Vec<slopfarm_upstream::Uncensored>,
     /// How much the requests to the provider count against budgets, as a multiple of
     /// what they cost.
     #[serde(default)]
@@ -232,8 +238,8 @@ pub struct Provider {
     /// Whether a subscription pays for the requests, such as a coding plan. The routing
     /// models count what its requests cost at the plan's pace, how fast its windows are
     /// used for how fast they pass, the more so the dearer the model. OpenCode Go's models
-    /// count as on a plan without it; a
-    /// provider that publishes no allowance needs `plan_price`.
+    /// count as on a plan without it; a provider that publishes no allowance needs
+    /// `plan_price`.
     #[serde(default)]
     pub plan: bool,
     /// What the plan costs a month in USD, which a plan needs where the provider publishes
@@ -260,6 +266,10 @@ pub struct Model {
     /// The most tokens of input it takes, in place of what its model list says. The
     /// routing models take only models known to take 350,000.
     pub context: Option<u64>,
+    /// What it answers that most models refuse, beyond what its provider and its name say,
+    /// such as `["nsfw", "cyber"]`.
+    #[serde(default)]
+    pub uncensored: Vec<slopfarm_upstream::Uncensored>,
     /// How many minutes its prompt cache likely keeps a prompt after the last one that
     /// had it, in place of what slopfarm saw live of the model, or 10.
     pub cache_minutes: Option<u64>,

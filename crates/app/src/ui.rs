@@ -6,8 +6,9 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, CoolingRow, Dashboard, DirectoryView, DonationRow,
-    FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow, SecretRow, Setup, Totals,
+    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow, Dashboard,
+    DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow,
+    SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -415,6 +416,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
                 "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,250 tokens on, for as long after the last prompt that had it as the model's cache likely keeps one (Cache): as the configuration says, else as slopfarm saw live, else 10 minutes; unless the model cannot answer. Where several have that start, the pick is among them. "
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
+                "A request that a model refuses, by a content filter or a policy, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
                 "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
@@ -434,7 +436,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
-                                td { code { "{c.target}" } }
+                                td { code { "{c.target}" } Uncensored { tags: c.uncensored } }
                                 td { {c.input.join(", ")} }
                                 td { "{c.effort}" }
                                 td { "{c.benchmark}" }
@@ -690,6 +692,16 @@ fn Donations(donations: Vec<DonationRow>) -> Element {
     }
 }
 
+/// What a model answers that most models refuse, such as `abliterated`.
+#[component]
+fn Uncensored(tags: Vec<String>) -> Element {
+    rsx! {
+        for tag in tags {
+            span { key: "{tag}", class: "chip", title: "answers what most models refuse; after a refusal, requests go to abliterated models first", "{tag}" }
+        }
+    }
+}
+
 #[component]
 fn Providers(setup: Setup) -> Element {
     rsx! {
@@ -699,7 +711,7 @@ fn Providers(setup: Setup) -> Element {
                 table {
                     thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } } }
                     tbody {
-                        for ProviderRow { name, base_url, has_key, dialect, lacks, models, plan, routing_models, searches, serves_models, .. } in setup.providers {
+                        for ProviderRow { name, base_url, has_key, dialect, lacks, uncensored, models, plan, routing_models, searches, serves_models, .. } in setup.providers {
                             tr { key: "{name}",
                                 td {
                                     code { "{name}" }
@@ -709,17 +721,19 @@ fn Providers(setup: Setup) -> Element {
                                     if searches {
                                         span { class: "chip", title: "slopfarm searches the web with it for every model", "search" }
                                     }
+                                    Uncensored { tags: uncensored }
                                 }
                                 td { class: "muted", "{base_url}" }
                                 td { "{dialect}" }
                                 td { class: "muted", title: lacks.join(", "),
                                     if !serves_models { "no models" } else if lacks.is_empty() { "nothing" } else { {plural(lacks.len() as u64, "feature")} }
-                                    for (model, lacks, context) in models {
+                                    for ConfiguredModel { model, lacks, context, uncensored } in models {
                                         div { key: "{model}", code { "{model}" } ": {lacks.join(\", \")}"
                                             if let Some(context) = context {
                                                 if !lacks.is_empty() { "; " }
                                                 "takes {plural(context, \"token\")}"
                                             }
+                                            Uncensored { tags: uncensored }
                                         }
                                     }
                                 }

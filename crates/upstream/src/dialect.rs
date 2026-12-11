@@ -6,11 +6,13 @@
 //! of supported parameters without it, or when a live request shows it. Sources are in
 //! `docs/providers.md`.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use slopfarm_types::{ChatRequest, Message, ReasoningEffort, ResponseFormat, Role, ToolCall};
 
 use crate::features::forces_a_call;
-use crate::{Capabilities, Feature};
+use crate::{Capabilities, Feature, Uncensored};
 
 /// How a provider speaks: the OpenAI API for its models, and its own API for web search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -444,6 +446,15 @@ impl Dialect {
     /// Whether the provider serves models; those that only search the web serve none.
     pub fn serves_models(self) -> bool {
         !matches!(self, Self::Exa | Self::Tavily | Self::Firecrawl)
+    }
+
+    /// What all of the provider's models answer that most models refuse: Ablitron's are
+    /// abliterated.
+    pub fn uncensored(self) -> BTreeSet<Uncensored> {
+        match self {
+            Self::Ablitron => Uncensored::ALL.into(),
+            _ => BTreeSet::new(),
+        }
     }
 
     /// Whether answers report what they cost, as `usage.cost`.

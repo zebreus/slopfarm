@@ -88,16 +88,22 @@ base_url = "http://127.0.0.1:11434/v1"
 # The routing models that may pick the provider's models (see [artificial_analysis]);
 # [] keeps it out of all, such as a provider paid by use that only aliases should reach.
 # routing_models = ["slopfarm/recommended-option"]  # default; or "slopfarm/dangerously-skip-refusals"
+# What all its models answer that most models refuse, beyond what its dialect and their
+# names say: any of "abliterated" (their refusals were taken out), "nsfw" and "cyber",
+# each as written; a model takes it too, in `models`. When a provider refuses a request,
+# aliases and routing models try the abliterated models first.
+# uncensored = ["abliterated", "nsfw", "cyber"]
 
 # Ablitron's abliterated models, on a plan that counts usage at list prices: on Starter,
 # 23 USD of it a month for 20 USD. slopfarm skips Ablitron at a used-up window, which
-# keeps most requests off prepaid credit.
+# keeps most requests off prepaid credit. In both routing models, they answer what
+# the others refuse.
 # [providers.ablitron]
 # base_url = "https://ablitron.com/v1"
 # api_key_file = "/run/secrets/ablitron"
 # plan = true
 # cost_multiplier = { estimated = 0.87 }
-# routing_models = ["slopfarm/dangerously-skip-refusals"]
+# routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 # Ablitron Pro takes text only and 1,000,000 tokens, which Ablitron's model list does
 # not say.
 # [providers.ablitron.models."ablitron-pro"]

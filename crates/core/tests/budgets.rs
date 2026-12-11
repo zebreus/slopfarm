@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
@@ -469,7 +470,7 @@ async fn copies_that_answered_count_for_their_target_when_another_fails() {
 #[tokio::test]
 async fn streamed_copies_that_finished_count_when_another_fails() {
     // Of each request's two copies, one streams its answer for 0.50 USD, and the other
-    // fails once that one has finished.
+    // starts, then fails once that one has finished.
     let calls = Arc::new(AtomicUsize::new(0));
     let answer = move || async move {
         if calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
@@ -480,11 +481,13 @@ async fn streamed_copies_that_finished_count_when_another_fails() {
             answer["usage"] = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
             return sse([answer]);
         }
+        let start = chunk("m", json!([{"index": 0, "delta": {"role": "assistant"}}]));
         let error = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            Ok::<_, Infallible>("data: {\"error\": {\"message\": \"overloaded\"}}\n\n")
+            Ok::<_, Infallible>("data: {\"error\": {\"message\": \"overloaded\"}}\n\n".to_owned())
         };
-        let body = Body::from_stream(futures_util::stream::once(error));
+        let start = futures_util::stream::iter([Ok(format!("data: {start}\n\n"))]);
+        let body = Body::from_stream(start.chain(futures_util::stream::once(error)));
         ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
     };
     let base = serve(Router::new().route("/v1/chat/completions", post(answer))).await;

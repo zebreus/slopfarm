@@ -21,7 +21,7 @@
 //! own catalog.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as Atomic};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +30,7 @@ use futures_util::future::join_all;
 use serde::Deserialize;
 use slopfarm_downstream::{Error, StatusCode};
 use slopfarm_types::{Model, ReasoningEffort};
-use slopfarm_upstream::{Capabilities, Feature, Offer, Price};
+use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Uncensored};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 use crate::budget::{Budgets, Layer};
@@ -146,6 +146,8 @@ pub struct Candidate {
     /// What the model lacks beyond what its provider lacks, and what routing models take
     /// from no model.
     pub lacks: Vec<Feature>,
+    /// What it answers that most models refuse.
+    pub uncensored: BTreeSet<Uncensored>,
 }
 
 impl Candidate {
@@ -378,6 +380,7 @@ impl Seller {
             name,
             price,
             lacks: offer.lacks.iter().copied().chain(RARE).collect(),
+            uncensored: offer.uncensored.clone(),
         }
     }
 }
@@ -695,7 +698,8 @@ impl Recommender {
     }
 
     /// The targets to try for a request of about `tokens` of input with these starts that
-    /// asks for an effort, or for none, in order.
+    /// asks for an effort, or for none, in order; and the abliterated ones by name, in the
+    /// order of a pick among them alone, to try first once a target refused the request.
     pub(crate) fn route<E: Emulate>(
         &self,
         request: &E,
@@ -704,7 +708,7 @@ impl Recommender {
         starts: &[Start],
         asked: Option<ReasoningEffort>,
         budgeted: bool,
-    ) -> Result<Vec<Target>, Error> {
+    ) -> Result<(Vec<Target>, Vec<String>), Error> {
         let name = self.0.model.name();
         if tokens > MAX_INPUT_TOKENS {
             let message = format!("the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}");
@@ -723,14 +727,21 @@ impl Recommender {
                 .with_param(feature)
         })?;
         let now = SystemTime::now();
-        let ranked = rank(
-            candidates,
-            |c| self.usability(c, now),
-            |c| self.quote(c, tokens, now),
-            |c| self.0.shared.prefixes.cached(&c.target(), starts, now),
-            self.preference(),
-            getrandom::u64().unwrap_or_default(),
-        );
+        let pick = |candidates| {
+            rank(
+                candidates,
+                |c| self.usability(c, now),
+                |c| self.quote(c, tokens, now),
+                |c| self.0.shared.prefixes.cached(&c.target(), starts, now),
+                self.preference(),
+                getrandom::u64().unwrap_or_default(),
+            )
+        };
+        let abliterated: Vec<_> = (candidates.iter().copied())
+            .filter(|c| c.uncensored.contains(&Uncensored::Abliterated))
+            .collect();
+        let uncensored = pick(abliterated).iter().map(|c| c.target()).collect();
+        let ranked = pick(candidates);
         if ranked.is_empty() {
             let errors = self.errors(&catalog).join("; ");
             let over = self
@@ -747,8 +758,7 @@ impl Recommender {
                 Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
             );
         }
-        Ok(ranked
-            .into_iter()
+        let targets = (ranked.into_iter())
             .map(|c| Target {
                 provider: self.provider(&c.provider).clone(),
                 model: c.model.clone(),
@@ -761,7 +771,8 @@ impl Recommender {
                     price: c.price,
                 }),
             })
-            .collect())
+            .collect();
+        Ok((targets, uncensored))
     }
 
     /// The routing model as it stands, for the dashboard.
@@ -1018,6 +1029,7 @@ mod tests {
             efforts: efforts.map(|e| e.iter().map(|e| ReasoningEffort::from(*e)).collect()),
             plan_share,
             lacks: Vec::new(),
+            uncensored: BTreeSet::new(),
         }
     }
 
