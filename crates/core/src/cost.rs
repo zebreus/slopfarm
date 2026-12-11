@@ -16,12 +16,12 @@
 //! nudge: their pace to the power of 0.1, from 0.79 to 1.26.
 //!
 //! A model counts its plan's pace to a power that grows with its price of uncached input:
-//! 0.3 at 0.1 USD per million tokens or less, 1.3 at 5 USD or more, by doublings of the
+//! 0.3 at 0.1 USD per million tokens or less, 1.3 at 1.50 USD or more, by doublings of the
 //! price in between. A plan that would leave some of its allowance unused so makes its
 //! dearer, better models cheaper by more than its cheap ones, and the allowance goes to
 //! better answers, not only to more of them; a plan that would run out saves it on its
-//! cheap ones. At a pace of 0.1, a model at 0.1 USD counts half its cost, one at 5 USD a
-//! twentieth.
+//! cheap ones. At a pace of 0.1, a model at 0.1 USD counts half its cost, one at 1.50 USD
+//! a twentieth.
 
 mod prices;
 
@@ -42,7 +42,7 @@ const NUDGE: f64 = 0.1;
 /// The power to which a model counts its plan's pace at a price of input in USD per
 /// million tokens: at the cheap one and below, and at the dear one and above.
 const CHEAP: (f64, f64) = (0.1, 0.3);
-const DEAR: (f64, f64) = (5.0, 1.3);
+const DEAR: (f64, f64) = (1.5, 1.3);
 
 /// How the requests to a provider's model are paid, as [`Prices`] finds it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -172,7 +172,7 @@ pub(crate) fn pace(windows: &[Window], now: SystemTime) -> f64 {
 }
 
 /// The power to which a model at this price of input, in USD per million tokens, counts
-/// its plan's pace: from 0.3 at 0.1 USD or less to 1.3 at 5 USD or more, by doublings of
+/// its plan's pace: from 0.3 at 0.1 USD or less to 1.3 at 1.50 USD or more, by doublings of
 /// the price in between.
 fn power(input: f64) -> f64 {
     let at = ((input / CHEAP.0).log2() / (DEAR.0 / CHEAP.0).log2()).clamp(0.0, 1.0);
@@ -237,11 +237,11 @@ mod tests {
         };
         let fast = [window(now, 30 * 24, 0.5, 0.7)];
         // 300,000 tokens at 0.2 USD a million and 1,000 at 10, a sixth of that on the plan,
-        // at its pace of 5/3 to the power of 1.07 for a model at 2 USD: 1.72.
+        // at its pace of 5/3 to the power of 1.3 for a model at 2 USD: 1.94.
         let quote = plan.quote(300_000, 1_000.0, &fast, now);
         let usd = (0.06 + 0.01) / 6.0;
         assert!((quote.usd.unwrap() - usd).abs() < 1e-12, "{quote:?}");
-        assert!((quote.paced().unwrap() - usd * 1.7236).abs() < 1e-6, "{quote:?}");
+        assert!((quote.paced().unwrap() - usd * 1.9427).abs() < 1e-6, "{quote:?}");
 
         let usage = Pricing {
             share: None,
@@ -268,15 +268,15 @@ mod tests {
 
     #[test]
     fn a_dearer_model_counts_its_plans_pace_more() {
-        // 0.3 at 0.1 USD a million tokens of input and less, 1.3 at 5 and more, by
-        // doublings of the price in between: 0.8 halfway, at 0.71 USD.
-        let halfway = (0.1f64 * 5.0).sqrt();
-        for (input, expected) in [(0.0, 0.3), (0.1, 0.3), (halfway, 0.8), (5.0, 1.3), (50.0, 1.3)] {
+        // 0.3 at 0.1 USD a million tokens of input and less, 1.3 at 1.50 and more, by
+        // doublings of the price in between: 0.8 halfway, at 0.39 USD.
+        let halfway = (0.1f64 * 1.5).sqrt();
+        for (input, expected) in [(0.0, 0.3), (0.1, 0.3), (halfway, 0.8), (1.5, 1.3), (50.0, 1.3)] {
             assert!((power(input) - expected).abs() < 1e-12, "{input}");
         }
         // A month nearly gone with nothing used counts at 0.1: a model at 0.1 USD at half
-        // its cost, one at 5 USD at a twentieth. One used up at once counts at 10: twice and
-        // 20 times.
+        // its cost, one at 1.50 USD at a twentieth. One used up at once counts at 10: twice
+        // and 20 times.
         let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
         let pace = |input, windows: &[Window]| {
             let price = Price {
@@ -293,7 +293,7 @@ mod tests {
         };
         for (through, used, cheap, dear) in [(0.99, 0.0, 0.5, 0.05), (0.0, 0.999, 2.0, 20.0)] {
             let month = [window(now, 30 * 24, through, used)];
-            for (input, expected) in [(0.1, cheap), (5.0, dear)] {
+            for (input, expected) in [(0.1, cheap), (1.5, dear)] {
                 let paced = pace(input, &month);
                 assert!((paced / expected - 1.0).abs() < 0.01, "{input} USD: {paced}");
             }

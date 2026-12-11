@@ -413,13 +413,13 @@ async fn an_account_used_fast_gets_fewer_picks() {
     // With none of its time passed, a window's pace is one over the share of it left:
     // the month's counts in full, those of the 5 hours and the week, half used, are 2 to
     // the power of 0.1 each: 1.64 and 3.83. Kimi, at 2 USD a million tokens of input,
-    // counts them to the power of 1.07. The fast account's Kimi costs 2.47 times the
-    // other's, 1.3 doublings.
+    // counts them to the power of 1.3. The fast account's Kimi costs 3.01 times the
+    // other's, 1.6 doublings.
     assert_eq!(
         seen,
         [
-            ("go-2/kimi-k3.1-pro".into(), Some(1.7), 73.0),
-            ("go-1/kimi-k3.1-pro".into(), Some(4.18), 27.0),
+            ("go-2/kimi-k3.1-pro".into(), Some(1.9), 78.0),
+            ("go-1/kimi-k3.1-pro".into(), Some(5.73), 22.0),
         ]
     );
 }

@@ -567,11 +567,11 @@ That is the pace of all the plan's windows; a model that fewer of them limit cou
 the pace of those, such as MiniMax-M4 at that of the week.
 
 A model counts its plan's pace to a power that grows with its price of uncached input:
-0.3 at 0.1 USD per million tokens or less, 1.3 at 5 USD or more, by doublings of the
+0.3 at 0.1 USD per million tokens or less, 1.3 at 1.50 USD or more, by doublings of the
 price in between. The same factor for every model of a plan would draw requests to a
 plan that leaves its allowance unused, but not to its better models: within the plan,
 each model would keep its chance against the others. With the power, a pace of 0.1
-counts a model at 0.1 USD at half its cost and one at 5 USD at a twentieth, so the
+counts a model at 0.1 USD at half its cost and one at 1.50 USD at a twentieth, so the
 allowance goes to better answers, not only to more of them; a pace of 10 counts them at
 twice and 20 times, so a plan that runs out saves what is left on its cheap models.
 The dashboard shows each candidate's pace to its power.
