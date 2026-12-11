@@ -231,7 +231,8 @@ pub struct Provider {
     pub cost_multiplier: CostMultiplier,
     /// Whether a subscription pays for the requests, such as a coding plan. The routing
     /// models count what its requests cost at the plan's pace, how fast its windows are
-    /// used for how fast they pass. OpenCode Go's models count as on a plan without it; a
+    /// used for how fast they pass, the more so the dearer the model. OpenCode Go's models
+    /// count as on a plan without it; a
     /// provider that publishes no allowance needs `plan_price`.
     #[serde(default)]
     pub plan: bool,

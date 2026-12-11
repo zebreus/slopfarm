@@ -367,11 +367,13 @@ async fn a_used_up_account_leaves_the_other() {
     assert_eq!(
         states,
         [
-            // MiniMax-M4's input costs 1.6 times Kimi's, which scores as high: 0.68 doublings,
-            // which leave 0.69 for its value and 0.69 for its provider's frontier, so 0.47
-            // to Kimi's 1.
-            ("go-2/kimi-k3.1-pro".into(), true, 68.0, 7),
-            ("go-2/minimax-m4".into(), true, 32.0, 21),
+            // Half of each window is used and none of its time gone: a pace of 2.3, which
+            // Kimi, at 2 USD a million tokens of input, counts at 2.43, MiniMax-M4, at 0.8, at
+            // 2. MiniMax-M4's input so costs 1.32 times Kimi's, which scores as high: 0.4
+            // doublings, which leave 0.86 for its value and 0.86 for its provider's
+            // frontier, so 0.75 to Kimi's 1.
+            ("go-2/kimi-k3.1-pro".into(), true, 57.0, 7),
+            ("go-2/minimax-m4".into(), true, 43.0, 21),
             // Until the end of 2098, then until the budget's day is over.
             ("go-1/kimi-k3.1-pro".into(), false, 0.0, 10),
             ("go-1/minimax-m4".into(), false, 0.0, 21),
@@ -410,13 +412,14 @@ async fn an_account_used_fast_gets_fewer_picks() {
         .collect();
     // With none of its time passed, a window's pace is one over the share of it left:
     // the month's counts in full, those of the 5 hours and the week, half used, are 2 to
-    // the power of 0.1 each. The fast account's Kimi costs 2.33 times the other's, 1.22
-    // doublings.
+    // the power of 0.1 each: 1.64 and 3.83. Kimi, at 2 USD a million tokens of input,
+    // counts them to the power of 1.07. The fast account's Kimi costs 2.47 times the
+    // other's, 1.3 doublings.
     assert_eq!(
         seen,
         [
-            ("go-2/kimi-k3.1-pro".into(), Some(1.64), 71.0),
-            ("go-1/kimi-k3.1-pro".into(), Some(3.83), 29.0),
+            ("go-2/kimi-k3.1-pro".into(), Some(1.7), 73.0),
+            ("go-1/kimi-k3.1-pro".into(), Some(4.18), 27.0),
         ]
     );
 }

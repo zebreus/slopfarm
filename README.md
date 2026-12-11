@@ -555,6 +555,16 @@ shows each plan's pace with its limits, and OpenTelemetry as `slopfarm_plan_pace
 That is the pace of all the plan's windows; a model that fewer of them limit counts at
 the pace of those, such as MiniMax-M4 at that of the week.
 
+A model counts its plan's pace to a power that grows with its price of uncached input:
+0.3 at 0.1 USD per million tokens or less, 1.3 at 5 USD or more, by doublings of the
+price in between. The same factor for every model of a plan would draw requests to a
+plan that leaves its allowance unused, but not to its better models: within the plan,
+each model would keep its chance against the others. With the power, a pace of 0.1
+counts a model at 0.1 USD at half its cost and one at 5 USD at a twentieth, so the
+allowance goes to better answers, not only to more of them; a pace of 10 counts them at
+twice and 20 times, so a plan that runs out saves what is left on its cheap models.
+The dashboard shows each candidate's pace to its power.
+
 A request that no model has a start of cached gets a pick: one at random of the models
 that can answer, however they are paid. A model's chance falls with how far it is from the best value,
 counted in doublings of the cost, where 5 points of score count as one: hardly for a
@@ -652,7 +662,7 @@ model: how much it is used, by the targets that answered, with their token share
 speed, what the requests cost and what they counted against its budgets, and every
 candidate in the order for a request with the input of the latest: the effort and
 benchmark of its best setting, its prices of cached input and output, how long its
-answers are, what the request is expected to cost and on a plan the plan's pace, the
+answers are, what the request is expected to cost and on a plan the pace it counts at, the
 chance that a pick gets it,
 whether it can answer now, and how many prompts it likely has cached that no later one
 went on from. The Providers card shows the routing models of each provider and marks
@@ -857,7 +867,7 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 | `gen_ai_client_operation_cost` | histogram | What each attempt cost in USD: as the provider reported it, or by its price at the model's share of a plan, times the provider's cost multiplier. Its `_sum` adds up the costs. |
 | `slopfarm_budget_spent_usd`, `slopfarm_budget_limit_usd` | gauge | What each window of a budget counts, and its limit, by `slopfarm_budget_layer`, `slopfarm_budget_name` and `slopfarm_window`. |
 | `slopfarm_provider_limit_used_ratio` | gauge | How much of each usage limit that a provider reports is used, by `slopfarm_provider` and `slopfarm_window`, as last fetched. |
-| `slopfarm_plan_pace_ratio` | gauge | How fast the windows of each plan are used for how fast they pass, by `slopfarm_provider`, as last fetched; routing counts the plan's prices times it. |
+| `slopfarm_plan_pace_ratio` | gauge | How fast the windows of each plan are used for how fast they pass, by `slopfarm_provider`, as last fetched; routing counts the plan's prices times it, to a power that grows with each model's price. |
 | `slopfarm_plan_points_seen_total`, `slopfarm_plan_points_expected_total` | counter | The points of a plan's windows that slopfarm's requests used, and those that their models' shares of the plan expect, by `slopfarm_provider`, `slopfarm_window` and `gen_ai_request_model`, where slopfarm sizes the windows, such as MiniMax's. |
 | `slopfarm_cooldown_seconds` | gauge | How long a `slopfarm_target` that failed still cools down. |
 

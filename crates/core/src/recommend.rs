@@ -1675,6 +1675,26 @@ mod tests {
                 chance("go/gemini-4-argon", 0.135),
             ]
         );
+        // Go's month is nearly over with nothing of it used: its pace is 0.1, which each
+        // model counts to the power of its price of input. Gemini 4 Argon, at 4 USD, counts
+        // at 0.057 and Kimi, at 2, at 0.086: Gemini 4 Argon costs 5.3 times Kimi rather than
+        // 8, and its chance doubles. MiniMax-M4, at 0.8, counts at 0.15 and costs 2.1 times
+        // Kimi rather than 1.24.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_500_000);
+        let mut month = slopfarm_upstream::Dialect::Exa.credit(0.0, now).unwrap();
+        month.starts_at = now.checked_sub(Duration::from_secs(99 * 60 * 60));
+        month.resets_at = Some(now + Duration::from_secs(60 * 60));
+        let month = [month];
+        let unused = |c: &Candidate| c.pricing.quote(0, c.answer, &month, now);
+        assert_eq!(
+            chances_for(&two, &used_up, &unused, None),
+            [
+                chance("go-2/kimi-k3.1-pro", 0.402),
+                chance("go/kimi-k3.1-pro", 0.402),
+                chance("go/minimax-m4", 0.084),
+                chance("go/gemini-4-argon", 0.112),
+            ]
+        );
         let rank =
             |cached: &dyn Fn(&Candidate) -> u64, random| targets(rank(&two, used_up, quote(0), cached, None, random));
         let ranked = rank(&cached("go/gemini-4-argon", 2_000), 0);

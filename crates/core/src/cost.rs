@@ -14,6 +14,14 @@
 //! rate, and what it leaves is paid for all the same; above 1, it runs out before it
 //! resets. The longest window counts in full. The shorter ones, which limit bursts, only
 //! nudge: their pace to the power of 0.1, from 0.79 to 1.26.
+//!
+//! A model counts its plan's pace to a power that grows with its price of uncached input:
+//! 0.3 at 0.1 USD per million tokens or less, 1.3 at 5 USD or more, by doublings of the
+//! price in between. A plan that would leave some of its allowance unused so makes its
+//! dearer, better models cheaper by more than its cheap ones, and the allowance goes to
+//! better answers, not only to more of them; a plan that would run out saves it on its
+//! cheap ones. At a pace of 0.1, a model at 0.1 USD counts half its cost, one at 5 USD a
+//! twentieth.
 
 mod prices;
 
@@ -31,6 +39,10 @@ use crate::config::CostMultiplier;
 const PACE: (f64, f64) = (0.1, 10.0);
 /// How much the shorter windows of a plan count: their pace to this power.
 const NUDGE: f64 = 0.1;
+/// The power to which a model counts its plan's pace at a price of input in USD per
+/// million tokens: at the cheap one and below, and at the dear one and above.
+const CHEAP: (f64, f64) = (0.1, 0.3);
+const DEAR: (f64, f64) = (5.0, 1.3);
 
 /// How the requests to a provider's model are paid, as [`Prices`] finds it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -117,9 +129,10 @@ impl Pricing {
     /// What a request with `tokens` of input and an answer of `answer` tokens is expected
     /// to cost, with the windows that limit the target as they stand `now`.
     pub(crate) fn quote(&self, tokens: u64, answer: f64, windows: &[Window], now: SystemTime) -> Quote {
+        let power = (self.price.or(self.guess)).map_or(1.0, |price| power(price.input));
         Quote {
             usd: (self.rates()).map(|rates| (tokens as f64 * rates.cached() + answer * rates.output) / 1e6),
-            pace: (self.tier() == Tier::Plan).then(|| pace(windows, now)),
+            pace: (self.tier() == Tier::Plan).then(|| pace(windows, now).powf(power)),
         }
     }
 }
@@ -129,7 +142,8 @@ impl Pricing {
 pub struct Quote {
     /// What it would count against budgets, in USD; `None` without rates.
     pub usd: Option<f64>,
-    /// The pace of the target's plan; `None` off a plan.
+    /// The pace of the target's plan, to a power that grows with the model's price;
+    /// `None` off a plan.
     pub pace: Option<f64>,
 }
 
@@ -155,6 +169,14 @@ pub(crate) fn pace(windows: &[Window], now: SystemTime) -> f64 {
     paces.sort_by_key(|(length, _)| Reverse(*length));
     let mut paces = paces.into_iter().map(|(_, pace)| pace);
     paces.next().unwrap_or(1.0) * paces.map(|pace| pace.powf(NUDGE)).product::<f64>()
+}
+
+/// The power to which a model at this price of input, in USD per million tokens, counts
+/// its plan's pace: from 0.3 at 0.1 USD or less to 1.3 at 5 USD or more, by doublings of
+/// the price in between.
+fn power(input: f64) -> f64 {
+    let at = ((input / CHEAP.0).log2() / (DEAR.0 / CHEAP.0).log2()).clamp(0.0, 1.0);
+    CHEAP.1 + (DEAR.1 - CHEAP.1) * at
 }
 
 #[cfg(test)]
@@ -214,11 +236,12 @@ mod tests {
             ..Pricing::default()
         };
         let fast = [window(now, 30 * 24, 0.5, 0.7)];
-        // 300,000 tokens at 0.2 USD a million and 1,000 at 10, a sixth of that on the plan.
+        // 300,000 tokens at 0.2 USD a million and 1,000 at 10, a sixth of that on the plan,
+        // at its pace of 5/3 to the power of 1.07 for a model at 2 USD: 1.72.
         let quote = plan.quote(300_000, 1_000.0, &fast, now);
         let usd = (0.06 + 0.01) / 6.0;
         assert!((quote.usd.unwrap() - usd).abs() < 1e-12, "{quote:?}");
-        assert!((quote.paced().unwrap() - usd * 5.0 / 3.0).abs() < 1e-12, "{quote:?}");
+        assert!((quote.paced().unwrap() - usd * 1.7236).abs() < 1e-6, "{quote:?}");
 
         let usage = Pricing {
             share: None,
@@ -241,6 +264,40 @@ mod tests {
         };
         assert_eq!(guessed.quote(300_000, 1_000.0, &[], now), quote, "at the guess");
         assert!(guessed.costless(), "which budgets never count");
+    }
+
+    #[test]
+    fn a_dearer_model_counts_its_plans_pace_more() {
+        // 0.3 at 0.1 USD a million tokens of input and less, 1.3 at 5 and more, by
+        // doublings of the price in between: 0.8 halfway, at 0.71 USD.
+        let halfway = (0.1f64 * 5.0).sqrt();
+        for (input, expected) in [(0.0, 0.3), (0.1, 0.3), (halfway, 0.8), (5.0, 1.3), (50.0, 1.3)] {
+            assert!((power(input) - expected).abs() < 1e-12, "{input}");
+        }
+        // A month nearly gone with nothing used counts at 0.1: a model at 0.1 USD at half
+        // its cost, one at 5 USD at a twentieth. One used up at once counts at 10: twice and
+        // 20 times.
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_500_000);
+        let pace = |input, windows: &[Window]| {
+            let price = Price {
+                input,
+                output: input * 5.0,
+                cached_input: None,
+            };
+            let plan = Pricing {
+                price: Some(price),
+                plan: true,
+                ..Pricing::default()
+            };
+            plan.quote(1_000, 100.0, windows, now).pace.unwrap()
+        };
+        for (through, used, cheap, dear) in [(0.99, 0.0, 0.5, 0.05), (0.0, 0.999, 2.0, 20.0)] {
+            let month = [window(now, 30 * 24, through, used)];
+            for (input, expected) in [(0.1, cheap), (5.0, dear)] {
+                let paced = pace(input, &month);
+                assert!((paced / expected - 1.0).abs() < 0.01, "{input} USD: {paced}");
+            }
+        }
     }
 
     #[test]
