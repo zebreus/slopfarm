@@ -1039,6 +1039,9 @@ impl Reported for ChatCompletion {
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
     }
+    fn refusal(&self) -> Option<&str> {
+        (self.choices.iter()).find_map(|choice| choice.message.refusal.as_deref().filter(|r| !r.is_empty()))
+    }
     fn service_tier(&self) -> Option<&ServiceTier> {
         self.service_tier.as_ref()
     }
@@ -1130,6 +1133,9 @@ impl Reported for ChatCompletionChunk {
     }
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
+    }
+    fn refusal(&self) -> Option<&str> {
+        (self.choices.iter()).find_map(|choice| choice.delta.refusal.as_deref().filter(|r| !r.is_empty()))
     }
     fn service_tier(&self) -> Option<&ServiceTier> {
         self.service_tier.as_ref()

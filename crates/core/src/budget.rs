@@ -475,7 +475,7 @@ impl Ledger {
 
 /// The characters of text in an answer or a chunk. Reasoning is mirrored to
 /// `reasoning_content`; it counts once.
-fn text(answer: &impl Serialize) -> usize {
+pub(crate) fn text(answer: &impl Serialize) -> usize {
     fn chars(value: &Value) -> usize {
         match value {
             Value::Object(fields) => fields

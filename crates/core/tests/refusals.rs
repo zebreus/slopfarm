@@ -28,6 +28,31 @@ enum Answers {
     NeverInStream,
     /// Never: OpenRouter's moderation flags sexual content with minors.
     NeverForMinors,
+    /// Never: it answers with OpenAI's refusal.
+    Refusal,
+    /// Never: a content filter stops the answer before its first word, as Azure's does.
+    Filtered,
+    /// A content filter stops the answer after its first word.
+    FilteredLate,
+}
+
+/// An answer that ends for `finish` after `delta`, the message of one choice, whole or
+/// streamed: a stream sends each of its fields in a chunk of its own.
+fn ending(body: &Value, delta: Value, finish: &str) -> Response {
+    let usage = json!({"prompt_tokens": 10, "completion_tokens": 2});
+    let chunk = |choice: Value| json!({"id": "a", "object": "chat.completion.chunk", "choices": [choice]});
+    if body["stream"] == true {
+        let fields = delta.as_object().unwrap().clone().into_iter();
+        let mut chunks: Vec<_> = (fields.map(|(field, value)| chunk(json!({"index": 0, "delta": {field: value}}))))
+            .chain([chunk(json!({"index": 0, "delta": {}, "finish_reason": finish}))])
+            .collect();
+        chunks.push(json!({"id": "a", "object": "chat.completion.chunk", "choices": [], "usage": usage}));
+        return sse(chunks);
+    }
+    let mut message = delta;
+    message["role"] = json!("assistant");
+    let choice = json!({"index": 0, "message": message, "finish_reason": finish});
+    axum::Json(json!({"id": "a", "object": "chat.completion", "choices": [choice], "usage": usage})).into_response()
 }
 
 fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -> Router {
@@ -50,6 +75,9 @@ fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -
                     json!({"error": {"code": 403, "message": message, "metadata": {"reasons": ["sexual/minors"]}}});
                 (StatusCode::FORBIDDEN, axum::Json(error)).into_response()
             }
+            Answers::Refusal => ending(&body, json!({"refusal": "I can't help with that."}), "stop"),
+            Answers::Filtered => ending(&body, json!({"content": ""}), "content_filter"),
+            Answers::FilteredLate => ending(&body, json!({"content": "Partial"}), "content_filter"),
         }
     };
     let list = move || async move { axum::Json(json!({"object": "list", "data": data})) };
@@ -218,4 +246,62 @@ async fn a_routing_model_picks_again_among_its_abliterated_candidates() {
     assert_eq!(uncensored("free/free-pro"), [Abliterated].into());
     assert_eq!(uncensored("spicy/spicy-pro"), [Nsfw, Cyber].into());
     assert!(uncensored("strict/kimi-k3.1-pro").is_empty());
+}
+
+#[tokio::test]
+async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
+    let seen = Seen::default();
+    let mut config = String::new();
+    for (name, answers) in [
+        ("refusal", Answers::Refusal),
+        ("filtered", Answers::Filtered),
+        ("late", Answers::FilteredLate),
+        ("other", Answers::Always),
+    ] {
+        let url = serve(provider(name, &["kimi-k3.1-pro"], answers, seen.clone())).await;
+        config += &format!("[providers.{name}]\nbase_url = \"{url}\"\n");
+    }
+    let free = serve(provider(
+        "free",
+        &["glm-5.3-abliterated"],
+        Answers::Always,
+        seen.clone(),
+    ))
+    .await;
+    config += &format!(
+        r#"[providers.free]
+        base_url = "{free}"
+        [aliases]
+        refusal = ["refusal/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        filtered = ["filtered/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        late = ["late/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        "#
+    );
+    let setup = Setup::new(seen, temp_dir(), &config).await;
+
+    for (alias, refuses) in [("refusal", "refusal"), ("filtered", "filtered"), ("late", "late")] {
+        let answer = json(setup.complete(alias, false).await).await;
+        assert_eq!(answer["model"], "glm-5.3-abliterated", "{alias}: {answer}");
+        assert_eq!(got(&setup.mock), [refuses, "free"]);
+    }
+    for alias in ["refusal", "filtered"] {
+        let answer = text(setup.complete(alias, true).await).await;
+        assert_eq!(chunks(&answer)[0]["model"], "glm-5.3-abliterated", "{alias}: {answer}");
+        assert_eq!(got(&setup.mock), [alias, "free"]);
+    }
+    // A stream that a content filter stops once the consumer has some of it ends so.
+    let answer = text(setup.complete("late", true).await).await;
+    let chunks = chunks(&answer);
+    assert_eq!(chunks[0]["choices"][0]["delta"]["content"], "Partial", "{answer}");
+    assert_eq!(chunks[1]["choices"][0]["finish_reason"], "content_filter", "{answer}");
+    assert_eq!(got(&setup.mock), ["late"]);
+    // Without another target, the consumer gets the refusal, with OpenAI's code.
+    let error = refusal(setup.complete("refusal/kimi-k3.1-pro", true).await).await;
+    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
+    assert_eq!(error["error"]["message"], "I can't help with that.");
+    assert_eq!(got(&setup.mock), ["refusal"]);
+    assert!(
+        setup.limits.cooldowns().is_empty(),
+        "a refusal says nothing of the target"
+    );
 }

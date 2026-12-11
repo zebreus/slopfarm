@@ -84,16 +84,18 @@ impl Mock {
                 ),
             )
                 .into_response(),
-            ("refuse", false) | ("whole", _) => axum::Json(json!({
+            ("whole", _) => common::completion(model, "Hi", usage),
+            ("refuse", false) => axum::Json(json!({
                 "id": id, "object": "chat.completion", "created": 1, "model": model, "usage": usage,
-                "choices": [{"index": 0, "finish_reason": "content_filter",
+                "choices": [{"index": 0, "finish_reason": "stop",
                              "message": {"role": "assistant", "content": null, "refusal": "I can't help with that."}}]
             }))
             .into_response(),
             ("refuse", true) => sse(vec![
                 delta(&id, 0, json!({"role": "assistant", "refusal": ""})),
-                delta(&id, 0, json!({"refusal": "I can't help with that."})),
-                json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": "content_filter"}]}),
+                delta(&id, 0, json!({"refusal": "I can't "})),
+                delta(&id, 0, json!({"refusal": "help with that."})),
+                json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
                 json!({"id": id, "choices": [], "usage": usage}),
             ]),
             ("tools", true) => sse(vec![
@@ -199,21 +201,23 @@ async fn setup(extra: &str) -> Setup<Mock> {
 }
 
 #[tokio::test]
-async fn refusals_pass_through() {
-    let setup = setup("").await;
-    let body = json(setup.chat(None, "mock/refuse", false).await).await;
-    assert_eq!(body["choices"][0]["message"]["refusal"], "I can't help with that.");
-    assert_eq!(body["choices"][0]["finish_reason"], "content_filter");
-
-    let body = text(setup.chat(None, "mock/refuse", true).await).await;
-    let events = events(&body);
-    assert!(events[1].contains(r#""refusal":"I can't help with that.""#), "{body}");
-    assert!(events[2].contains(r#""finish_reason":"content_filter""#));
-    assert_eq!(events.last(), Some(&"[DONE]"));
+async fn refusals_in_answers_fail_as_refusals_and_are_paid_for() {
+    let setup = setup("[prices]\n\"mock/*\" = { input = 1, output = 1 }").await;
+    let response = setup.chat(None, "mock/refuse", false).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = json(response).await;
+    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
+    assert_eq!(error["error"]["message"], "I can't help with that.");
+    // A stream that begins with a refusal fails before the consumer gets any of it.
+    let response = setup.chat(None, "mock/refuse", true).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(response).await["error"]["message"], "I can't help with that.");
 
     let records = setup.records().await;
-    let seen: Vec<_> = records.iter().map(|r| (r.status, r.completion_tokens)).collect();
-    assert_eq!(seen, [(200, Some(7)); 2]);
+    let seen: Vec<_> = (records.iter())
+        .map(|r| (r.status, r.cost.map(|usd| (usd * 1e6).round())))
+        .collect();
+    assert_eq!(seen, [(400, Some(12.0)); 2], "5 and 7 tokens at 1 USD per million");
 }
 
 #[tokio::test]
@@ -311,7 +315,7 @@ async fn providers_that_ignore_the_stream_flag_still_stream() {
     assert_eq!(events.len(), 2, "{body}");
     let chunk: Value = serde_json::from_str(events[0]).unwrap();
     assert_eq!(chunk["object"], "chat.completion.chunk");
-    assert_eq!(chunk["choices"][0]["delta"]["refusal"], "I can't help with that.");
+    assert_eq!(chunk["choices"][0]["delta"]["content"], "Hi");
     assert_eq!(events[1], "[DONE]");
 }
 
@@ -375,7 +379,8 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
     assert_eq!(setup.chat(Some(&alice), "fast", false).await.status(), StatusCode::OK);
     assert_eq!(
         setup.chat(Some(&alice), "mock/refuse", false).await.status(),
-        StatusCode::OK
+        StatusCode::BAD_REQUEST,
+        "alice may ask, and the model refuses"
     );
     let response = setup.chat(Some(&alice), "mock/ok", false).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -400,7 +405,7 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
         .into_iter()
         .map(|r| format!("{} {}", r.client.unwrap(), r.status))
         .collect();
-    assert_eq!(clients, ["alice 200", "alice 200", "alice 403", "bob 200"]);
+    assert_eq!(clients, ["alice 200", "alice 400", "alice 403", "bob 200"]);
 }
 
 #[tokio::test]

@@ -171,16 +171,18 @@ fn normalize_usage(usage: &mut Usage) {
 }
 
 /// Maps the finish reasons of other APIs to OpenAI's. A choice that called tools
-/// finishes with `tool_calls`, as clients that loop on tool calls expect.
+/// finishes with `tool_calls`, as clients that loop on tool calls expect. A refusal or a
+/// content filter becomes `content_filter`: Anthropic's `refusal`, Z.ai's `sensitive`,
+/// and Gemini's, also as `content_filter: OTHER` from its OpenAI compatibility.
 fn normalize_finish(reason: &mut Option<FinishReason>, called_tools: bool) {
     let Some(current) = reason else { return };
     let normal = match current.as_str() {
         "end_turn" | "eos" | "eos_token" | "stop_sequence" | "STOP" | "complete" => FinishReason::Stop,
         "max_tokens" | "MAX_TOKENS" | "model_length" | "length_limit" => FinishReason::Length,
         "tool_use" | "TOOL_CALLS" => FinishReason::ToolCalls,
-        "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "content_filtered" => {
-            FinishReason::ContentFilter
-        }
+        "SAFETY" | "RECITATION" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "content_filtered" | "refusal"
+        | "sensitive" => FinishReason::ContentFilter,
+        filter if filter.starts_with("content_filter") => FinishReason::ContentFilter,
         _ => current.clone(),
     };
     *reason = Some(match normal {
@@ -323,6 +325,26 @@ mod tests {
         assert_eq!(chunks[0].choices[0].delta.extra["reasoning_content"], "hmm");
         assert_eq!(chunks[1].choices[0].finish_reason, Some(FinishReason::Length));
         assert_eq!(chunks[1].choices[0].delta.extra["reasoning"], "so");
+    }
+
+    #[test]
+    fn refusals_and_filters_finish_as_content_filter() {
+        for reason in [
+            "refusal",
+            "sensitive",
+            "content_filter: OTHER",
+            "SAFETY",
+            "content_filter",
+        ] {
+            let choice = json!({"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": reason});
+            let mut answer: ChatCompletion = serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap();
+            answer.normalize(&mut ());
+            assert_eq!(
+                answer.choices[0].finish_reason,
+                Some(FinishReason::ContentFilter),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

@@ -470,7 +470,7 @@ async fn copies_that_answered_count_for_their_target_when_another_fails() {
 #[tokio::test]
 async fn streamed_copies_that_finished_count_when_another_fails() {
     // Of each request's two copies, one streams its answer for 0.50 USD, and the other
-    // starts, then fails once that one has finished.
+    // begins its answer, then fails once that one has finished.
     let calls = Arc::new(AtomicUsize::new(0));
     let answer = move || async move {
         if calls.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
@@ -481,7 +481,10 @@ async fn streamed_copies_that_finished_count_when_another_fails() {
             answer["usage"] = json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000});
             return sse([answer]);
         }
-        let start = chunk("m", json!([{"index": 0, "delta": {"role": "assistant"}}]));
+        let start = chunk(
+            "m",
+            json!([{"index": 0, "delta": {"role": "assistant", "content": "Hi"}}]),
+        );
         let error = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             Ok::<_, Infallible>("data: {\"error\": {\"message\": \"overloaded\"}}\n\n".to_owned())

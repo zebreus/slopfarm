@@ -577,10 +577,10 @@ enum Produced<E: Endpoint> {
     Stream(Upstream<E::Chunk>),
 }
 
-/// How long a stream may take to its first chunk while its failure, such as a refusal,
-/// can still go to another target. Then the consumer gets the stream, and slopfarm's
-/// keep-alives with it.
-const FIRST_CHUNK: Duration = Duration::from_secs(15);
+/// How long slopfarm holds a stream until its answer begins, while its failure, such as a
+/// refusal, can still go to another target. Then the consumer gets the stream, and
+/// slopfarm's keep-alives with it.
+const BEGIN: Duration = Duration::from_secs(15);
 
 /// Sends a request to a provider, again with a new key where it rejects the one it had.
 async fn call<E: Emulate>(
@@ -594,7 +594,7 @@ async fn call<E: Emulate>(
         let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
             true => match client.stream(request).await {
-                Ok(chunks) => started(chunks).await.map(Produced::Stream),
+                Ok(chunks) => started::<E>(chunks).await,
                 Err(error) => Err(error),
             },
             false => client.send(request).await.map(Produced::Whole),
@@ -606,14 +606,31 @@ async fn call<E: Emulate>(
     }
 }
 
-/// The stream once its first chunk came or [`FIRST_CHUNK`] passed, or what it failed
-/// with before.
-async fn started<T: Send + 'static>(mut chunks: Upstream<T>) -> Result<Upstream<T>, slopfarm_upstream::Error> {
-    match tokio::time::timeout(FIRST_CHUNK, chunks.next()).await {
-        Ok(Some(Err(error))) => Err(error),
-        Ok(Some(Ok(first))) => Ok(Box::pin(futures_util::stream::iter([Ok(first)]).chain(chunks))),
-        _ => Ok(chunks),
+/// The stream once its answer began, with text or a finish reason, or [`BEGIN`] passed, or
+/// what it failed with before. A stream that begins with a refusal is read whole, so that
+/// it fails as an answer that refuses does, and what it cost counts.
+async fn started<E: Endpoint>(mut chunks: Upstream<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
+    let deadline = tokio::time::Instant::now() + BEGIN;
+    let mut held = Vec::new();
+    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
+        let chunk = chunk?;
+        let refused = slopfarm_upstream::refusal(&chunk).is_some();
+        let begun = crate::budget::text(&chunk) > 0 || chunk.finish_reasons().next().is_some();
+        held.push(chunk);
+        if refused {
+            let rest: Vec<_> = chunks.filter_map(|chunk| async { chunk.ok() }).collect().await;
+            let mut whole = None;
+            for chunk in held.into_iter().chain(rest) {
+                E::accumulate(&mut whole, chunk);
+            }
+            return Ok(Produced::Whole(whole.expect("a chunk came")));
+        }
+        if begun {
+            break;
+        }
     }
+    let held = futures_util::stream::iter(held.into_iter().map(Ok));
+    Ok(Produced::Stream(Box::pin(held.chain(chunks))))
 }
 
 /// Checks that the caller may use the model.
@@ -1117,8 +1134,8 @@ impl Gateway {
             target.stream_options_mut().get_or_insert_default().include_usage = Some(true);
         }
 
-        let produced = if plan.copies > 1 {
-            let copies = join_all((0..plan.copies).map(|i| {
+        let copies = if plan.copies > 1 {
+            join_all((0..plan.copies).map(|i| {
                 let mut copy = target.clone();
                 // Copies with one seed would answer alike.
                 if let Some(seed) = copy.seed_mut() {
@@ -1126,38 +1143,44 @@ impl Gateway {
                 }
                 async move { call(provider, &mut copy, upstream_streams, tape).await }
             }))
-            .await;
-            let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
-            if let Some(error) = failed.into_iter().find_map(Result::err) {
-                // The copies that answered whole are paid for. Streams end unread, and
-                // the provider may bill them too.
-                for copy in copies.into_iter().flatten() {
-                    if let Produced::Whole(mut answer) = copy
-                        && let Some(usage) = answer.usage_mut()
-                    {
-                        ticket.lose(usage);
-                    }
-                }
-                return Err(upstream_error(error));
-            }
-            let copies = copies.into_iter().flatten();
-            if upstream_streams {
-                let streams = copies.into_iter().filter_map(|copy| match copy {
-                    Produced::Stream(chunks) => Some(chunks),
-                    Produced::Whole(_) => None,
-                });
-                Produced::Stream(Box::pin(FanIn::new(streams.collect())))
-            } else {
-                let answers = copies.into_iter().filter_map(|copy| match copy {
-                    Produced::Whole(answer) => Some(answer),
-                    Produced::Stream(_) => None,
-                });
-                Produced::Whole(merge(answers.collect()).expect("there are copies"))
-            }
+            .await
         } else {
-            call(provider, target, upstream_streams, tape)
-                .await
-                .map_err(upstream_error)?
+            vec![call(provider, target, upstream_streams, tape).await]
+        };
+        let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
+        let copies: Vec<_> = copies.into_iter().flatten().collect();
+        // A copy that failed fails them all, and so does one that refused in its answer,
+        // which comes whole (see `started`). The copies that answered whole are paid for.
+        // Streams end unread, and the provider may bill them too.
+        let refused = |copy: &Produced<E>| match copy {
+            Produced::Whole(answer) => slopfarm_upstream::refusal(answer),
+            Produced::Stream(_) => None,
+        };
+        if let Some(error) = (failed.into_iter().find_map(Result::err)).or_else(|| copies.iter().find_map(refused)) {
+            for copy in copies {
+                if let Produced::Whole(mut answer) = copy
+                    && let Some(usage) = answer.usage_mut()
+                {
+                    ticket.lose(usage);
+                }
+            }
+            return Err(upstream_error(error));
+        }
+        let mut copies = copies.into_iter();
+        let produced = if plan.copies <= 1 {
+            copies.next().expect("one copy")
+        } else if upstream_streams {
+            let streams = copies.filter_map(|copy| match copy {
+                Produced::Stream(chunks) => Some(chunks),
+                Produced::Whole(_) => None,
+            });
+            Produced::Stream(Box::pin(FanIn::new(streams.collect())))
+        } else {
+            let answers = copies.filter_map(|copy| match copy {
+                Produced::Whole(answer) => Some(answer),
+                Produced::Stream(_) => None,
+            });
+            Produced::Whole(merge(answers.collect()).expect("there are copies"))
         };
 
         // The answer in the form the consumer asked for, fixed as the plan says.

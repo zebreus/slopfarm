@@ -134,12 +134,37 @@ targets: the abliterated ones first, then the rest. A refusal cools no target do
 refusal for sexual content with minors, as `sexual/minors` (OpenAI's moderation category,
 which OpenRouter names) or `csam`, is tried nowhere else and keeps the provider's error.
 
-slopfarm waits up to 15 seconds for the first chunk of a stream, so that a stream that
-refuses in its first event, as OpenRouter's do, goes to another target too. A refusal
-later in a stream ends it with an error event.
+A successful answer refuses too when a choice holds a refusal, as OpenAI's models give
+for [structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
+in `refusal`, or when a content filter stopped it, as `finish_reason: "content_filter"`
+[says](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion.py).
+slopfarm reads that finish reason in the names of other APIs too, and the consumer gets
+`content_filter` for them:
 
-Refusals in successful answers are not told yet, such as `finish_reason:
-"content_filter"`, Anthropic's `stop_reason: "refusal"`, or a refusal in the text.
+- Gemini's `SAFETY`, `RECITATION`, `PROHIBITED_CONTENT`, `BLOCKLIST` and `SPII`, and
+  `content_filter: OTHER`, which its OpenAI compatibility
+  [was seen to send](https://github.com/openai/openai-agents-python/issues/6095);
+- Anthropic's [`refusal`](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals);
+- Z.ai's [`sensitive`](https://docs.z.ai/api-reference/llm/chat-completion).
+
+Such an answer fails as a refusal error does, with the refusal as its message, and what
+it cost counts. Nothing else counts: a refusal in the text alone, such as "I can't help
+with that", is an answer, and telling it would take a model. MiniMax's
+[`output_sensitive`](https://platform.minimax.io/docs/api-reference/text-post) says only
+that the output held sensitive content, not what became of it. Anthropic's OpenAI
+compatibility [leaves](https://platform.claude.com/docs/en/api/openai-sdk) `refusal`
+empty and does not say which `finish_reason` its refusals get, and OpenRouter does not
+say which one it gives a refusal that it relays, beside the provider's own in
+`native_finish_reason`.
+
+slopfarm holds a stream for up to 15 seconds until its answer begins, with text or a
+finish reason, so that a stream that refuses in its first event, as OpenRouter's do, or
+begins with a refusal goes to another target too. It reads a stream that begins with a
+refusal to its end, for the refusal and the usage. Once the consumer has part of a
+stream, a refusal ends it: with an error event, or with `finish_reason:
+"content_filter"`, as Azure's [filter](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter)
+ends a stream that it stops. A whole answer that a content filter stopped after its
+first words goes to another target.
 
 ### What a model answers
 

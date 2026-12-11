@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use http::StatusCode;
 use serde_json::Value;
-use slopfarm_types::ErrorBody;
+use slopfarm_types::{ErrorBody, FinishReason, Reported};
 
 /// Why a request to an upstream endpoint failed.
 #[derive(Debug, thiserror::Error)]
@@ -108,6 +108,21 @@ pub(crate) fn reported(data: &[u8]) -> Error {
     }
 }
 
+/// The refusal in an answer, whole or a chunk of one: a choice that refuses, as OpenAI's
+/// models may for structured outputs, or that a content filter stopped.
+pub fn refusal(answer: &impl Reported) -> Option<Error> {
+    let filtered = || (answer.finish_reasons()).any(|(_, reason)| *reason == FinishReason::ContentFilter);
+    let message = match answer.refusal() {
+        Some(refusal) => refusal,
+        None if filtered() => "a content filter stopped the answer",
+        None => return None,
+    };
+    Some(Error::Censored(Box::new(ErrorBody::new(
+        "invalid_request_error",
+        message,
+    ))))
+}
+
 /// Reads an error from a response body of any shape.
 ///
 /// Providers send `{"error": {...}}`, `{"error": "..."}`, a bare error object, a list
@@ -199,6 +214,40 @@ mod tests {
         assert_eq!(validation.message, "field required");
         let html = error_body(b"<html>502 Bad Gateway</html>\n");
         assert_eq!(html.message, "<html>502 Bad Gateway</html>");
+    }
+
+    #[test]
+    fn answers_that_refuse_are_told() {
+        use slopfarm_types::{ChatCompletion, ChatCompletionChunk};
+        let answer = |message: Value, finish: &str| -> ChatCompletion {
+            let choice = json!({"index": 0, "message": message, "finish_reason": finish});
+            serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap()
+        };
+        let chunk = |delta: Value, finish: Value| -> ChatCompletionChunk {
+            let choice = json!({"index": 0, "delta": delta, "finish_reason": finish});
+            serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap()
+        };
+        let message = |error: Option<Error>| match error {
+            Some(Error::Censored(body)) => body.message,
+            other => panic!("{other:?}"),
+        };
+        // OpenAI's refusal, and a content filter, as Azure's.
+        let refused = json!({"role": "assistant", "content": null, "refusal": "I can't help with that."});
+        assert_eq!(message(refusal(&answer(refused, "stop"))), "I can't help with that.");
+        let filtered = answer(json!({"role": "assistant", "content": ""}), "content_filter");
+        assert_eq!(message(refusal(&filtered)), "a content filter stopped the answer");
+        assert_eq!(
+            message(refusal(&chunk(json!({"refusal": "I can't"}), Value::Null))),
+            "I can't"
+        );
+        assert!(refusal(&chunk(json!({}), json!("content_filter"))).is_some());
+        // Answers, with `"refusal": null` or empty, as many providers send.
+        for refused in [Value::Null, json!("")] {
+            let answered = json!({"role": "assistant", "content": "Hi", "refusal": refused});
+            assert!(refusal(&answer(answered, "stop")).is_none());
+            assert!(refusal(&chunk(json!({"role": "assistant", "refusal": refused}), Value::Null)).is_none());
+        }
+        assert!(refusal(&answer(json!({"role": "assistant", "content": "Hi"}), "length")).is_none());
     }
 
     #[test]
