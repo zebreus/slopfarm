@@ -212,7 +212,7 @@ impl Quotas {
     /// Whether the provider's model list prices the model at nothing.
     fn free(&self, provider: &Provider, model: &str) -> bool {
         let price = self.models.offer(provider, model).price;
-        price.is_some_and(|price| price.input == 0.0 && price.output == 0.0)
+        price.is_some_and(|price| price.free())
     }
 
     /// The provider's limit for the model that is used up, as last known: of several, the
@@ -554,8 +554,9 @@ impl Limits {
         self.cooldowns.current(SystemTime::now())
     }
 
-    /// The limits of every provider that reports them, or whose credit slopfarm counts;
-    /// fetches them in the background where they are older than a minute.
+    /// The limits of every provider that reports them, or whose credit slopfarm counts,
+    /// waiting up to 10 seconds for those that have none yet; fetches them again in the
+    /// background where they are older than a minute.
     pub async fn status(&self) -> Vec<ProviderQuota> {
         self.quotas.all().await
     }

@@ -43,6 +43,16 @@ pub struct Price {
 }
 
 impl Price {
+    /// Whether tokens cost nothing at this price.
+    pub fn free(&self) -> bool {
+        self.input == 0.0 && self.output == 0.0
+    }
+
+    /// The price of input tokens from the provider's cache.
+    pub fn cached(&self) -> f64 {
+        self.cached_input.unwrap_or(self.input)
+    }
+
     /// What the tokens of a request cost at this price, in USD.
     pub fn estimate(&self, usage: &Usage) -> f64 {
         let cached = usage
@@ -53,7 +63,7 @@ impl Price {
             .min(usage.prompt_tokens);
         let usd = |per_million: f64, tokens: u64| per_million * tokens as f64 / 1e6;
         usd(self.input, usage.prompt_tokens - cached)
-            + usd(self.cached_input.unwrap_or(self.input), cached)
+            + usd(self.cached(), cached)
             + usd(self.output, usage.completion_tokens)
     }
 }

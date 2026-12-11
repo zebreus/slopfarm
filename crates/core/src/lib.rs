@@ -70,6 +70,15 @@ fn temp_dir() -> std::path::PathBuf {
     dir
 }
 
+/// Serves `router` on a free local port; its address, such as `http://127.0.0.1:1234`.
+#[cfg(test)]
+async fn serve(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
 /// A streamed chunk with one choice.
 #[cfg(test)]
 fn chunk(choice: serde_json::Value) -> slopfarm_types::ChatCompletionChunk {

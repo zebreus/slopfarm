@@ -194,11 +194,8 @@ mod tests {
             packing.insert("content-encoding", "zstd".parse().unwrap());
             (StatusCode::OK, packing, packed)
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/api.json", listener.local_addr().unwrap());
         let router = axum::Router::new().route("/api.json", axum::routing::get(api));
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        url
+        format!("{}/api.json", crate::serve(router).await)
     }
 
     #[tokio::test]

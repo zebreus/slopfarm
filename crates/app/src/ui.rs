@@ -567,7 +567,7 @@ fn Prices(
         .filter(|p| p.cost_multiplier != (1.0, 1.0))
         .map(|p| (p.name, p.cost_multiplier))
         .collect();
-    if prices.is_empty() && fetched.is_empty() && directory.is_none() && multiplied.is_empty() {
+    if prices.is_empty() && fetched.is_empty() && directory.is_none() && multiplied.is_empty() && reporting.is_empty() {
         return rsx! {};
     }
     let publishing = !fetched.is_empty();

@@ -236,9 +236,7 @@ mod tests {
         let router = axum::Router::new()
             .route("/api/pricing", get(list))
             .route("/v1/dashboard/billing/subscription", get(groups));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}/v1", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let base = format!("{}/v1", crate::serve(router).await);
         Arc::new(provider("lux", Dialect::OpenLux, &base, false))
     }
 

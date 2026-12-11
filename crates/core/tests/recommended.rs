@@ -569,7 +569,8 @@ async fn a_plan_counts_what_its_answers_cost() {
     assert!((charged - 0.000555).abs() < 1e-12, "{charged}");
 }
 
-/// The provider, or each of its models, lacks `reasoning_effort`.
+/// The provider, or each of its models, lacks `reasoning_effort`. A budget of thinking
+/// tokens is left out too.
 #[tokio::test]
 async fn an_effort_left_out_is_ignored_only_if_asked_for() {
     let prices = "[prices]\n\"plain/*\" = { input = 0.8, output = 3.1 }";
@@ -581,14 +582,20 @@ async fn an_effort_left_out_is_ignored_only_if_asked_for() {
         let status = setup.router(RECOMMENDED).status();
         let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
         assert_eq!(targets, ["plain/minimax-m4"], "{lacks}");
-        for (effort, ignored) in [(None, None), (Some("high"), Some("reasoning_effort"))] {
-            let response = setup.post(None, &ask("one", effort)).await;
+        let mut budget = ask("one", None);
+        budget["reasoning"] = json!({"max_tokens": 1000});
+        for (asked, body, ignored) in [
+            ("nothing", ask("one", None), None),
+            ("an effort", ask("one", Some("high")), Some("reasoning_effort")),
+            ("a budget", budget, Some("reasoning_effort")),
+        ] {
+            let response = setup.post(None, &body).await;
             assert_eq!(response.status(), StatusCode::OK);
             let header = response.headers().get("slopfarm-ignored");
-            assert_eq!(header.map(|h| h.to_str().unwrap()), ignored, "{lacks} {effort:?}");
+            assert_eq!(header.map(|h| h.to_str().unwrap()), ignored, "{lacks}, {asked}");
         }
         assert!(got(&setup.mock).iter().all(|(.., effort)| effort.is_null()));
-        assert_eq!(journaled(setup).await, [[None], [None]], "as sent");
+        assert_eq!(journaled(setup).await, [[None], [None], [None]], "as sent");
     }
 }
 

@@ -731,13 +731,7 @@ mod tests {
         let dir = crate::temp_dir();
         std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
         let store = Store::open(&dir.join("db")).await.unwrap();
-        let serve = |router: axum::Router| async move {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let router = axum::Router::new().nest("/language", router);
-            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            format!("http://{addr}")
-        };
+        let serve = |router| crate::serve(axum::Router::new().nest("/language", router));
 
         let first = serve(api(1.0, &["a", "b", "c", "gone"])).await;
         let benchmarks = Benchmarks::new(Some(&first), dir.join("aa.key"), store.clone()).await;

@@ -230,6 +230,7 @@ password_file = "/run/secrets/slopfarm"     # of the dashboard; default: created
 image_networks = ["172.20.0.0/14"]          # private networks to fetch images from; default: dn42's
 
 [database]
+path = "/var/lib/slopfarm/slopfarm.db"      # default: slopfarm.db in the state directory
 keep_days = 90                              # default: keep records forever
 
 [providers.openrouter]
@@ -375,6 +376,7 @@ dashboard's prices card shows how much it lists.
 
 ```toml
 [models_dev]
+url = "https://models.dev/api.json"         # default
 ```
 
 A provider paid by use can bill more than slopfarm counts: OpenLux bills requests that
@@ -476,6 +478,7 @@ longer listed keeps its last value times the ratios of every change since.
 ```toml
 [artificial_analysis]
 api_key_file = "/run/secrets/artificial-analysis"
+base_url = "https://artificialanalysis.ai/api/v2"  # default
 ```
 
 With the benchmarks, slopfarm also offers routing models. Each picks among the models of
@@ -627,8 +630,8 @@ effort, as `reasoning_effort`, OpenRouter's `reasoning.effort`, or `none` where
 or the nearest effort that the provider lists, the lower of two. The model still counts
 at its best setting, since the effort barely changes the order of models. The
 `slopfarm-ignored` header names `reasoning_effort` when the consumer asked for an effort
-that is not the one sent, or that the provider left out, and for a budget of thinking
-tokens, which slopfarm leaves out.
+that is not the one sent, or that the provider left out, and for settings that name no
+effort, such as a budget of thinking tokens, which slopfarm leaves out.
 
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports

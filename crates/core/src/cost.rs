@@ -64,7 +64,7 @@ impl Pricing {
     /// one.
     pub fn tier(&self) -> Tier {
         match self.price {
-            Some(price) if price.input == 0.0 && price.output == 0.0 => Tier::Free,
+            Some(price) if price.free() => Tier::Free,
             _ if self.plan || self.share.is_some() => Tier::Plan,
             _ => Tier::Usage,
         }
@@ -118,10 +118,7 @@ impl Pricing {
     /// to cost, with the windows that limit the target as they stand `now`.
     pub(crate) fn quote(&self, tokens: u64, answer: f64, windows: &[Window], now: SystemTime) -> Quote {
         Quote {
-            usd: self.rates().map(|rates| {
-                let cached = rates.cached_input.unwrap_or(rates.input);
-                (tokens as f64 * cached + answer * rates.output) / 1e6
-            }),
+            usd: (self.rates()).map(|rates| (tokens as f64 * rates.cached() + answer * rates.output) / 1e6),
             pace: (self.tier() == Tier::Plan).then(|| pace(windows, now)),
         }
     }

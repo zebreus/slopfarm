@@ -203,6 +203,10 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         matches!(&paces[..], [(at, pace)] if at == "slopfarm.provider=plan" && (pace - shown).abs() < 1e-3),
         "{paces:?}"
     );
+    // OpenRouter's limit of free requests, 5 of 50 used.
+    let used = points(&exported, "slopfarm.provider.limit.used");
+    let free = "slopfarm.provider=limited slopfarm.window=free models per day".to_owned();
+    assert!(used.contains(&(free, 0.1)), "{used:?}");
     let week = "gen_ai.request.model=MiniMax-M4 slopfarm.provider=plan slopfarm.window=week".to_owned();
     assert_eq!(points(&exported, "slopfarm.plan.points.seen"), [(week.clone(), 6.0)]);
     let expected = points(&exported, "slopfarm.plan.points.expected");

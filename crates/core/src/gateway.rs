@@ -857,11 +857,15 @@ impl<E: Emulate> Generate<E> for Gateway {
                 Ok((produced, mut ignored)) => {
                     self.prefixes.note(&target, &starts, SystemTime::now());
                     // The routing model picks the effort: it counts as ignored where the
-                    // consumer asked for another, or the provider left it out.
+                    // consumer asked for another or for none, as with a budget of thinking
+                    // tokens, or the provider left it out.
                     if let Some(picked) = &effort {
                         let dropped = ignored.contains(&Feature::ReasoningEffort);
                         ignored.retain(|i| *i != Feature::ReasoningEffort);
-                        if asked.as_ref().is_some_and(|asked| dropped || asked != picked) {
+                        if asked
+                            .as_ref()
+                            .is_some_and(|asked| dropped || asked.is_none() || asked != picked)
+                        {
                             ignored.push(Feature::ReasoningEffort);
                         }
                     }

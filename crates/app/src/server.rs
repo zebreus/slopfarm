@@ -572,7 +572,7 @@ impl State {
                         Tier::Usage => "by use",
                     }
                     .into(),
-                    rates: (c.candidate.pricing.rates()).map(|r| (r.cached_input.unwrap_or(r.input), r.output)),
+                    rates: (c.candidate.pricing.rates()).map(|r| (r.cached(), r.output)),
                     answer: c.candidate.answer,
                     expected: c.quote.usd,
                     pace: c.quote.pace,
