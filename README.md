@@ -514,7 +514,12 @@ Routing counts the tokens of a request as Claude Opus 5's tokenizer counts its t
 the names of its fields among them, and 1,600 tokens for each image, audio or file part
 ([`slopfarm-tokenizer`](crates/tokenizer)). That tokenizer takes more tokens for most
 texts than those of other models, so that a request is seldom taken for smaller than it
-is: 350,000 of its tokens are about 280,000 of theirs.
+is: 350,000 of its tokens are about 280,000 of theirs. The routing models' answers report
+their usage in these tokens too, the same unit whichever model answers: `prompt_tokens`
+for the request as the consumer sent it, `completion_tokens` and `reasoning_tokens` for
+the text of the answer, and cached tokens and cache writes at their share of the
+provider's count. Counts that slopfarm cannot tell, such as of audio, are left out. The
+`cost` stays what the provider's tokens cost, and the journal keeps the provider's counts.
 
 A provider's model is the one that Artificial Analysis lists by the same name: the last
 part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
@@ -662,7 +667,7 @@ effort, such as a budget of thinking tokens, which slopfarm leaves out.
 The answers look the same whichever provider answers and however it is paid: they name
 the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage reports
 as `cost` what the request counted against the budgets of the routing model, with no
-fields of the provider's own. Those budgets, and those of clients, count what requests
+fields of the provider's own, and tokens as slopfarm counts them. Those budgets, and those of clients, count what requests
 cost, as upstream budgets do, and a free model at its list price, so that consumers
 cannot use up free models at once: Artificial Analysis's price, with its price of cached
 input. A model is left out whose cost a budget would count but slopfarm cannot tell,

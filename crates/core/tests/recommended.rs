@@ -236,6 +236,19 @@ fn ask(conversation: &str, effort: Option<&str>) -> Value {
     body
 }
 
+/// How many tokens slopfarm counts for a request of text: its texts and the names of its
+/// fields.
+fn own_tokens(value: &Value) -> u64 {
+    match value {
+        Value::String(text) => slopfarm_tokenizer::count(text),
+        Value::Array(items) => items.iter().map(own_tokens).sum(),
+        Value::Object(fields) => (fields.iter())
+            .map(|(name, value)| slopfarm_tokenizer::count(name) + own_tokens(value))
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// Who got the requests, with the model and effort they got.
 fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
     let seen = seen.lock().unwrap();
@@ -437,6 +450,14 @@ async fn free_models_count_at_their_list_price() {
     assert_eq!(answer["usage"]["cost"], 0.0011);
     assert_eq!(answer["usage"].get("is_byok"), None);
     assert_eq!(got(&setup.mock), [("router", "lab/free-one:free".into(), json!("low"))]);
+    // The usage counts tokens as slopfarm does, the same unit whichever model answers:
+    // the request as sent and the answer's text, at the same cost.
+    let tokens = |usage: &Value| ["prompt_tokens", "completion_tokens", "total_tokens"].map(|n| usage[n].as_u64());
+    let (input, output) = (own_tokens(&ask("one", None)), slopfarm_tokenizer::count("ok"));
+    assert_eq!(
+        tokens(&answer["usage"]),
+        [Some(input), Some(output), Some(input + output)]
+    );
 
     let mut streamed = ask("two", None);
     streamed["stream"] = true.into();
@@ -444,7 +465,14 @@ async fn free_models_count_at_their_list_price() {
     let body = text(setup.post(None, &streamed).await).await;
     let chunks = chunks(&body);
     assert!(chunks.iter().all(|chunk| chunk["model"] == "free-one"), "{body}");
-    assert_eq!(chunks.last().unwrap()["usage"]["cost"], 0.0011, "{body}");
+    let usage = &chunks.last().unwrap()["usage"];
+    assert_eq!(usage["cost"], 0.0011, "{body}");
+    let input = own_tokens(&streamed);
+    assert_eq!(
+        tokens(usage),
+        [Some(input), Some(output), Some(input + output)],
+        "{body}"
+    );
 
     let response = setup.post(None, &ask("three", None)).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -454,6 +482,11 @@ async fn free_models_count_at_their_list_price() {
     assert_eq!(
         costs,
         [(Some(0.0), Some(0.0011)), (Some(0.0), Some(0.0011)), (None, None)]
+    );
+    // The journal keeps what the provider counted.
+    assert_eq!(
+        (records[0].prompt_tokens, records[0].completion_tokens),
+        (Some(1000), Some(100))
     );
 }
 

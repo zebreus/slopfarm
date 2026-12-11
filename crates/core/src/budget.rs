@@ -473,25 +473,35 @@ impl Ledger {
     }
 }
 
-/// The characters of text in an answer or a chunk. Reasoning is mirrored to
-/// `reasoning_content`; it counts once.
-pub(crate) fn text(answer: &impl Serialize) -> usize {
-    fn chars(value: &Value) -> usize {
+/// Calls `each` with every text of an answer or a chunk, and whether it is reasoning.
+/// Reasoning counts once: slopfarm mirrors it to `reasoning_content`, and some providers
+/// repeat it in `reasoning_details`.
+pub(crate) fn texts(answer: &impl Serialize, each: &mut impl FnMut(&str, bool)) {
+    fn walk(value: &Value, each: &mut impl FnMut(&str, bool)) {
         match value {
-            Value::Object(fields) => fields
-                .iter()
-                .map(|(key, item)| match item {
-                    Value::String(text) if key != "reasoning_content" && TEXT_FIELDS.contains(&key.as_str()) => {
-                        text.chars().count()
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    match item {
+                        _ if key == "reasoning_content" || key == "reasoning_details" => {}
+                        Value::String(text) if TEXT_FIELDS.contains(&key.as_str()) => each(text, key == "reasoning"),
+                        item => walk(item, each),
                     }
-                    item => chars(item),
-                })
-                .sum(),
-            Value::Array(items) => items.iter().map(chars).sum(),
-            _ => 0,
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, each)),
+            _ => {}
         }
     }
-    serde_json::to_value(answer).map_or(0, |value| chars(&value))
+    if let Ok(value) = serde_json::to_value(answer) {
+        walk(&value, each);
+    }
+}
+
+/// The characters of text in an answer or a chunk.
+pub(crate) fn text(answer: &impl Serialize) -> usize {
+    let mut chars = 0;
+    texts(answer, &mut |text, _| chars += text.chars().count());
+    chars
 }
 
 /// The pace of a throttled request. It holds its budget's turn until it is dropped, so
@@ -630,6 +640,7 @@ mod tests {
     fn paced_text_is_every_text_that_an_answer_streams_once() {
         let piece = serde_json::json!({"choices": [{"index": 0, "delta": {
             "content": "ab", "reasoning": "cd", "reasoning_content": "cd",
+            "reasoning_details": [{"type": "reasoning.text", "text": "cd"}],
             "tool_calls": [{"index": 0, "type": "custom", "custom": {"name": "shell", "input": "ef"}}],
             "audio": {"data": "AAAA", "transcript": "gh"}}}]});
         assert_eq!(text(&piece), 8);

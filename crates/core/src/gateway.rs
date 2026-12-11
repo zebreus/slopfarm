@@ -786,6 +786,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                 stream,
                 ..Record::new(SystemTime::now(), E::PATH, model.clone())
             },
+            tokens,
             sent,
         );
         let prepared = async {
@@ -958,6 +959,9 @@ impl<E: Emulate> Generate<E> for Gateway {
                         Produced::Whole(mut response) => {
                             hidden.reveal(&mut response);
                             ticket.answer(&mut response);
+                            if let Some(usage) = response.usage_mut() {
+                                ticket.shown(usage);
+                            }
                             ticket.deliver(&response);
                             ticket.finish(Ok(()));
                             if let Some(pace) = &pace {

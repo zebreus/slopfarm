@@ -8,10 +8,10 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_core::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
-use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
+use slopfarm_types::{CompletionTokensDetails, ErrorResponse, PromptTokensDetails, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::Tape;
 
-use crate::budget::{Budgets, Layer};
+use crate::budget::{self, Budgets, Layer};
 use crate::cooldown::Cooldowns;
 use crate::cost::Pricing;
 use crate::emulate::{Piece, Upstream};
@@ -38,6 +38,12 @@ pub(crate) struct Ticket {
     pricing: Pricing,
     /// How the routing model shows the answers of the model it went to last.
     routed: Option<Routed>,
+    /// What the consumer sent, in the tokens that slopfarm counts.
+    tokens: u64,
+    /// The text of a routing model's answer so far, without its reasoning, and its
+    /// reasoning, to count its usage in.
+    said: String,
+    reasoned: String,
     record: Option<Record>,
     trail: Trail,
     /// When the attempt in progress started, and the tape that records it if bodies are
@@ -48,13 +54,15 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
-    /// A ticket for a request; `sent` is what the consumer sent, if bodies are kept.
+    /// A ticket for a request of `tokens`, as slopfarm counts them; `sent` is what the
+    /// consumer sent, if bodies are kept.
     pub(crate) fn new(
         journal: Journal,
         budgets: Arc<Budgets>,
         cooldowns: Arc<Cooldowns>,
         metrics: Metrics,
         record: Record,
+        tokens: u64,
         sent: Option<Vec<u8>>,
     ) -> Self {
         let mut trail = Trail::default();
@@ -67,6 +75,9 @@ impl Ticket {
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
+            tokens,
+            said: String::new(),
+            reasoned: String::new(),
             record: Some(record),
             trail,
             trying: None,
@@ -172,9 +183,21 @@ impl Ticket {
         self.trace.answer(answer);
         if let Some(routed) = &self.routed {
             routed.name.clone_into(answer.model_mut());
+            let (said, reasoned) = (&mut self.said, &mut self.reasoned);
+            budget::texts(answer, &mut |text, reasoning| {
+                (if reasoning { &mut *reasoned } else { &mut *said }).push_str(text);
+            });
         }
         if let Some(usage) = answer.usage_mut() {
             self.usage(usage);
+        }
+    }
+
+    /// Shows the usage of a routing model's answer, once the consumer has all of it, in
+    /// the tokens that slopfarm counts: the same unit whichever model answered.
+    pub(crate) fn shown(&self, usage: &mut Usage) {
+        if self.routed.is_some() {
+            in_own_tokens(usage, self.tokens, &self.reasoned, &self.said);
         }
     }
 
@@ -307,6 +330,27 @@ impl Drop for Ticket {
     }
 }
 
+/// A usage in the tokens that slopfarm counts: `input` for the request as the consumer
+/// sent it, and the answer's `reasoning` and other `text` counted. Cached tokens and cache
+/// writes keep their share of the input; counts that slopfarm cannot tell, such as of
+/// audio, are left out. The cost stays.
+fn in_own_tokens(usage: &mut Usage, input: u64, reasoning: &str, text: &str) {
+    let reasoning = slopfarm_tokenizer::count(reasoning);
+    let output = reasoning + slopfarm_tokenizer::count(text);
+    let theirs = usage.prompt_tokens.max(1) as f64;
+    let share = |part: u64| (part as f64 * input as f64 / theirs).round().min(input as f64) as u64;
+    usage.prompt_tokens_details = (usage.prompt_tokens_details.take()).map(|details| PromptTokensDetails {
+        cached_tokens: details.cached_tokens.map(share),
+        cache_write_tokens: details.cache_write_tokens.map(share),
+        ..PromptTokensDetails::default()
+    });
+    usage.completion_tokens_details = (usage.completion_tokens_details.take()).map(|details| CompletionTokensDetails {
+        reasoning_tokens: details.reasoning_tokens.map(|_| reasoning),
+        ..CompletionTokensDetails::default()
+    });
+    (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) = (input, output, input + output);
+}
+
 /// The sum of two costs, if either is known.
 fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     a.into_iter().chain(b).reduce(|a, b| a + b)
@@ -384,7 +428,8 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
                 None => {
                     this.done = true;
                     let last = match (this.forward_usage, this.usage.take(), &this.template) {
-                        (true, Some(usage), Some(template)) => {
+                        (true, Some(mut usage), Some(template)) => {
+                            this.ticket.shown(&mut usage);
                             let last = template.usage_only(usage);
                             this.ticket.deliver(&last);
                             Some(Ok(last))
@@ -396,5 +441,35 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_usage_counts_in_own_tokens_at_the_same_cost() {
+        let mut usage: Usage = serde_json::from_value(json!({
+            "prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "cost": 0.0011,
+            "prompt_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 100, "audio_tokens": 5},
+            "completion_tokens_details": {"reasoning_tokens": 60, "audio_tokens": 5}}))
+        .unwrap();
+        let (reasoning, text) = (
+            "Let me think about the fox.",
+            "The quick brown fox jumps over the lazy dog.",
+        );
+        in_own_tokens(&mut usage, 500, reasoning, text);
+        let (reasoned, said) = (slopfarm_tokenizer::count(reasoning), slopfarm_tokenizer::count(text));
+        // The input as the consumer sent it, with the cached share of the provider's count.
+        let output = reasoned + said;
+        assert_eq!(
+            serde_json::to_value(&usage).unwrap(),
+            json!({"prompt_tokens": 500, "completion_tokens": output, "total_tokens": 500 + output, "cost": 0.0011,
+                   "prompt_tokens_details": {"cached_tokens": 200, "cache_write_tokens": 50},
+                   "completion_tokens_details": {"reasoning_tokens": reasoned}})
+        );
     }
 }
