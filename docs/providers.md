@@ -171,8 +171,8 @@ first words goes to another target.
 A model may answer any of three things that most models refuse: `abliterated`, whatever
 it is asked, since its refusals were taken out; `nsfw`, sexual content; and `cyber`,
 attacks on computers. After a refusal, the abliterated targets come first; `nsfw` and
-`cyber` change no routing yet, and are there for a later classification of requests.
-They come from:
+`cyber` change no routing yet, and are there for a later classification of requests, by
+one of the APIs that [decision-models.md](decision-models.md) lists. They come from:
 
 - the dialect: Ablitron's models answer all three;
 - the name: a model whose ID holds `abliterated`, `heretic` or `uncensored` answers all

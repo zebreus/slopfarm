@@ -1,7 +1,8 @@
 # slopfarm
 
 An OpenAI-compatible LLM gateway in Rust. `README.md` says what it does;
-`docs/providers.md` holds what each provider lacks, with sources and live findings.
+`docs/providers.md` holds what each provider lacks, with sources and live findings;
+`docs/decision-models.md` the APIs that could classify requests before routing.
 
 ## Commands
 
