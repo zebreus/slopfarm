@@ -66,6 +66,11 @@ impl<T: DeserializeOwned + Normalize + Unpin> Stream for EventStream<T> {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let next = ready!(self.as_mut().poll_event(cx));
+        if !self.yielded {
+            // From the first event on, the provider may be silent for the idle timeout.
+            let silent = Instant::now() + self.idle_timeout;
+            self.silence.as_mut().reset(silent);
+        }
         let empty = next.is_none() && !self.yielded;
         self.yielded = true;
         Poll::Ready(if empty { Some(Err(Error::Empty)) } else { next })
@@ -82,7 +87,7 @@ impl<T: DeserializeOwned + Normalize + Unpin> EventStream<T> {
             state,
             normal,
             track,
-            ..
+            yielded,
         } = &mut *self;
         loop {
             let event = match state {
@@ -122,7 +127,11 @@ impl<T: DeserializeOwned + Normalize + Unpin> EventStream<T> {
             }
             match Pin::new(&mut *body).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
-                    silence.as_mut().reset(Instant::now() + *idle_timeout);
+                    // Before the first event, keep-alives do not shorten the wait for it.
+                    let silent = Instant::now() + *idle_timeout;
+                    if *yielded || silent > silence.deadline() {
+                        silence.as_mut().reset(silent);
+                    }
                     if let Some(data) = frame.data_ref() {
                         track.record(data);
                         decoder.feed(data);

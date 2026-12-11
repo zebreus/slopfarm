@@ -144,6 +144,26 @@ async fn stream_yields_each_chunk_as_soon_as_it_arrives() {
     assert!(chunks.next().await.is_none());
 }
 
+/// A keep-alive before the first event does not shorten the wait for it: a stream may
+/// take the whole timeout to start.
+#[tokio::test]
+async fn keep_alives_do_not_shorten_the_wait_for_the_first_event() {
+    let client = connect(chat(post(|| async {
+        let alive = futures_util::stream::once(async { Ok::<_, Infallible>(Bytes::from(": alive\n\n")) });
+        let answer = futures_util::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(Bytes::from(format!("data: {}\n\ndata: [DONE]\n\n", chunk("Hi"))))
+        });
+        event_stream(alive.chain(answer))
+    })))
+    .await
+    .timeout(Duration::from_secs(2))
+    .idle_timeout(Duration::from_millis(100));
+    let mut chunks = client.stream(&mut request()).await.unwrap();
+    let first = chunks.next().await.unwrap().unwrap();
+    assert_eq!(first.choices[0].delta.content.as_deref(), Some("Hi"));
+}
+
 /// A stream of the values that `rx` receives.
 fn tokio_stream<T: Send + 'static>(rx: mpsc::Receiver<T>) -> impl futures_util::Stream<Item = T> {
     futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) })
