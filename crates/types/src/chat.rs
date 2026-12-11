@@ -1042,6 +1042,18 @@ impl Reported for ChatCompletion {
     fn refusal(&self) -> Option<&str> {
         (self.choices.iter()).find_map(|choice| choice.message.refusal.as_deref().filter(|r| !r.is_empty()))
     }
+    fn contents(&self) -> impl Iterator<Item = Option<&str>> {
+        (self.choices.iter()).map(|choice| {
+            let message = &choice.message;
+            let calls = message.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty());
+            match &message.content {
+                _ if calls || message.function_call.is_some() || message.audio.is_some() => None,
+                None => Some(""),
+                Some(Content::Text(text)) => Some(text.as_str()),
+                Some(Content::Parts(_)) => None,
+            }
+        })
+    }
     fn service_tier(&self) -> Option<&ServiceTier> {
         self.service_tier.as_ref()
     }
@@ -1133,9 +1145,6 @@ impl Reported for ChatCompletionChunk {
     }
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
-    }
-    fn refusal(&self) -> Option<&str> {
-        (self.choices.iter()).find_map(|choice| choice.delta.refusal.as_deref().filter(|r| !r.is_empty()))
     }
     fn service_tier(&self) -> Option<&ServiceTier> {
         self.service_tier.as_ref()

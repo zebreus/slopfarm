@@ -135,6 +135,9 @@ impl Reported for Completion {
     fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
         (self.choices.iter()).filter_map(|choice| Some((choice.index, choice.finish_reason.as_ref()?)))
     }
+    fn contents(&self) -> impl Iterator<Item = Option<&str>> {
+        (self.choices.iter()).map(|choice| Some(choice.text.as_str()))
+    }
 }
 
 /// One generated text.

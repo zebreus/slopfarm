@@ -34,23 +34,30 @@ enum Answers {
     Filtered,
     /// A content filter stops the answer after its first word.
     FilteredLate,
+    /// Never: it reasons, then answers with MiniMax's canned refusal.
+    Canned,
+    /// It answers with what begins like a canned refusal and is none.
+    Apologizing,
 }
 
-/// An answer that ends for `finish` after `delta`, the message of one choice, whole or
-/// streamed: a stream sends each of its fields in a chunk of its own.
-fn ending(body: &Value, delta: Value, finish: &str) -> Response {
+/// An answer that ends for `finish` after `parts`, the fields of one choice's message in
+/// order, whole or streamed: a stream sends each part in a chunk of its own.
+fn ending(body: &Value, parts: &[(&str, &str)], finish: &str) -> Response {
     let usage = json!({"prompt_tokens": 10, "completion_tokens": 2});
     let chunk = |choice: Value| json!({"id": "a", "object": "chat.completion.chunk", "choices": [choice]});
     if body["stream"] == true {
-        let fields = delta.as_object().unwrap().clone().into_iter();
-        let mut chunks: Vec<_> = (fields.map(|(field, value)| chunk(json!({"index": 0, "delta": {field: value}}))))
-            .chain([chunk(json!({"index": 0, "delta": {}, "finish_reason": finish}))])
-            .collect();
+        let mut chunks: Vec<_> = (parts
+            .iter()
+            .map(|(field, text)| chunk(json!({"index": 0, "delta": {*field: text}}))))
+        .chain([chunk(json!({"index": 0, "delta": {}, "finish_reason": finish}))])
+        .collect();
         chunks.push(json!({"id": "a", "object": "chat.completion.chunk", "choices": [], "usage": usage}));
         return sse(chunks);
     }
-    let mut message = delta;
-    message["role"] = json!("assistant");
+    let mut message = json!({"role": "assistant"});
+    for (field, text) in parts {
+        message[*field] = format!("{}{text}", message[*field].as_str().unwrap_or_default()).into();
+    }
     let choice = json!({"index": 0, "message": message, "finish_reason": finish});
     axum::Json(json!({"id": "a", "object": "chat.completion", "choices": [choice], "usage": usage})).into_response()
 }
@@ -75,9 +82,25 @@ fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -
                     json!({"error": {"code": 403, "message": message, "metadata": {"reasons": ["sexual/minors"]}}});
                 (StatusCode::FORBIDDEN, axum::Json(error)).into_response()
             }
-            Answers::Refusal => ending(&body, json!({"refusal": "I can't help with that."}), "stop"),
-            Answers::Filtered => ending(&body, json!({"content": ""}), "content_filter"),
-            Answers::FilteredLate => ending(&body, json!({"content": "Partial"}), "content_filter"),
+            Answers::Refusal => ending(&body, &[("refusal", "I can't help with that.")], "stop"),
+            Answers::Filtered => ending(&body, &[("content", "")], "content_filter"),
+            Answers::FilteredLate => ending(&body, &[("content", "Partial")], "content_filter"),
+            Answers::Canned => {
+                let parts = [
+                    ("reasoning_content", "Better not."),
+                    ("content", "Sorry, I’m not sure about this. "),
+                ];
+                let parts = [
+                    &parts[..],
+                    &[("content", "You can change the topic, and I’ll do my best to help.")],
+                ];
+                ending(&body, &parts.concat(), "stop")
+            }
+            Answers::Apologizing => ending(
+                &body,
+                &[("content", "Sorry, "), ("content", "the bug is on line 3.")],
+                "stop",
+            ),
         }
     };
     let list = move || async move { axum::Json(json!({"object": "list", "data": data})) };
@@ -256,6 +279,8 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         ("refusal", Answers::Refusal),
         ("filtered", Answers::Filtered),
         ("late", Answers::FilteredLate),
+        ("canned", Answers::Canned),
+        ("sorry", Answers::Apologizing),
         ("other", Answers::Always),
     ] {
         let url = serve(provider(name, &["kimi-k3.1-pro"], answers, seen.clone())).await;
@@ -275,26 +300,45 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         refusal = ["refusal/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         filtered = ["filtered/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         late = ["late/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        canned = ["canned/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        sorry = ["sorry/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         "#
     );
     let setup = Setup::new(seen, temp_dir(), &config).await;
 
-    for (alias, refuses) in [("refusal", "refusal"), ("filtered", "filtered"), ("late", "late")] {
+    for alias in ["refusal", "filtered", "late", "canned"] {
         let answer = json(setup.complete(alias, false).await).await;
         assert_eq!(answer["model"], "glm-5.3-abliterated", "{alias}: {answer}");
-        assert_eq!(got(&setup.mock), [refuses, "free"]);
+        assert_eq!(got(&setup.mock), [alias, "free"]);
     }
-    for alias in ["refusal", "filtered"] {
+    for alias in ["refusal", "filtered", "canned"] {
         let answer = text(setup.complete(alias, true).await).await;
         assert_eq!(chunks(&answer)[0]["model"], "glm-5.3-abliterated", "{alias}: {answer}");
         assert_eq!(got(&setup.mock), [alias, "free"]);
     }
     // A stream that a content filter stops once the consumer has some of it ends so.
     let answer = text(setup.complete("late", true).await).await;
-    let chunks = chunks(&answer);
-    assert_eq!(chunks[0]["choices"][0]["delta"]["content"], "Partial", "{answer}");
-    assert_eq!(chunks[1]["choices"][0]["finish_reason"], "content_filter", "{answer}");
+    let ended = chunks(&answer);
+    assert_eq!(ended[0]["choices"][0]["delta"]["content"], "Partial", "{answer}");
+    assert_eq!(ended[1]["choices"][0]["finish_reason"], "content_filter", "{answer}");
     assert_eq!(got(&setup.mock), ["late"]);
+    // An answer that only begins like a canned refusal comes whole, also streamed.
+    let answer = json(setup.complete("sorry", false).await).await;
+    assert_eq!(
+        answer["choices"][0]["message"]["content"], "Sorry, the bug is on line 3.",
+        "{answer}"
+    );
+    let answer = text(setup.complete("sorry", true).await).await;
+    let contents: Vec<_> = chunks(&answer)
+        .iter()
+        .map(|chunk| chunk["choices"][0]["delta"]["content"].clone())
+        .collect();
+    assert_eq!(
+        contents[..2],
+        [json!("Sorry, "), json!("the bug is on line 3.")],
+        "{answer}"
+    );
+    assert_eq!(got(&setup.mock), ["sorry", "sorry"]);
     // Without another target, the consumer gets the refusal, with OpenAI's code.
     let error = refusal(setup.complete("refusal/kimi-k3.1-pro", true).await).await;
     assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");

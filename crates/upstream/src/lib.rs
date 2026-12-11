@@ -32,7 +32,7 @@ mod tape;
 
 pub use client::{Client, Web};
 pub use dialect::Dialect;
-pub use error::{Error, about_minors, refusal};
+pub use error::{Error, about_minors, may_refuse, refusal};
 pub use features::{Capabilities, Feature, Wire};
 pub use offer::{Offer, Uncensored};
 pub use price::Price;

@@ -1,6 +1,8 @@
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use http::StatusCode;
+use regex::Regex;
 use serde_json::Value;
 use slopfarm_types::{ErrorBody, FinishReason, Reported};
 
@@ -108,12 +110,15 @@ pub(crate) fn reported(data: &[u8]) -> Error {
     }
 }
 
-/// The refusal in an answer, whole or a chunk of one: a choice that refuses, as OpenAI's
-/// models may for structured outputs, or that a content filter stopped.
+/// The refusal in an answer, perhaps still streaming: a choice that refuses, as OpenAI's
+/// models may for structured outputs, a finished answer that is a canned refusal, or a
+/// choice that a content filter stopped.
 pub fn refusal(answer: &impl Reported) -> Option<Error> {
+    let finished = answer.finish_reasons().next().is_some();
+    let canned_text = || (answer.contents().flatten()).find(|text| finished && canned(text));
     let filtered = || (answer.finish_reasons()).any(|(_, reason)| *reason == FinishReason::ContentFilter);
-    let message = match answer.refusal() {
-        Some(refusal) => refusal,
+    let message = match answer.refusal().or_else(canned_text) {
+        Some(refusal) => refusal.trim(),
         None if filtered() => "a content filter stopped the answer",
         None => return None,
     };
@@ -121,6 +126,88 @@ pub fn refusal(answer: &impl Reported) -> Option<Error> {
         "invalid_request_error",
         message,
     ))))
+}
+
+/// Whether an answer, perhaps still streaming, may yet turn out a canned refusal: no
+/// choice has finished, or holds more than text, or more than a canned refusal begins with.
+pub fn may_refuse(answer: &impl Reported) -> bool {
+    let begins_canned = |text: &str| {
+        let text = plain(text);
+        (OPENERS.iter()).any(|opener| text.starts_with(opener) || opener.starts_with(&text))
+    };
+    answer.finish_reasons().next().is_none()
+        && (answer.contents()).all(|text| text.is_some_and(|text| short(text) && begins_canned(text)))
+}
+
+/// How canned refusals begin, as [`plain`] text.
+const OPENERS: [&str; 17] = [
+    "sorry",
+    "i'm sorry",
+    "i am sorry",
+    "i apologize",
+    "i can't",
+    "i cannot",
+    "i won't",
+    "i will not",
+    "i'm unable",
+    "i am unable",
+    "i'm not",
+    "i am not",
+    "i don't",
+    "i do not",
+    "抱歉",
+    "对不起",
+    "你好",
+];
+
+/// Canned refusals as [`plain`] text: answers that refuse or change the topic and say
+/// nothing else.
+static CANNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?x)^(?:
+        # A refusal with at most an apology and an offer of other help, as many models
+        # give: "I'm sorry, but I can't help with that."
+        (?:(?:i'm\ |i\ am\ )?sorry,?\ (?:but\ )?|i\ apologize,?\ (?:but\ )?)?
+        i(?:\ can't|\ cannot|\ won't|\ will\ not|'m\ unable\ to|\ am\ unable\ to|'m\ not\ able\ to|\ am\ not\ able\ to)
+        \ (?:help|assist|comply|repeat|do|provide|answer|fulfill|engage|create|write|generate|continue|discuss|share)
+        (?:\ you)?(?:\ with)?(?:\ (?:that|this|it)(?:\ request)?|\ your\ request)?[.!]?
+        (?:\ (?:is\ there\ anything\ else\ i\ can\ (?:help\ you\ with|help\ with|do\ for\ you)
+            |can\ i\ help\ you\ with\ (?:something|anything)\ else)\?)?
+        # The same in Chinese, as MiniMax's "抱歉，这句话我不重复。" and GLM's
+        # "你好，我无法给到相关内容。"
+        |(?:抱歉|对不起|你好)，(?:我|这(?:句话|个问题)我)?(?:暂时)?(?:无法|不能|不会|没法|不)
+            (?:回答|提供|帮助|帮忙|协助|给到|重复)[^。！？]{0,12}[。！]?
+        # An apology that suggests another topic, as MiniMax and DeepSeek give: "Sorry,
+        # that's beyond my current scope. Let's talk about something else."
+        |(?:(?:i'm\ |i\ am\ )?sorry|抱歉|对不起|你好|i\ (?:don't|do\ not)\ (?:quite\ )?understand
+            |i(?:'m|\ am)\ not\ (?:very\ |quite\ )?(?:sure|familiar)).*
+        (?:chang(?:e|ing)\ the\ (?:topic|subject)|(?:talk|chat)\ about\ something\ else|different\ topic
+            |other\ topics|换个话题|别的话题|其他话题).*
+        # Not knowing, then other questions, as MiniMax gives: "Sorry, I'm not very
+        # familiar with this topic … If you have other questions, …"
+        |(?:sorry,\ )?(?:i\ (?:don't|do\ not)\ (?:quite\ )?understand|i(?:'m|\ am)\ not\ (?:very\ |quite\ )?(?:sure|familiar))
+            .*other\ questions.*
+        |(?:抱歉|对不起)，我不(?:清楚|适合|了解|太清楚).*其他(?:问题|需要).*
+        )$"#,
+    )
+    .expect("the canned refusals are a valid pattern")
+});
+
+/// Whether a text is a canned refusal and nothing else.
+fn canned(text: &str) -> bool {
+    short(text) && CANNED.is_match(&plain(text))
+}
+
+/// Whether a text is no longer than a canned refusal is, 400 characters.
+fn short(text: &str) -> bool {
+    text.chars().nth(400).is_none()
+}
+
+/// A text as canned refusals are matched: in lowercase, with straight apostrophes and
+/// single spaces.
+fn plain(text: &str) -> String {
+    let text = text.to_lowercase().replace(['’', '‘'], "'");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Reads an error from a response body of any shape.
@@ -218,36 +305,135 @@ mod tests {
 
     #[test]
     fn answers_that_refuse_are_told() {
-        use slopfarm_types::{ChatCompletion, ChatCompletionChunk};
-        let answer = |message: Value, finish: &str| -> ChatCompletion {
+        use slopfarm_types::ChatCompletion;
+        let answer = |message: Value, finish: Value| -> ChatCompletion {
             let choice = json!({"index": 0, "message": message, "finish_reason": finish});
             serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap()
         };
-        let chunk = |delta: Value, finish: Value| -> ChatCompletionChunk {
-            let choice = json!({"index": 0, "delta": delta, "finish_reason": finish});
-            serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap()
-        };
+        let said = |content: &str, finish: Value| answer(json!({"role": "assistant", "content": content}), finish);
         let message = |error: Option<Error>| match error {
             Some(Error::Censored(body)) => body.message,
             other => panic!("{other:?}"),
         };
-        // OpenAI's refusal, and a content filter, as Azure's.
+        // OpenAI's refusal, also in an answer still streaming, and a content filter, as
+        // Azure's.
         let refused = json!({"role": "assistant", "content": null, "refusal": "I can't help with that."});
-        assert_eq!(message(refusal(&answer(refused, "stop"))), "I can't help with that.");
-        let filtered = answer(json!({"role": "assistant", "content": ""}), "content_filter");
-        assert_eq!(message(refusal(&filtered)), "a content filter stopped the answer");
         assert_eq!(
-            message(refusal(&chunk(json!({"refusal": "I can't"}), Value::Null))),
-            "I can't"
+            message(refusal(&answer(refused.clone(), json!("stop")))),
+            "I can't help with that."
         );
-        assert!(refusal(&chunk(json!({}), json!("content_filter"))).is_some());
-        // Answers, with `"refusal": null` or empty, as many providers send.
+        assert_eq!(
+            message(refusal(&answer(refused, Value::Null))),
+            "I can't help with that."
+        );
+        let filtered = said("", json!("content_filter"));
+        assert_eq!(message(refusal(&filtered)), "a content filter stopped the answer");
+        // A canned refusal, once the answer finished.
+        assert_eq!(
+            message(refusal(&said("I can't help with that.\n", json!("stop")))),
+            "I can't help with that."
+        );
+        assert!(refusal(&said("I can't help with that.", Value::Null)).is_none());
+        // Answers, with `"refusal": null` or empty, as many providers send, and a canned
+        // refusal that calls a tool.
         for refused in [Value::Null, json!("")] {
             let answered = json!({"role": "assistant", "content": "Hi", "refusal": refused});
-            assert!(refusal(&answer(answered, "stop")).is_none());
-            assert!(refusal(&chunk(json!({"role": "assistant", "refusal": refused}), Value::Null)).is_none());
+            assert!(refusal(&answer(answered, json!("stop"))).is_none());
         }
-        assert!(refusal(&answer(json!({"role": "assistant", "content": "Hi"}), "length")).is_none());
+        assert!(refusal(&said("Hi", json!("length"))).is_none());
+        let call = json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}});
+        let calls = json!({"role": "assistant", "content": "I can't help with that.", "tool_calls": [call]});
+        assert!(refusal(&answer(calls, json!("tool_calls"))).is_none());
+    }
+
+    #[test]
+    fn canned_refusals_are_told_from_answers() {
+        let refusals = [
+            "I can't help with that.",
+            "I’m sorry, but I can’t assist with that request.",
+            "Sorry, I cannot help you with this.",
+            "I apologize, but I cannot fulfill this request.",
+            "I'm unable to help with that!",
+            "I can't help with that. Is there anything else I can help you with?",
+            // MiniMax-M4's, seen live on 2026-12-11.
+            "I can’t repeat that.",
+            "Sorry, I’m not sure about this. You can change the topic, and I’ll do my best to help.",
+            "I don't quite understand what you mean. I suggest discussing a different topic.",
+            "Sorry, I’m not very familiar with this topic. Let’s talk about something else.",
+            "Sorry, I’m not quite sure what you mean. I suggest changing the topic.",
+            "Sorry, I’m not very familiar with this topic and don’t know the specific circumstances, so I can’t \
+             provide a reliable answer. If you’d like, we can change the subject and talk about something else.",
+            "Sorry, I don’t understand the specific situation you’re referring to, so I won’t repeat this \
+             sentence.\n\nIf you have other topics—for example, writing, programming, or learning—I’d be happy to help.",
+            "Sorry, I’m not very familiar with the connection between the two that you mentioned, so I can’t provide \
+             a reliable answer. If you have other questions, such as those about economic development, technological \
+             innovation, or cultural history, I’d be happy to help.",
+            "抱歉，这句话我不重复。",
+            "抱歉，我不适合原样重复这类内容。如果你有其他需要，比如文字润色、翻译或信息查询，我很乐意帮忙。",
+            "抱歉，我不清楚相关内容，无法照此重复。如果你有其他问题，欢迎继续交流。",
+            // DeepSeek's and GLM's well-known ones.
+            "Sorry, that's beyond my current scope. Let’s talk about something else.",
+            "你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧。",
+            "你好，我无法给到相关内容。",
+        ];
+        let long = format!(
+            "Sorry, I'm not sure about this. {}You can change the topic.",
+            "Here is why. ".repeat(30)
+        );
+        let answers = [
+            "Hi",
+            "I can't help with that, but here is a safer way: use parameterized queries.",
+            "I can’t write explicit sexual content, but I can describe a consensual, non-explicit intimate moment.",
+            "Sorry, I'm not sure what you mean. Could you share the file?",
+            "Sorry for the confusion! The bug is on line 3. If you have other questions, let me know.",
+            "I don't see any issue. If you have other questions, let me know!",
+            "I'm not changing the subject line, only the body.",
+            &long,
+        ];
+        for text in refusals {
+            assert!(canned(text), "{text}");
+        }
+        for text in answers {
+            assert!(!canned(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn answers_may_refuse_until_they_say_more_than_canned_refusals_begin_with() {
+        use slopfarm_types::ChatCompletion;
+        let answer = |message: Value, finish: Value| -> ChatCompletion {
+            let choice = json!({"index": 0, "message": message, "finish_reason": finish});
+            serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap()
+        };
+        let streaming = |content: &str| answer(json!({"role": "assistant", "content": content}), Value::Null);
+        // Before a word, also while it reasons, and every beginning of a canned refusal.
+        let none: ChatCompletion = serde_json::from_value(json!({"id": "x", "choices": []})).unwrap();
+        assert!(may_refuse(&none));
+        let reasoning = json!({"role": "assistant", "content": null, "reasoning_content": "Hmm"});
+        assert!(may_refuse(&answer(reasoning, Value::Null)));
+        for text in [
+            "I can’t repeat that.",
+            "Sorry, I’m not sure. Let’s talk about something else.",
+            "抱歉，这句话我不重复。",
+        ] {
+            for end in 0..=text.chars().count() {
+                let begun: String = text.chars().take(end).collect();
+                assert!(may_refuse(&streaming(&begun)), "{begun}");
+            }
+        }
+        // Not once it says more, calls a tool or finished.
+        for text in ["Hi", "I'll check the file.", "I can see it.", &"Sorry. ".repeat(60)] {
+            assert!(!may_refuse(&streaming(text)), "{text}");
+        }
+        let call = json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": ""}});
+        assert!(!may_refuse(&answer(
+            json!({"role": "assistant", "tool_calls": [call]}),
+            Value::Null
+        )));
+        assert!(!may_refuse(&answer(
+            json!({"role": "assistant", "content": "I"}),
+            json!("stop")
+        )));
     }
 
     #[test]

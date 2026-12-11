@@ -4132,6 +4132,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "ipnet",
+ "regex",
  "serde",
  "serde_json",
  "slopfarm-types",

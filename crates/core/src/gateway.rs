@@ -577,9 +577,9 @@ enum Produced<E: Endpoint> {
     Stream(Upstream<E::Chunk>),
 }
 
-/// How long slopfarm holds a stream until its answer begins, while its failure, such as a
-/// refusal, can still go to another target. Then the consumer gets the stream, and
-/// slopfarm's keep-alives with it.
+/// How long slopfarm holds a stream at most while it may still turn out a refusal, so that
+/// it and other failures before can still go to another target. Then the consumer gets
+/// the stream, and slopfarm's keep-alives with it.
 const BEGIN: Duration = Duration::from_secs(15);
 
 /// Sends a request to a provider, again with a new key where it rejects the one it had.
@@ -606,26 +606,25 @@ async fn call<E: Emulate>(
     }
 }
 
-/// The stream once its answer began, with text or a finish reason, or [`BEGIN`] passed, or
-/// what it failed with before. A stream that begins with a refusal is read whole, so that
-/// it fails as an answer that refuses does, and what it cost counts.
+/// The stream once its answer can no longer be a refusal, or [`BEGIN`] passed, or what it
+/// failed with before. A stream that refuses is read whole, so that it fails as an answer
+/// that refuses does, and what it cost counts.
 async fn started<E: Endpoint>(mut chunks: Upstream<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let deadline = tokio::time::Instant::now() + BEGIN;
-    let mut held = Vec::new();
+    let (mut held, mut answer) = (Vec::new(), None);
     while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
         let chunk = chunk?;
-        let refused = slopfarm_upstream::refusal(&chunk).is_some();
-        let begun = crate::budget::text(&chunk) > 0 || chunk.finish_reasons().next().is_some();
+        E::accumulate(&mut answer, chunk.clone());
         held.push(chunk);
-        if refused {
+        let so_far = answer.as_ref().expect("a chunk came");
+        if slopfarm_upstream::refusal(so_far).is_some() {
             let rest: Vec<_> = chunks.filter_map(|chunk| async { chunk.ok() }).collect().await;
-            let mut whole = None;
-            for chunk in held.into_iter().chain(rest) {
-                E::accumulate(&mut whole, chunk);
+            for chunk in rest {
+                E::accumulate(&mut answer, chunk);
             }
-            return Ok(Produced::Whole(whole.expect("a chunk came")));
+            return Ok(Produced::Whole(answer.expect("a chunk came")));
         }
-        if begun {
+        if !slopfarm_upstream::may_refuse(so_far) {
             break;
         }
     }

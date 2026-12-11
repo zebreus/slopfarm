@@ -145,7 +145,7 @@ pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Sen
     /// The body of a response without streaming.
     type Response: Reported;
     /// One server-sent event of a streamed response.
-    type Chunk: Reported;
+    type Chunk: Reported + Clone;
 
     /// The requested model.
     fn model_mut(&mut self) -> &mut String;
@@ -175,6 +175,11 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
     /// The first refusal that a choice holds, such as OpenAI's for structured outputs.
     fn refusal(&self) -> Option<&str> {
         None
+    }
+    /// The text of each choice without its reasoning, or `None` for a choice that holds
+    /// more than text, such as tool calls.
+    fn contents(&self) -> impl Iterator<Item = Option<&str>> {
+        std::iter::once(None)
     }
     /// The tier that processed the request, if the provider tells.
     fn service_tier(&self) -> Option<&ServiceTier> {
