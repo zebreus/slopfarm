@@ -519,7 +519,7 @@ fn Cooling(cooling: Vec<CoolingRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Cooling down" }
-            p { class: "muted", "Targets that failed recently. They cool down until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it. Aliases, the routing models and web search skip them meanwhile, except the one of their targets that cools down soonest, which they try last." }
+            p { class: "muted", "Targets that failed recently. They cool down until the provider's Retry-After, else for 10 minutes, twice as long with each failure in a row, at most 3 hours; an answer ends it. A timeout cools down only when the target fails again: until then, it is tried once more. Aliases, the routing models and web search skip them meanwhile, except the one of their targets that cools down soonest, which they try last." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Target" } th { "Last answer" } th { class: "num", "Failures" } th { class: "num", "Tried again in" } } }

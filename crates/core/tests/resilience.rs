@@ -25,6 +25,8 @@ struct Mock {
     /// The URIs of stored-completion requests.
     stored: Arc<Mutex<Vec<String>>>,
     next_id: Arc<AtomicU32>,
+    /// The requests for the model that is slow only the first time.
+    sluggish: Arc<AtomicU32>,
 }
 
 fn stream_of(
@@ -60,6 +62,7 @@ impl Mock {
         let usage = json!({"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12});
         match (model.as_str(), stream) {
             ("slow", _) | ("stall", false) => std::future::pending().await,
+            ("sluggish", _) if self.sluggish.fetch_add(1, Ordering::SeqCst) == 0 => std::future::pending().await,
             ("busy", _) => (
                 StatusCode::TOO_MANY_REQUESTS,
                 [(header::RETRY_AFTER, "30")],
@@ -256,9 +259,26 @@ async fn fallbacks_get_past_outages() {
     let seen: Vec<_> = (records.iter())
         .map(|r| (r.status, r.attempts, &*r.provider, r.upstream_model.as_str()))
         .collect();
-    // Unreachable, then too slow, then rate limited, then fine; the next request skips
-    // the three, which cool down.
-    assert_eq!(seen, [(200, 4, "mock", "ok"), (200, 1, "mock", "ok")]);
+    // Unreachable, then too slow twice, then rate limited, then fine; the next request
+    // skips the three, which cool down.
+    assert_eq!(seen, [(200, 5, "mock", "ok"), (200, 1, "mock", "ok")]);
+}
+
+#[tokio::test]
+async fn a_target_that_timed_out_is_tried_once_more() {
+    let setup = setup("again = [\"mock/sluggish\", \"mock/ok\"]\nnever = [\"mock/slow\", \"mock/ok\"]").await;
+    // Too slow once, then it answers, and does not cool down.
+    assert_eq!(setup.chat(None, "again", false).await.status(), StatusCode::OK);
+    // Too slow twice: the next target answers, and the slow one cools down.
+    for _ in 0..2 {
+        assert_eq!(setup.chat(None, "never", false).await.status(), StatusCode::OK);
+    }
+    let cooling: Vec<_> = setup.limits.cooldowns().into_iter().map(|c| c.target).collect();
+    assert_eq!(cooling, ["mock/slow"]);
+    let seen: Vec<_> = (setup.records().await.into_iter())
+        .map(|r| (r.attempts, r.upstream_model))
+        .collect();
+    assert_eq!(seen, [(2, "sluggish".into()), (3, "ok".into()), (1, "ok".into())]);
 }
 
 #[tokio::test]

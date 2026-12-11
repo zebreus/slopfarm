@@ -142,7 +142,7 @@ struct AliasTarget {
 }
 
 /// A provider's model to try for a request.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Target {
     pub(crate) provider: Arc<Provider>,
     pub(crate) model: String,
@@ -154,7 +154,7 @@ pub(crate) struct Target {
 
 /// How the routing model sends a request to a target and shows its answer: the same
 /// whichever provider answers and however it is paid.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Routed {
     /// The effort sent in place of the consumer's settings; `None` to send none.
     pub(crate) effort: Option<ReasoningEffort>,
@@ -706,6 +706,16 @@ pub(crate) fn censored(error: &Error) -> bool {
     error.body.code.as_ref().and_then(|c| c.as_str()) == Some("content_policy_violation")
 }
 
+/// Whether a provider did not answer in time: slopfarm's timeouts, and a gateway's, in
+/// the status or as the code of an error that a provider reports, as OpenRouter's
+/// `code: 504` in a stream.
+pub(crate) fn timed_out(error: &Error) -> bool {
+    let code = (error.body.code.as_ref()).and_then(serde_json::Value::as_u64);
+    (code.into_iter())
+        .chain([u64::from(error.status.as_u16())])
+        .any(|code| matches!(code, 504 | 524))
+}
+
 /// The error for a feature that a model lacks and slopfarm cannot emulate, for the
 /// model as the message names it, such as `the model openrouter/x`.
 fn unsupported(model: &str, feature: Feature) -> Error {
@@ -843,7 +853,10 @@ impl<E: Emulate> Generate<E> for Gateway {
         let mut uncensored = Some(uncensored);
         // Of the targets past a limit, the refusal of the one that is free again first.
         let mut first_free: Option<Error> = None;
-        while let Some(next) = targets.next() {
+        // A target that timed out without cooling down is tried once more before the next.
+        let mut again = None;
+        while let Some(next) = again.take().or_else(|| targets.next()) {
+            let retry = next.clone();
             let target = next.name();
             let pricing = self.pricing(&next);
             let uncounted = self.uncounted(caller.as_deref(), &model, &next, &pricing);
@@ -985,9 +998,14 @@ impl<E: Emulate> Generate<E> for Gateway {
                 });
                 targets = (self.cooldowns.order(left, Target::name, SystemTime::now())).peekable();
             }
+            // A target that timed out for the first time in a row does not cool down: it may
+            // have been slow once, and likely holds the prompt in its cache.
+            if timed_out(&error) && self.cooldowns.of(&target, SystemTime::now()).is_none() {
+                again = Some(retry);
+            }
             // A request that the consumer got wrong fails with every provider; one that
             // a provider cannot serve may work with the next.
-            if targets.peek().is_none() || wrong(&error) {
+            if (again.is_none() && targets.peek().is_none()) || wrong(&error) {
                 ticket.finish(Err(&error));
                 return Err(error);
             }
@@ -1453,6 +1471,27 @@ mod tests {
         let (journal, _writer) = store.journal(config.retention()).unwrap();
         let error = Gateway::new(&config, journal, store).await.unwrap_err().to_string();
         assert!(error.starts_with("cannot read the database"), "{error}");
+    }
+
+    #[test]
+    fn timeouts_are_told_by_their_status_or_the_code_a_provider_reports() {
+        use slopfarm_downstream::{Error, StatusCode};
+        use slopfarm_types::ErrorBody;
+        assert!(super::timed_out(&Error::gateway_timeout(
+            "the provider did not answer in time"
+        )));
+        // OpenRouter's in a stream, seen live on 2026-12-11.
+        let reported = ErrorBody {
+            code: Some(504.into()),
+            ..ErrorBody::new("server_error", "A Timeout Occurred")
+        };
+        assert!(super::timed_out(&Error::from_body(
+            StatusCode::BAD_GATEWAY,
+            Box::new(reported)
+        )));
+        assert!(!super::timed_out(&Error::bad_gateway(
+            "the provider streamed no answer"
+        )));
     }
 
     #[test]

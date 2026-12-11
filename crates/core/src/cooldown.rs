@@ -5,7 +5,8 @@
 //! except the one of their targets that cools down soonest, which they try last. Nothing
 //! counts for longer than 3 hours, since things change upstream, and an answer ends the
 //! cooldown. A stream counts when it ends, so one that fails midway cools its
-//! target down too.
+//! target down too. A timeout cools its target down only when it fails again: it may
+//! have been slow once, and likely holds the prompt in its cache.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,7 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use slopfarm_downstream::Error;
 
-use crate::gateway::{censored, lacking, wrong};
+use crate::gateway::{censored, lacking, timed_out, wrong};
 use crate::lock;
 
 /// How long a target cools down after a failure when the provider does not say.
@@ -67,21 +68,26 @@ impl Cooldowns {
             Ok(()) => drop(lock(&self.0).remove(target)),
             Err(error) if !wrong(error) && !lacking(error) && !censored(error) && error.status.as_u16() != 499 => {
                 let reason = format!("{} {}", error.status.as_u16(), error.body.message);
-                self.failed(target, error.retry_after, reason, now);
+                self.failed(target, error.retry_after, timed_out(error), reason, now);
             }
             Err(_) => {}
         }
     }
 
-    /// Notes that a target failed; `wait` is how long the provider asked to wait.
-    fn failed(&self, target: &str, wait: Option<Duration>, reason: String, now: SystemTime) {
+    /// Notes that a target failed, or timed out; `wait` is how long the provider asked to
+    /// wait.
+    fn failed(&self, target: &str, wait: Option<Duration>, timeout: bool, reason: String, now: SystemTime) {
         let mut cooldowns = lock(&self.0);
         cooldowns.retain(|_, c| now < c.until + LONGEST);
         let failures = cooldowns.get(target).map_or(0, |c| c.failures) + 1;
         let doubled = FIRST.saturating_mul(1 << (failures - 1).min(16));
+        let wait = match timeout && failures == 1 {
+            true => Duration::ZERO,
+            false => wait.unwrap_or(doubled).min(LONGEST),
+        };
         let cooldown = Cooldown {
             target: target.to_owned(),
-            until: now + wait.unwrap_or(doubled).min(LONGEST),
+            until: now + wait,
             failures,
             reason,
         };
@@ -107,30 +113,49 @@ mod tests {
         let minutes = |m: u64| Duration::from_secs(m * 60);
         let lasts = |now| cooldowns.of("p/m", now).map(|c| c.until.duration_since(now).unwrap());
 
-        cooldowns.failed("p/m", None, "503".into(), t0);
+        cooldowns.failed("p/m", None, false, "503".into(), t0);
         assert_eq!(lasts(t0), Some(minutes(10)));
         assert_eq!(lasts(t0 + minutes(10)), None, "over");
         let t1 = t0 + minutes(10);
-        cooldowns.failed("p/m", None, "503".into(), t1);
+        cooldowns.failed("p/m", None, false, "503".into(), t1);
         assert_eq!(lasts(t1), Some(minutes(20)), "the second failure in a row");
-        cooldowns.failed("p/m", Some(minutes(2)), "429".into(), t1);
+        cooldowns.failed("p/m", Some(minutes(2)), false, "429".into(), t1);
         assert_eq!(lasts(t1), Some(minutes(2)), "as the provider asks");
-        cooldowns.failed("p/m", Some(minutes(600)), "429".into(), t1);
+        cooldowns.failed("p/m", Some(minutes(600)), false, "429".into(), t1);
         assert_eq!(lasts(t1), Some(minutes(180)), "never longer than 3 hours");
         for _ in 0..40 {
-            cooldowns.failed("p/m", None, "503".into(), t1);
+            cooldowns.failed("p/m", None, false, "503".into(), t1);
         }
         assert_eq!(lasts(t1), Some(minutes(180)));
 
         cooldowns.note("p/m", Ok(()), t1);
         assert_eq!(lasts(t1), None, "an answer ends it");
-        cooldowns.failed("p/m", None, "503".into(), t1);
+        cooldowns.failed("p/m", None, false, "503".into(), t1);
         assert_eq!(lasts(t1), Some(minutes(10)), "and its failures");
 
         let later = t1 + minutes(10) + minutes(180);
-        cooldowns.failed("other/m", None, "503".into(), later);
-        cooldowns.failed("p/m", None, "503".into(), later);
+        cooldowns.failed("other/m", None, false, "503".into(), later);
+        cooldowns.failed("p/m", None, false, "503".into(), later);
         assert_eq!(lasts(later), Some(minutes(10)), "old failures are forgotten");
         assert_eq!(cooldowns.current(later).len(), 2);
+    }
+
+    #[test]
+    fn a_timeout_cools_down_only_when_its_target_fails_again() {
+        let cooldowns = Cooldowns::default();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        let lasts = |now| cooldowns.of("p/m", now).map(|c| c.until.duration_since(now).unwrap());
+        let timeout = Error::gateway_timeout("the provider did not answer in time");
+
+        cooldowns.note("p/m", Err(&timeout), t0);
+        assert_eq!(lasts(t0), None, "it may have been slow once");
+        cooldowns.note("p/m", Err(&timeout), t0);
+        assert_eq!(lasts(t0), Some(minutes(20)), "the second failure in a row");
+        cooldowns.note("p/m", Ok(()), t0);
+        cooldowns.note("p/m", Err(&timeout), t0);
+        assert_eq!(lasts(t0), None, "after an answer, it may be slow once again");
+        cooldowns.note("p/m", Err(&Error::bad_gateway("down")), t0);
+        assert_eq!(lasts(t0), Some(minutes(20)), "and fail otherwise");
     }
 }

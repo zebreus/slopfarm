@@ -460,9 +460,13 @@ whose pool is rate-limited or a model that is gone, cools down until the provide
 longer than 3 hours, since things change upstream. Aliases and the routing models skip
 it meanwhile, except the one of their targets that cools down soonest, which they try
 last. An answer ends the cooldown; a stream counts when it ends, so one that fails
-midway cools its target down too. A request for the target alone is still tried. This
-covers what providers do not report, and overrides what they report for that target
-alone while it lasts. The dashboard lists the targets that cool down.
+midway cools its target down too. A target that timed out, by slopfarm's `timeout` or
+`idle_timeout` or by a gateway's, as a 504 or 524, cools down only when it fails again:
+it may have been slow once, and likely holds the prompt in its cache. An alias or a
+routing model tries it once more first, and so does the next request. A request for the
+target alone is still tried. This covers what providers do not report, and overrides what
+they report for that target alone while it lasts. The dashboard lists the targets that
+cool down.
 
 With an API key of [Artificial Analysis](https://artificialanalysis.ai/) under
 `[artificial_analysis]`, the dashboard shows its benchmarks: each model's Intelligence
@@ -700,12 +704,12 @@ without a restart; other changes need one.
 
 | Situation | What slopfarm does |
 | --- | --- |
-| A provider is unreachable, overloaded (5xx, 429), too slow, rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
+| A provider is unreachable, overloaded (5xx, 429), rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
 | The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
 | A provider refuses the request, by a content filter or a policy: in an error, or in an answer with a `refusal` or `finish_reason: "content_filter"` | An alias or a routing model tries the abliterated targets that are left first, then the others, and the target does not cool down. Without one that answers, 400 with `code: "content_policy_violation"` and the provider's message or the model's refusal. A refusal for sexual content with minors fails at once, with the provider's error. A stream that a content filter stops after it began ends with `finish_reason: "content_filter"`. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |
-| A provider does not answer within `timeout` | 504 Gateway Timeout. |
+| A provider does not answer within `timeout`, or reports a timeout | The target is tried once more, then an alias tries the next one, and the target cools down (see above). Without another, 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream fails or refuses before its answer begins, with text or a finish reason, within 15 s | As a request that failed: an alias or a routing model tries the next target. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
