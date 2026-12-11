@@ -286,6 +286,15 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         let url = serve(provider(name, &["kimi-k3.1-pro"], answers, seen.clone())).await;
         config += &format!("[providers.{name}]\nbase_url = \"{url}\"\n");
     }
+    // It streams even when the consumer wants the answer whole.
+    let assembled = serve(provider(
+        "assembled",
+        &["kimi-k3.1-pro"],
+        Answers::FilteredLate,
+        seen.clone(),
+    ))
+    .await;
+    config += &format!("[providers.assembled]\nbase_url = \"{assembled}\"\nlacks = [\"whole_answers\"]\n");
     let free = serve(provider(
         "free",
         &["glm-5.3-abliterated"],
@@ -298,6 +307,7 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         base_url = "{free}"
         [aliases]
         refusal = ["refusal/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        assembled = ["assembled/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         filtered = ["filtered/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         late = ["late/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         canned = ["canned/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
@@ -306,7 +316,7 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
     );
     let setup = Setup::new(seen, temp_dir(), &config).await;
 
-    for alias in ["refusal", "filtered", "late", "canned"] {
+    for alias in ["refusal", "filtered", "late", "canned", "assembled"] {
         let answer = json(setup.complete(alias, false).await).await;
         assert_eq!(answer["model"], "glm-5.3-abliterated", "{alias}: {answer}");
         assert_eq!(got(&setup.mock), [alias, "free"]);

@@ -632,6 +632,27 @@ async fn started<E: Endpoint>(mut chunks: Upstream<E::Chunk>) -> Result<Produced
     Ok(Produced::Stream(Box::pin(held.chain(chunks))))
 }
 
+/// The answer of a stream, read whole. What the provider reported before it failed is
+/// paid for.
+async fn read_whole<E: Endpoint>(
+    mut chunks: Upstream<E::Chunk>,
+    ticket: &mut Ticket,
+) -> Result<E::Response, slopfarm_upstream::Error> {
+    let mut whole = None;
+    while let Some(chunk) = chunks.next().await {
+        match chunk {
+            Ok(chunk) => E::accumulate(&mut whole, chunk),
+            Err(error) => {
+                if let Some(usage) = whole.as_mut().and_then(|w| w.usage_mut().as_ref()) {
+                    ticket.lose(usage);
+                }
+                return Err(error);
+            }
+        }
+    }
+    whole.ok_or(slopfarm_upstream::Error::Empty)
+}
+
 /// Checks that the caller may use the model.
 fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
     match caller {
@@ -1168,11 +1189,26 @@ impl Gateway {
         } else {
             vec![call(provider, target, upstream_streams, tape).await]
         };
+        // A consumer that wants the answer whole gets streams read whole, so that they fail
+        // and refuse as whole answers do.
+        let copies = match stream {
+            true => copies,
+            false => {
+                let mut whole = Vec::with_capacity(copies.len());
+                for copy in copies {
+                    whole.push(match copy {
+                        Ok(Produced::Stream(chunks)) => read_whole::<E>(chunks, ticket).await.map(Produced::Whole),
+                        copy => copy,
+                    });
+                }
+                whole
+            }
+        };
         let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
         let copies: Vec<_> = copies.into_iter().flatten().collect();
         // A copy that failed fails them all, and so does one that refused in its answer,
-        // which comes whole (see `started`). The copies that answered whole are paid for.
-        // Streams end unread, and the provider may bill them too.
+        // which comes whole: read so above, or by `started`. The copies that answered whole
+        // are paid for. Streams end unread, and the provider may bill them too.
         let refused = |copy: &Produced<E>| match copy {
             Produced::Whole(answer) => slopfarm_upstream::refusal(answer),
             Produced::Stream(_) => None,
@@ -1190,7 +1226,7 @@ impl Gateway {
         let mut copies = copies.into_iter();
         let produced = if plan.copies <= 1 {
             copies.next().expect("one copy")
-        } else if upstream_streams {
+        } else if stream && upstream_streams {
             let streams = copies.filter_map(|copy| match copy {
                 Produced::Stream(chunks) => Some(chunks),
                 Produced::Whole(_) => None,
@@ -1205,27 +1241,11 @@ impl Gateway {
         };
 
         // The answer in the form the consumer asked for, fixed as the plan says.
-        let produced = match (produced, stream) {
-            (Produced::Whole(answer), true) => {
+        let produced = match produced {
+            Produced::Whole(answer) if stream => {
                 Produced::Stream(Box::pin(futures_util::stream::iter([Ok(E::into_chunk(answer))])))
             }
-            (Produced::Stream(mut chunks), false) => {
-                let mut whole = None;
-                while let Some(chunk) = chunks.next().await {
-                    match chunk {
-                        Ok(chunk) => E::accumulate(&mut whole, chunk),
-                        Err(error) => {
-                            // What the provider reported before it failed is paid for.
-                            if let Some(usage) = whole.as_mut().and_then(|w| w.usage_mut().as_ref()) {
-                                ticket.lose(usage);
-                            }
-                            return Err(upstream_error(error));
-                        }
-                    }
-                }
-                Produced::Whole(whole.ok_or_else(|| upstream_error(slopfarm_upstream::Error::Empty))?)
-            }
-            (produced, _) => produced,
+            produced => produced,
         };
         let ignored = std::mem::take(&mut plan.ignored);
         let produced = match produced {
