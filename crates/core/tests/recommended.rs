@@ -55,9 +55,10 @@ fn answer(body: &Value, reported: Value) -> Response {
     common::answer(body, "ok", usage)
 }
 
-/// An OpenCode Go account, with its 5 hours used up if `used_up`: the base URL that it
-/// serves. Its Kimi takes text only.
-async fn go(name: &'static str, used_up: bool, seen: Seen) -> String {
+/// An OpenCode Go account, with its 5 hours used up if `used_up`, its week half used and
+/// `month` percent of its month: the base URL that it serves. Its windows reset in 2099,
+/// so none of their time has passed. Its Kimi takes text only.
+async fn go(name: &'static str, used_up: bool, month: u32, seen: Seen) -> String {
     let models = json!({"object": "list", "data": [
         {"id": "kimi-k3.1-pro", "object": "model", "type": "chat", "limit": {"context": 1_048_576},
          "modalities": {"input": ["text"], "output": ["text"]},
@@ -70,11 +71,12 @@ async fn go(name: &'static str, used_up: bool, seen: Seen) -> String {
         {"id": "small-model", "object": "model", "type": "chat", "limit": {"context": 400_000},
          "go": {"monthly_usage": {"go": 600}}},
     ]});
-    let meter = |status: &str| json!({"status": status, "percent": 50, "resetsAt": "2099-01-01T00:00:00.000Z"});
+    let meter =
+        |status: &str, percent| json!({"status": status, "percent": percent, "resetsAt": "2099-01-01T00:00:00.000Z"});
     let usage = json!({"usage": {
-        "rolling": meter(if used_up { "rate-limited" } else { "ok" }),
-        "weekly": meter("ok"),
-        "monthly": meter("ok"),
+        "rolling": meter(if used_up { "rate-limited" } else { "ok" }, 50),
+        "weekly": meter("ok", 50),
+        "monthly": meter("ok", month),
     }});
     // A request on the plan uses 0.003 of the allowance of 60, and so costs 0.05 cents of
     // the 10 USD.
@@ -153,7 +155,7 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
     let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
     benchmarks.as_array_mut().unwrap().push(glm);
     let (dir, aa) = artificial_analysis(benchmarks).await;
-    let go = go("go-1", false, seen.clone()).await;
+    let go = go("go-1", false, 50, seen.clone()).await;
     let models = ["ablitron-pro", "ablitron-core"];
     let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
     let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
@@ -192,8 +194,8 @@ async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
 async fn setup(aa: Value, used_up: &[&str], free: bool, more: &str) -> Setup<Seen> {
     let seen = Seen::default();
     let (dir, aa) = artificial_analysis(aa).await;
-    let go1 = go("go-1", used_up.contains(&"go-1"), seen.clone()).await;
-    let go2 = go("go-2", used_up.contains(&"go-2"), seen.clone()).await;
+    let go1 = go("go-1", used_up.contains(&"go-1"), 50, seen.clone()).await;
+    let go2 = go("go-2", used_up.contains(&"go-2"), 50, seen.clone()).await;
     let router = serve(openrouter(free, seen.clone())).await;
     let config = format!(
         r#"image_networks = ["127.0.0.0/8"]
@@ -376,6 +378,47 @@ async fn a_used_up_account_leaves_the_other() {
     );
 }
 
+/// Routing counts what a request costs on a plan at the pace of its windows: of two Go
+/// accounts, the one whose month is used more gets fewer picks.
+#[tokio::test]
+async fn an_account_used_fast_gets_fewer_picks() {
+    let seen = Seen::default();
+    let (dir, aa) = artificial_analysis(kimi_only()).await;
+    let fast = go("go-1", false, 70, seen.clone()).await;
+    let slow = go("go-2", false, 30, seen.clone()).await;
+    let config = format!(
+        r#"{aa}
+        [providers.go-1]
+        base_url = "{fast}"
+        dialect = "opencode"
+        [providers.go-2]
+        base_url = "{slow}"
+        dialect = "opencode"
+        "#
+    );
+    let setup = Setup::new(seen, dir, &config).await;
+    // The order is for the input of the latest request.
+    assert_eq!(setup.post(None, &ask("one", None)).await.status(), StatusCode::OK);
+    let status = setup.router(RECOMMENDED).status();
+    let seen: Vec<_> = (status.candidates.iter())
+        .map(|c| {
+            let pace = c.quote.pace.map(|pace| (pace * 100.0).round() / 100.0);
+            (c.candidate.target(), pace, (c.chance * 100.0).round())
+        })
+        .collect();
+    // With none of its time passed, a window's pace is one over the share of it left:
+    // the month's counts in full, those of the 5 hours and the week, half used, are 2 to
+    // the power of 0.1 each. The fast account's Kimi costs 2.33 times the other's, 1.22
+    // doublings.
+    assert_eq!(
+        seen,
+        [
+            ("go-2/kimi-k3.1-pro".into(), Some(1.64), 71.0),
+            ("go-1/kimi-k3.1-pro".into(), Some(3.83), 29.0),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn free_models_count_at_their_list_price() {
     // Both Go accounts are used up: the free model answers. The routing model may spend
@@ -485,7 +528,7 @@ async fn plain(settings: &str) -> Setup<Seen> {
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
     let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
     let (dir, aa) = artificial_analysis(json!([minimax, kimi])).await;
-    let go = go("go-1", false, seen.clone()).await;
+    let go = go("go-1", false, 50, seen.clone()).await;
     let config = format!(
         r#"{aa}
         [providers.plain]
@@ -625,7 +668,7 @@ async fn conversations_keep_their_accounts_over_a_restart() {
     let seen = Seen::default();
     let (dir, mut config) = artificial_analysis(kimi_only()).await;
     for account in ["go-1", "go-2"] {
-        let go = go(account, false, seen.clone()).await;
+        let go = go(account, false, 50, seen.clone()).await;
         config += &format!("[providers.{account}]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n");
     }
     let first = Setup::new(seen.clone(), dir.clone(), &config).await;
@@ -656,7 +699,7 @@ async fn conversations_keep_their_accounts_over_a_restart() {
 async fn at_start_the_model_lists_stored_last_count() {
     let seen = Seen::default();
     let (dir, aa) = artificial_analysis(benchmarks()).await;
-    let go = go("go-1", false, seen.clone()).await;
+    let go = go("go-1", false, 50, seen.clone()).await;
     let account = |name: &str, go: &str| format!("[providers.{name}]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n");
     let candidates = |setup: &Setup<Seen>| {
         let status = setup.router(RECOMMENDED).status();
@@ -921,7 +964,7 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let small = benchmark("Small Model", "small-model", 28.0, 0.1, (0.1, 0.1));
     let (dir, aa) = artificial_analysis(json!([small])).await;
     let seen = Seen::default();
-    let go = go("go-1", false, seen.clone()).await;
+    let go = go("go-1", false, 50, seen.clone()).await;
     let config = format!(
         "{aa}score_floor = 25\nscore_preference = 45\n\
         [providers.go-1]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n"

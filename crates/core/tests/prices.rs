@@ -202,5 +202,5 @@ async fn a_routing_model_counts_the_price_list_from_the_start() {
     assert_eq!(fetches.load(Ordering::Relaxed), 1);
     // It expects answers as long as those in the journal: 8 tokens.
     let status = again.router("slopfarm/recommended-option").status();
-    assert_eq!(status.candidates[0].candidate.answer, 8.0);
+    assert_eq!(status.candidates[0].candidate.cost.answer, 8.0);
 }

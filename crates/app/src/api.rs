@@ -194,6 +194,8 @@ pub struct CandidateRow {
     pub answer: f64,
     /// What a request with the latest request's input is expected to count here, in USD.
     pub expected: Option<f64>,
+    /// The pace of its plan, which routing counts that times; `None` off a plan.
+    pub pace: Option<f64>,
     /// Why it cannot answer now, and for how many seconds if known; `None` if it can.
     pub unusable: Option<(String, Option<u64>)>,
     /// The chance that a pick gets it.

@@ -15,6 +15,14 @@ use crate::{Dialect, Error};
 /// allowance.
 const GO_WINDOWS: [(&str, f64); 3] = [("5 hours", 0.2), ("week", 0.5), ("month", 1.0)];
 
+/// When the 5 hours, the week and the month that reset at a time began, a month by the
+/// calendar in UTC: OpenCode Go and Ablitron say only when these windows reset.
+const BEGAN: [fn(SystemTime) -> Option<SystemTime>; 3] = [
+    |end| end.checked_sub(Duration::from_secs(5 * 60 * 60)),
+    |end| end.checked_sub(Duration::from_secs(7 * 24 * 60 * 60)),
+    |end| (chrono::DateTime::<chrono::Utc>::from(end).checked_sub_months(chrono::Months::new(1))).map(SystemTime::from),
+];
+
 /// What the 5 hours and the week of a MiniMax plan hold, as shares of what the plan costs
 /// a month: the week its share of a month, and the 5 hours a tenth of the week (seen live
 /// on 2026-12-08).
@@ -34,7 +42,8 @@ pub struct Window {
     /// What is used of what, where the provider counts more than a share, such as
     /// `12 of 50 requests`.
     pub detail: Option<String>,
-    /// When it began, if the provider says.
+    /// When it began, if the provider says, or as long before it resets as it lasts where
+    /// the provider says only that.
     pub starts_at: Option<SystemTime>,
     /// When it is whole again, if the provider says.
     pub resets_at: Option<SystemTime>,
@@ -93,16 +102,19 @@ impl Dialect {
             Self::OpenCode => {
                 let GoUsage { usage } = parse(body)?;
                 let meters = [usage.rolling, usage.weekly, usage.monthly];
-                (GO_WINDOWS.iter().zip(meters))
-                    .map(|((name, share), meter)| Window {
-                        name: (*name).into(),
-                        used: meter.percent / 100.0,
-                        detail: None,
-                        starts_at: None,
-                        resets_at: rfc3339(&meter.resets_at),
-                        exhausted: meter.status == "rate-limited",
-                        holds: Some(share * GO_PRICE),
-                        limits: |_| true,
+                (GO_WINDOWS.iter().zip(BEGAN).zip(meters))
+                    .map(|(((name, share), began), meter)| {
+                        let resets_at = rfc3339(&meter.resets_at);
+                        Window {
+                            name: (*name).into(),
+                            used: meter.percent / 100.0,
+                            detail: None,
+                            starts_at: resets_at.and_then(began),
+                            resets_at,
+                            exhausted: meter.status == "rate-limited",
+                            holds: Some(share * GO_PRICE),
+                            limits: |_| true,
+                        }
                     })
                     .collect()
             }
@@ -406,15 +418,16 @@ impl AblitronPlan {
             ("week", "week", week),
             ("month", "month", month),
         ];
-        (windows.into_iter())
-            .filter_map(|(kind, name, window)| {
+        (windows.into_iter().zip(BEGAN))
+            .filter_map(|((kind, name, window), began)| {
                 let window = window?;
+                let resets_at = window.resets_at.map(|at| UNIX_EPOCH + Duration::from_secs(at));
                 Some(Window {
                     name: name.into(),
                     used: window.used,
                     detail: None,
-                    starts_at: None,
-                    resets_at: window.resets_at.map(|at| UNIX_EPOCH + Duration::from_secs(at)),
+                    starts_at: resets_at.and_then(began),
+                    resets_at,
                     exhausted: window.used >= 1.0 || self.exhausted["kind"] == kind,
                     holds: None,
                     limits: |_| true,
@@ -569,9 +582,11 @@ mod tests {
             seen,
             [("5 hours", 1.0, true), ("week", 0.4, false), ("month", 1.0, false)]
         );
+        let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
         assert_eq!(
-            windows[1].resets_at,
-            Some(UNIX_EPOCH + Duration::from_secs(1_796_601_600))
+            (windows[1].starts_at, windows[1].resets_at),
+            (at(1_795_996_800), at(1_796_601_600)),
+            "a week before it resets"
         );
         assert!(windows[0].limits("kimi-k3"));
     }
@@ -630,9 +645,16 @@ mod tests {
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.exhausted)).collect();
         assert_eq!(seen, [("5 hours", false), ("week", false), ("month", false)]);
         assert!((windows[0].used - 0.33183969).abs() < 1e-9);
+        let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
+        let times: Vec<_> = windows.iter().map(|w| (w.starts_at, w.resets_at)).collect();
         assert_eq!(
-            windows[1].resets_at,
-            Some(UNIX_EPOCH + Duration::from_secs(1_797_177_867))
+            times,
+            [
+                (at(1_796_573_067), at(1_796_591_067)),
+                (at(1_796_573_067), at(1_797_177_867)),
+                (at(1_796_572_766), at(1_799_251_166)),
+            ],
+            "5 hours, a week and a calendar month before they reset"
         );
         assert!(windows[2].limits("ablitron-core"));
 

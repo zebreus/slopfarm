@@ -565,15 +565,16 @@ impl State {
                     effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
                     benchmark: c.candidate.benchmark,
                     intelligence: c.candidate.intelligence,
-                    tier: match c.candidate.tier {
+                    tier: match c.candidate.cost.tier {
                         Tier::Free => "free",
                         Tier::Plan => "plan",
                         Tier::Usage => "by use",
                     }
                     .into(),
-                    rates: (c.candidate.rates).map(|r| (r.cached_input.unwrap_or(r.input), r.output)),
-                    answer: c.candidate.answer,
-                    expected: c.expected,
+                    rates: (c.candidate.cost.rates).map(|r| (r.cached_input.unwrap_or(r.input), r.output)),
+                    answer: c.candidate.cost.answer,
+                    expected: c.quote.usd,
+                    pace: c.quote.pace,
                     unusable: match c.usability {
                         Usability::Usable => None,
                         Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),

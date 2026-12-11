@@ -74,7 +74,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # A subscription key, for example, costs a fraction of the API price:
 # cost_multiplier = { estimated = 0.2, reported = 1 }
 # Whether a subscription pays for the requests, such as a coding plan. The routing
-# models prefer such providers to those paid by use; OpenCode Go counts as one without it.
+# models count what its requests cost at the plan's pace: less while its windows would
+# not be used up at the current rate, more while they would run out before they reset.
+# OpenCode Go counts as one without it.
 # plan = true
 # What the plan costs a month in USD, which a plan needs where the provider publishes no
 # allowance, such as MiniMax; it puts the provider on a plan. A request counts at the

@@ -1,16 +1,16 @@
-//! What requests cost: as the provider reports it, else estimated from the price of the
-//! model, which the configuration sets or the provider publishes; on a plan whose provider
-//! publishes no allowance, at the share of the plan that its dialect knows.
+//! The prices of the providers' models: as the configuration sets them, as a provider
+//! publishes them for its key, or as slopfarm knows that a provider publishes them. What
+//! requests cost at them is [`cost`](crate::cost)'s.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock};
 use std::time::SystemTime;
 
-use slopfarm_types::Usage;
 use slopfarm_upstream::{Dialect, Price};
 
 use crate::cache::Latest;
-use crate::config::{Config, CostMultiplier, matches};
+use crate::config::{Config, matches};
+use crate::cost::Pricing;
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
@@ -18,15 +18,6 @@ use crate::lists::Lists;
 /// The prices that providers publish, by dialect, then by patterns of models.
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
     LazyLock::new(|| toml::from_str(include_str!("prices.toml")).expect("prices.toml is valid"));
-
-/// What a request to a model counts against its provider's plan, in USD of the plan per
-/// USD of its API price, where the provider publishes no allowance: the share that its
-/// dialect knows.
-pub(crate) fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
-    let shares = provider.dialect.plan_shares();
-    let share = shares.iter().find(|(name, _)| *name == model);
-    share.map(|(_, share)| *share).filter(|_| provider.plan)
-}
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
@@ -79,15 +70,7 @@ impl Prices {
     /// prices that the provider publishes are fetched again in the background when due.
     pub(crate) fn pricing(&self, provider: &Provider, model: &str) -> Pricing {
         self.fetched.0.get(provider);
-        let share = plan_share(provider, model).unwrap_or(1.0);
-        Pricing {
-            price: self.of(&provider.name, provider.dialect, model),
-            reports: provider.dialect.reports_costs(),
-            multiplier: CostMultiplier {
-                estimated: provider.multiplier.estimated * share,
-                ..provider.multiplier
-            },
-        }
+        Pricing::new(provider, model, self.of(&provider.name, provider.dialect, model))
     }
 
     /// The prices that providers publish for their keys.
@@ -151,39 +134,6 @@ impl FetchedPrices {
     }
 }
 
-/// How the requests to a provider's model count against budgets.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Pricing {
-    pub(crate) price: Option<Price>,
-    /// Whether the provider's answers report what they cost.
-    pub(crate) reports: bool,
-    pub(crate) multiplier: CostMultiplier,
-}
-
-impl Pricing {
-    /// Whether slopfarm cannot tell what a request costs: without a price, from a provider
-    /// that reports no costs.
-    pub(crate) fn costless(&self) -> bool {
-        self.price.is_none() && !self.reports
-    }
-
-    /// Whether the cost of an answer is as its provider reports it, rather than estimated
-    /// from the price.
-    pub(crate) fn reported(&self, usage: &Usage) -> bool {
-        self.reports && usage.cost.is_some()
-    }
-
-    /// What a request cost in USD, times its multiplier: as a provider that reports costs
-    /// reports it, else estimated from the price. A relay may pass on the cost of its own
-    /// provider, which is not what it bills.
-    pub(crate) fn cost(&self, usage: &Usage) -> Option<f64> {
-        match usage.cost {
-            Some(cost) if self.reported(usage) => Some(cost * self.multiplier.reported),
-            _ => Some(self.price?.estimate(usage) * self.multiplier.estimated),
-        }
-    }
-}
-
 /// A price as it applies to models of a provider.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListedPrice {
@@ -224,7 +174,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;
-    use crate::config::Source;
+    use crate::config::{CostMultiplier, Source};
     use crate::journal::Store;
     use crate::secret::Watched;
 
@@ -267,26 +217,6 @@ mod tests {
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
             models: Default::default(),
         })
-    }
-
-    /// A MiniMax plan counts its models at the shares seen live; paid by use, at their
-    /// API prices.
-    #[test]
-    fn plan_shares_are_the_dialects() {
-        let client = slopfarm_upstream::Client::new("http://127.0.0.1:9/v1").unwrap();
-        let mut provider = Provider {
-            name: "minimax".into(),
-            dialect: Dialect::MiniMax,
-            multiplier: CostMultiplier::default(),
-            plan: true,
-            plan_price: Some(55.0),
-            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
-            models: Default::default(),
-        };
-        assert_eq!(plan_share(&provider, "MiniMax-M4"), Some(0.45));
-        assert_eq!(plan_share(&provider, "MiniMax-M3"), None, "no share known");
-        provider.plan = false;
-        assert_eq!(plan_share(&provider, "MiniMax-M4"), None);
     }
 
     #[tokio::test]
@@ -383,52 +313,6 @@ mod tests {
             "OpenLux prices a model without its priority"
         );
         assert_eq!(of("lux", Dialect::OpenLux, "gpt-5"), None, "nothing fetched");
-    }
-
-    #[test]
-    fn costs_come_from_the_provider_or_the_price_times_their_multiplier() {
-        let usage: Usage = serde_json::from_value(serde_json::json!({
-            "prompt_tokens": 1_000_000, "completion_tokens": 100_000,
-            "prompt_tokens_details": {"cached_tokens": 400_000}
-        }))
-        .unwrap();
-        let price = Price {
-            input: 3.0,
-            output: 15.0,
-            cached_input: Some(0.3),
-        };
-        let multiplier = CostMultiplier {
-            estimated: 0.5,
-            reported: 2.0,
-        };
-        let pricing = Pricing {
-            price: Some(price),
-            reports: true,
-            multiplier: CostMultiplier::default(),
-        };
-        let estimated = 0.6 * 3.0 + 0.4 * 0.3 + 0.1 * 15.0;
-        let usd = pricing.cost(&usage).unwrap();
-        assert!((usd - estimated).abs() < 1e-9, "{usd}");
-        assert!(!pricing.reported(&usage));
-        let usd = Pricing { multiplier, ..pricing }.cost(&usage).unwrap();
-        assert!((usd - estimated * 0.5).abs() < 1e-9, "{usd}");
-        assert_eq!(Pricing::default().cost(&usage), None);
-
-        let mut reported = usage;
-        reported.cost = Some(0.42);
-        assert_eq!(pricing.cost(&reported), Some(0.42), "the provider knows best");
-        assert!(pricing.reported(&reported));
-        assert_eq!(Pricing { multiplier, ..pricing }.cost(&reported), Some(0.84));
-        let silent = Pricing {
-            reports: false,
-            ..pricing
-        };
-        let usd = silent.cost(&reported).unwrap();
-        assert!(
-            (usd - estimated).abs() < 1e-9,
-            "a provider that reports no costs: {usd}"
-        );
-        assert!(!silent.reported(&reported));
     }
 
     #[test]

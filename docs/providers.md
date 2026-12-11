@@ -430,7 +430,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   since 1970, besides `plan.exhausted` and the prepaid `credit`. The key cannot read
   usage per model. slopfarm shows the windows and skips Ablitron at one that is used
   up: a share of 1, or the one that `plan.exhausted.kind` names. That shape comes from the
-  website's code; a key has not shown it yet.
+  website's code; a key has not shown it yet. Seen live on 2026-12-06, the 5 hours and the
+  week began at the same second, 5 hours and a week before they reset, and the month a
+  calendar month before its reset, within 5 minutes of that second. slopfarm counts each
+  window as beginning so, for the pace of the plan.
 - Past a limit, Ablitron pays requests from prepaid credit, and refuses them with 429
   `usage_limit` only without credit. Each request reserves its largest cost while it
   runs, its input and output limit at list price, and `/v1/usage` counts the
@@ -592,12 +595,14 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   Go's limits. Seen again on 2026-12-06: Kimi K3.1 Pro (monthly limit 60) used 1 unit
   per USD of `list_cost`, MiniMax-M4 (limit 15) 4 units. So models differ in how much of
   the plan a USD at API price uses, not in discounts. The routing models price a Go
-  model at its API price times 10 over its monthly limit. Go Plus and Go
-  Teams were not measured.
+  model at its API price times 10 over its monthly limit, at the pace of the plan's
+  meters. Go Plus and Go Teams were not measured.
 - `GET /v1/usage` below `https://opencode.ai/inference/go` reports the `rolling`
   (5-hour), `weekly` and `monthly` meters as `status` (`ok` or `rate-limited`),
   `percent` and `resetsAt`, which slopfarm shows and skips Go at. A meter that is
-  rate-limited counts as used up, whatever its percent. With the monthly limits of the
+  rate-limited counts as used up, whatever its percent. slopfarm counts each meter as
+  beginning 5 hours, a week or a calendar month before it resets, for the pace of the
+  plan. With the monthly limits of the
   model list, `go.monthly_usage.go` on the Go plan, slopfarm shows what is left of each
   chat model (the list limits embedding models too): the 5 hours hold a fifth of the
   month and the week half of it, so with 40 % of the 5 hours used, 12 % of the month is

@@ -18,11 +18,11 @@ use slopfarm_upstream::{Dialect, Window};
 
 use crate::cache::{Cache, Fetch};
 use crate::cooldown::{Cooldown, Cooldowns};
+use crate::cost::plan_share;
 use crate::gateway::Provider;
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
-use crate::pricing::plan_share;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
@@ -191,7 +191,7 @@ impl Quotas {
     /// holds part of what a plan costs is spent at the models' list prices, so it does not
     /// limit a model that the provider's list prices at nothing: OpenCode Go serves its
     /// free models past its limits.
-    fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
+    pub(crate) fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
         let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|_| fetch(provider.clone())).value);
         let windows = self.current(&provider.name, latest.and_then(|(_, windows)| windows));
         let windows = windows.unwrap_or_default();

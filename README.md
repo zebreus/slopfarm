@@ -522,9 +522,19 @@ OpenCode Go times how much of the plan the model's API price uses (10 USD over t
 model's monthly limit at API prices). A model is free when its price is 0, and on a plan
 when its provider has `plan = true` or a `plan_price`, or is OpenCode Go.
 
-A request that no model has a start of cached gets a pick: one at random of the free
-models and those on a plan that can answer, or of the free models and those paid by use
-while none on a plan can. A model's chance falls with how far it is from the best value,
+On a plan, routing counts that cost times the plan's pace: how fast its windows are used
+for how fast they pass. Of each window that limits the model and says when it began and
+resets, the pace is the share of its time that is left over the share of its allowance
+that is left, from 0.1 to 10. A month half gone with 30 % of it used counts at 0.71, as
+the plan would leave some unused, which is paid for all the same; with 70 % used at 1.67,
+and with 90 % used a fifth of the way in at 8, as the plan would run out before it
+resets. The longest window counts in full. The shorter ones, which limit bursts, only
+nudge: their pace to the power of 0.1, from 0.79 to 1.26. OpenCode Go and Ablitron say
+only when their 5 hours, week and month reset, so each began as long before as it lasts,
+a month by the calendar. Budgets count what answers cost, never the pace.
+
+A request that no model has a start of cached gets a pick: one at random of the models
+that can answer, however they are paid. A model's chance falls with how far it is from the best value,
 counted in doublings of the cost, where 5 points of score count as one: hardly for a
 little, to half for one doubling, to a fifth for two, a tenth for three. So a model that
 costs 4 times as much as another and scores 5 points more is one doubling from it. A
@@ -560,12 +570,11 @@ names the same session for prompts with the same tools and first message, which 
 start has, so that prompts that share a start share the session. slopfarm keeps the
 starts in memory, and at start reads them back from the requests that the caches may
 still hold that were answered or began to stream, if it keeps their bodies
-(`keep_days_body`). A request goes
-to the model whose provider has the longest start of it cached, unless the model cannot
-answer, or is paid by use while one on a plan can answer again. Where several have that
-start, the pick is among them. So a conversation keeps its model while its start is
-cached, and requests from any client that start the same, such as the conversations of
-an agent with one system prompt and set of tools, go to the same model and read that
+(`keep_days_body`). A request goes to the model whose provider has the longest start of
+it cached, unless the model cannot answer. Where several have that start, the pick is
+among them. So a conversation keeps its model while its start is cached, whatever the
+model costs, and requests from any client that start the same, such as the conversations
+of an agent with one system prompt and set of tools, go to the same model and read that
 start from the cache. The load moves between models and accounts at a pick, and the cost
 decides only there. An agent's compaction that rewrites a conversation, as opencode's
 and Pi's do, keeps the model while its system prompt is cached; opencode's summary
@@ -621,7 +630,8 @@ model: how much it is used, by the targets that answered, with their token share
 speed, what the requests cost and what they counted against its budgets, and every
 candidate in the order for a request with the input of the latest: the effort and
 benchmark of its best setting, its prices of cached input and output, how long its
-answers are, what the request is expected to cost, the chance that a pick gets it,
+answers are, what the request is expected to cost and on a plan the plan's pace, the
+chance that a pick gets it,
 whether it can answer now, and how many prompts it likely has cached that no later one
 went on from. The Providers card shows the routing models of each provider and marks
 those with `plan = true` or a `plan_price`; OpenCode Go's candidates count as on a plan
@@ -631,7 +641,7 @@ without the mark.
 [providers.ablitron]
 base_url = "https://ablitron.com/v1"
 api_key_file = "/run/secrets/ablitron"
-plan = true                                 # a subscription: before models paid by use
+plan = true                                 # a subscription, priced at the plan's pace
 routing_models = ["slopfarm/dangerously-skip-refusals"]  # not the recommended option
 ```
 

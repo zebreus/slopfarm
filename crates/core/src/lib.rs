@@ -14,6 +14,7 @@ mod budget;
 mod cache;
 mod config;
 mod cooldown;
+mod cost;
 mod directory;
 mod donations;
 mod emulate;
@@ -41,6 +42,7 @@ pub use config::{
     Provider, Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
+pub use cost::{Cost, Quote, Tier};
 pub use directory::{Directory, DirectoryStatus};
 pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
@@ -48,7 +50,7 @@ pub use hiding::HiddenSecret;
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
 pub use pricing::{FetchedPrices, ListedPrice, ProviderPrices};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
-pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Tier, Usability};
+pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Usability};
 pub use secret::Password;
 pub use slopfarm_upstream::Price;
 /// Why the database failed.

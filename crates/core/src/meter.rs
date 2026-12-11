@@ -13,11 +13,11 @@ use slopfarm_upstream::Tape;
 
 use crate::budget::{Budgets, Layer};
 use crate::cooldown::Cooldowns;
+use crate::cost::Pricing;
 use crate::emulate::{Piece, Upstream};
 use crate::gateway::{Provider, Routed, upstream_error};
 use crate::journal::{Attempt, Journal, Record, Trail};
 use crate::metrics::Metrics;
-use crate::pricing::Pricing;
 use crate::quota::Watching;
 use crate::trace::{Settings, Trace};
 
