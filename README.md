@@ -192,7 +192,8 @@ dashboard lists it as `prefixed_key`. Such a key right before a `/`, `+` or `=`,
 a URL path, is not found there, since it looks like base64 data. A password or token
 that holds such a key and more, as in `DB_PASSWORD=pw_<key>!<more>`, is hidden as one
 secret. Fields named
-`name`, `id`, `url`, `data` or `file_data`, or ending in `_id`, are not searched, nor
+`name`, `id`, `url`, `data`, `file_data` or `data_base64` (the images of decisions), or
+ending in `_id`, are not searched, nor
 base64 data URLs, the property names that a JSON schema requires, its `$ref` and its
 `pattern`. They hold names, ids, URLs of images and data, which the provider must find
 or fetch as they are. The rest of a schema, such as descriptions and defaults, is

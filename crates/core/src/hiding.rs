@@ -779,7 +779,9 @@ fn walk(value: &mut Value, path: &mut Vec<Step>, f: &mut impl FnMut(&[Step], &mu
             for (key, item) in fields {
                 let skipped = match key.as_str() {
                     "required" => true,
-                    "url" | "data" | "file_data" | "name" | "id" | "$ref" | "pattern" => item.is_string(),
+                    "url" | "data" | "file_data" | "data_base64" | "name" | "id" | "$ref" | "pattern" => {
+                        item.is_string()
+                    }
                     key => key.ends_with("_id") && item.is_string(),
                 };
                 if skipped {
@@ -1922,7 +1924,8 @@ mod tests {
             .unwrap();
         let mut value = json!({"image_url": {"url": format!("https://bucket.s3.amazonaws.com/a.png?X-Amz-Credential={key}")},
                                "input_audio": {"data": key},
-                               "input": [{"type": "input_image", "image_url": format!("data:image/png;base64,{key}")}]});
+                               "input": [{"type": "input_image", "image_url": format!("data:image/png;base64,{key}")}],
+                               "assets": {"chart": {"format": "png", "data_base64": key}}});
         let before = value.clone();
         assert!(!secrets.hide_value(&mut value, &mut Hidden::default()));
         assert_eq!(value, before);

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_with::skip_serializing_none;
 
-use crate::{Endpoint, Extra, Map, Reported, Usage, Value};
+use crate::{Endpoint, Extra, Map, PromptTokensDetails, Reported, Usage, Value};
 
 /// A decision request.
 #[skip_serializing_none]
@@ -57,8 +57,8 @@ impl Reported for Decision {
     }
 }
 
-/// The usage as System One spells it, `input_tokens` and `output_tokens`, and as a router
-/// adds its cost.
+/// The usage as System One spells it, `input_tokens` and `output_tokens`, and as OpenRouter
+/// adds the cached tokens and the cost.
 mod system_one {
     use super::*;
 
@@ -69,6 +69,7 @@ mod system_one {
         input_tokens: u64,
         #[serde(default)]
         output_tokens: u64,
+        input_tokens_details: Option<PromptTokensDetails>,
         cost: Option<f64>,
         #[serde(flatten)]
         extra: Extra,
@@ -79,6 +80,7 @@ mod system_one {
         let spelled = usage.as_ref().map(|usage| Spelled {
             input_tokens: usage.prompt_tokens,
             output_tokens: usage.completion_tokens,
+            input_tokens_details: usage.prompt_tokens_details.clone(),
             cost: usage.cost,
             extra: usage.extra.clone(),
         });
@@ -91,6 +93,7 @@ mod system_one {
             prompt_tokens: spelled.input_tokens,
             completion_tokens: spelled.output_tokens,
             total_tokens: spelled.input_tokens + spelled.output_tokens,
+            prompt_tokens_details: spelled.input_tokens_details,
             cost: spelled.cost,
             extra: spelled.extra,
             ..Usage::default()
@@ -111,7 +114,8 @@ mod tests {
             "answers": {"code": {"type": "noul", "noul": 0.999},
                 "topic": {"type": "choice", "choice": "programming",
                     "probabilities": {"programming": 0.999, "cooking": 0.001}, "confidence": 0.998}},
-            "usage": {"input_tokens": 145, "output_tokens": 3, "cost": 0.0, "is_byok": false},
+            "usage": {"input_tokens": 145, "output_tokens": 3, "cost": 0.0, "is_byok": false,
+                "input_tokens_details": {"cached_tokens": 128}},
             "id": "gen-dec-1", "provider": "Perplexity"});
         let mut decision: Decision = serde_json::from_value(answer.clone()).unwrap();
         assert_eq!(decision.id(), "gen-dec-1");
@@ -120,6 +124,7 @@ mod tests {
             (usage.prompt_tokens, usage.completion_tokens, usage.cost),
             (145, 3, Some(0.0))
         );
+        assert_eq!(usage.prompt_tokens_details.as_ref().unwrap().cached_tokens, Some(128));
         assert_eq!(serde_json::to_value(&decision).unwrap(), answer);
 
         let request = json!({"model": "m", "state": {"text": "hi"},

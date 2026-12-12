@@ -667,7 +667,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   default. It lists only the models that answer with text, unless asked for others, so
   slopfarm asks with `?output_modalities=text,decisions`: 48 decision models next to 437
   others, seen live on 2026-12-12. Decision models answer at `/api/v1/systemone`, with
-  the cost in `usage.cost`. Budgets count an
+  the cost in `usage.cost` and cached tokens in `usage.input_tokens_details`
+  ([schema](https://openrouter.ai/docs/guides/features/decisions-schema.md)). Budgets count an
   answer that reports no cost at the listed price. Seen on
   2026-12-06: defaults differ by model, such as `medium` for GPT-6.2 Sol, `high` for
   Claude Fable 5.2 and `max` for Kimi K3.1 Pro.
