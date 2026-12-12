@@ -161,24 +161,23 @@ impl Listing {
 
 impl Source {
     /// Fetches the list, keeps what changed, and works out the values again. The next
-    /// fetch is due as the quota allows, and the database keeps when.
+    /// fetch is due as the quota allows, also after one that failed, and the database keeps
+    /// when.
     async fn refresh(self: Arc<Self>, before: Option<Arc<Listing>>) -> Fetch<Arc<Listing>> {
         let before = before.unwrap_or_default();
         let now = SystemTime::now();
-        let (listing, due) = match self.fetch(before.free).await {
-            Ok(fetched) => {
-                let changed = changes(&before.latest, &fetched.models);
-                let listing = async {
-                    let saved = save(&self.store, now, &fetched.models, &changed).await;
-                    saved.map_err(|e| format!("cannot store the benchmarks: {e}"))?;
-                    let history = load(&self.store).await;
-                    let history = history.map_err(|e| format!("cannot read the benchmarks: {e}"))?;
-                    Ok(Listing::new(&history, fetched.version, fetched.free))
-                };
-                (listing.await, next_fetch(now, fetched.requests, fetched.quota.as_ref()))
-            }
-            Err(failure) => (Err(failure.message), now + failure.wait.unwrap_or(OFTEN).max(OFTEN)),
-        };
+        let mut fetched = Fetched::default();
+        let listing = async {
+            self.fetch(&mut fetched, before.free).await?;
+            let changed = changes(&before.latest, &fetched.models);
+            let saved = save(&self.store, now, &fetched.models, &changed).await;
+            saved.map_err(|e| format!("cannot store the benchmarks: {e}"))?;
+            let history = load(&self.store).await;
+            let history = history.map_err(|e| format!("cannot read the benchmarks: {e}"))?;
+            Ok(Listing::new(&history, fetched.version, fetched.free))
+        }
+        .await;
+        let due = next_fetch(now, fetched.requests, fetched.quota.as_ref()).max(now + fetched.wait.unwrap_or_default());
         if let Err(error) = &listing {
             tracing::warn!(%error, "cannot refresh the benchmarks");
         }
@@ -191,10 +190,9 @@ impl Source {
         }
     }
 
-    /// Every page of the list: the Pro one, else the free one.
-    async fn fetch(&self, mut free: bool) -> Result<Fetched, Failure> {
-        let key = read_secret(&self.key_file).map_err(|e| Failure::from(e.to_string()))?;
-        let mut fetched = Fetched::default();
+    /// Every page of the list into `fetched`: the Pro one, else the free one.
+    async fn fetch(&self, fetched: &mut Fetched, mut free: bool) -> Result<(), String> {
+        let key = read_secret(&self.key_file).map_err(|e| e.to_string())?;
         let mut page = 1;
         while page <= PAGES {
             let url = format!("{}{}?page={page}", self.api, if free { "/free" } else { "" });
@@ -202,19 +200,19 @@ impl Source {
                 .web
                 .get(&url, &[("x-api-key", key.as_str())], PAGE_BYTES, TIMEOUT)
                 .await)
-                .map_err(|e| Failure::from(format!("cannot fetch from Artificial Analysis: {e}")))?;
+                .map_err(|e| format!("cannot fetch from Artificial Analysis: {e}"))?;
             let header = |name: &str| {
                 let value = response.headers().get(name)?.to_str().ok()?;
                 value.parse::<u64>().ok()
             };
-            fetched.quota = match (header("x-ratelimit-limit"), header("x-ratelimit-remaining")) {
-                (Some(limit), Some(remaining)) => Some(Quota {
+            if let (Some(limit), Some(remaining)) = (header("x-ratelimit-limit"), header("x-ratelimit-remaining")) {
+                let reset = header("x-ratelimit-reset").map(|s| UNIX_EPOCH + Duration::from_secs(s));
+                fetched.quota = Some(Quota {
                     limit,
                     remaining,
-                    reset: header("x-ratelimit-reset").map(|s| UNIX_EPOCH + Duration::from_secs(s)),
-                }),
-                _ => fetched.quota,
-            };
+                    reset,
+                });
+            }
             fetched.requests += 1;
             let status = response.status().as_u16();
             if status == 403 && !free {
@@ -223,17 +221,13 @@ impl Source {
                 fetched.models.clear();
                 continue;
             }
-            let wait = header("retry-after").map(Duration::from_secs);
+            fetched.wait = header("retry-after").map(Duration::from_secs);
             let body = response.body();
             if status != 200 {
                 let message = String::from_utf8_lossy(&body[..body.len().min(300)]);
-                return Err(Failure {
-                    message: format!("Artificial Analysis answered {status}: {message}"),
-                    wait,
-                });
+                return Err(format!("Artificial Analysis answered {status}: {message}"));
             }
-            let page_of: Page =
-                serde_json::from_slice(body).map_err(|e| Failure::from(format!("cannot read the list: {e}")))?;
+            let page_of: Page = serde_json::from_slice(body).map_err(|e| format!("cannot read the list: {e}"))?;
             fetched.models.extend(page_of.data);
             fetched.version = page_of.intelligence_index_version;
             if !page_of.pagination.has_more {
@@ -242,11 +236,12 @@ impl Source {
             page += 1;
         }
         fetched.free = free;
-        Ok(fetched)
+        Ok(())
     }
 }
 
-/// What a fetch got.
+/// What a fetch got, also one that failed: the requests it took, the quota and how long
+/// Artificial Analysis asked to wait.
 #[derive(Debug, Default)]
 struct Fetched {
     models: Vec<Listed>,
@@ -254,19 +249,7 @@ struct Fetched {
     free: bool,
     requests: u32,
     quota: Option<Quota>,
-}
-
-/// Why a fetch failed, and how long Artificial Analysis asked to wait.
-#[derive(Debug)]
-struct Failure {
-    message: String,
     wait: Option<Duration>,
-}
-
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Self { message, wait: None }
-    }
 }
 
 /// The daily quota of the key, as the last answer reported it.
@@ -446,14 +429,12 @@ async fn save(store: &Store, at: SystemTime, listed: &[Listed], changed: &[Value
     let conn = store.connect()?;
     let tx = conn.unchecked_transaction().await?;
     let at = millis(at);
-    let mut known = tx
-        .prepare(
-            "INSERT OR IGNORE INTO benchmark_models (id, name, slug, creator, first_seen, last_seen) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        )
-        .await?;
     let mut seen = tx
-        .prepare("UPDATE benchmark_models SET name = ?2, slug = ?3, creator = ?4, last_seen = ?5 WHERE id = ?1")
+        .prepare(
+            "INSERT INTO benchmark_models (id, name, slug, creator, first_seen, last_seen) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5) \
+             ON CONFLICT (id) DO UPDATE SET name = ?2, slug = ?3, creator = ?4, last_seen = ?5",
+        )
         .await?;
     for model in listed {
         let row = (
@@ -463,7 +444,6 @@ async fn save(store: &Store, at: SystemTime, listed: &[Listed], changed: &[Value
             model.model_creator.name.as_str(),
             at,
         );
-        known.execute(row).await?;
         seen.execute(row).await?;
     }
     let mut value = tx
@@ -689,9 +669,10 @@ mod tests {
     }
 
     /// A mock of Artificial Analysis for a free key: the Pro list refuses it, and the free
-    /// list comes in two pages. `scale` scales every value.
-    fn api(scale: f64, models: &'static [&'static str]) -> axum::Router {
+    /// list comes in two pages, the second `broken`. `scale` scales every value.
+    fn api(scale: f64, models: &'static [&'static str], broken: bool) -> axum::Router {
         use axum::http::{HeaderMap, StatusCode, Uri};
+        use axum::response::IntoResponse;
         use axum::routing::get;
         let pro = || async {
             (
@@ -702,6 +683,9 @@ mod tests {
         let free = move |headers: HeaderMap, uri: Uri| async move {
             assert_eq!(headers["x-api-key"], "aa-key");
             let page: usize = uri.query().and_then(|q| q.strip_prefix("page=")?.parse().ok()).unwrap();
+            if broken && page == 2 {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             let data: Vec<_> = (models.iter().enumerate())
                 .filter(|(i, _)| i % 2 + 1 == page)
                 .map(|(i, id)| {
@@ -719,7 +703,7 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert("x-ratelimit-limit", "100".parse().unwrap());
             headers.insert("x-ratelimit-remaining", "90".parse().unwrap());
-            (headers, axum::Json(body))
+            (headers, axum::Json(body)).into_response()
         };
         axum::Router::new()
             .route("/models", get(pro))
@@ -733,7 +717,7 @@ mod tests {
         let store = Store::open(&dir.join("db")).await.unwrap();
         let serve = |router| crate::serve(axum::Router::new().nest("/language", router));
 
-        let first = serve(api(1.0, &["a", "b", "c", "gone"])).await;
+        let first = serve(api(1.0, &["a", "b", "c", "gone"], false)).await;
         let benchmarks = Benchmarks::new(Some(&first), dir.join("aa.key"), store.clone()).await;
         let status = benchmarks.status().await;
         assert_eq!(status.error, None);
@@ -764,7 +748,7 @@ mod tests {
 
         // After a restart, the list stored last counts, and is not fetched before it is due.
         tokio::time::sleep(Duration::from_millis(5)).await;
-        let second = serve(api(0.5, &["a", "b", "c"])).await;
+        let second = serve(api(0.5, &["a", "b", "c"], false)).await;
         let restarted = Benchmarks::new(Some(&second), dir.join("aa.key"), store).await;
         assert_eq!(restarted.status().await.models.len(), 4);
         restarted.0.list.settled().await;
@@ -787,6 +771,28 @@ mod tests {
                 ("gone", false, Some(15.0), Some(1.0)),
             ],
             "the model that dropped out is scaled like the others"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A fetch that fails counts the requests it made against the quota too.
+    #[tokio::test]
+    async fn a_failed_fetch_stays_within_the_quota() {
+        let dir = crate::temp_dir();
+        std::fs::write(dir.join("aa.key"), "aa-key\n").unwrap();
+        let store = Store::open(&dir.join("db")).await.unwrap();
+        let broken = crate::serve(axum::Router::new().nest("/language", api(1.0, &["a", "b"], true))).await;
+        let started = SystemTime::now();
+        let status = Benchmarks::new(Some(&broken), dir.join("aa.key"), store.clone())
+            .await
+            .status()
+            .await;
+        assert!(status.error.is_some());
+        let next = due(&store).await.unwrap().unwrap().duration_since(started);
+        let next = next.unwrap().as_secs();
+        assert!(
+            (54 * 60 - 5..=54 * 60 + 5).contains(&next),
+            "the refused request and two pages, of a quota of 100 a day: {next}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
