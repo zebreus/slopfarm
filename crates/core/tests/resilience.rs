@@ -83,6 +83,13 @@ impl Mock {
                 ),
             )
                 .into_response(),
+            // As OpenRouter says it (seen live on 2026-12-12), and a body over a limit.
+            ("short", _) => (
+                StatusCode::BAD_REQUEST,
+                axum::Json(json!({"error": {"message": "This endpoint's maximum context length is 8192 tokens. However, you requested about 9016 tokens (9000 of text input, 16 in the output). Please reduce the length of the input, or use the context-compression plugin to compress your prompt automatically.", "code": 400, "metadata": {"provider_name": null}}})),
+            )
+                .into_response(),
+            ("small", _) => (StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").into_response(),
             ("whole", _) => common::completion(model, "Hi", usage),
             ("tools", true) => sse(vec![
                 delta(
@@ -258,6 +265,31 @@ async fn consumer_mistakes_do_not_fall_back() {
     assert_eq!(json(response).await["error"]["message"], "messages must not be empty");
     let records = setup.records().await;
     assert_eq!((records[0].status, records[0].attempts), (400, 1));
+}
+
+#[tokio::test]
+async fn inputs_too_long_for_a_target_go_to_the_next() {
+    let setup = setup("roomy = [\"mock/short\", \"mock/small\", \"mock/ok\"]").await;
+    for stream in [false, true] {
+        let response = setup.chat(None, "roomy", stream).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(text(response).await.contains("Hel"));
+    }
+    // Neither cools down: a shorter request may fit.
+    assert!(setup.limits.cooldowns().is_empty());
+    let response = setup.chat(None, "mock/short", false).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = json(response).await;
+    assert_eq!(error["error"]["code"], "context_length_exceeded");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("This endpoint's maximum context length is 8192"),
+        "{message}"
+    );
+    let seen: Vec<_> = (setup.records().await.into_iter())
+        .map(|r| (r.status, r.attempts))
+        .collect();
+    assert_eq!(seen, [(200, 3), (200, 3), (400, 1)]);
 }
 
 #[tokio::test]

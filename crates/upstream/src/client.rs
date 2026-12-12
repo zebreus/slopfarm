@@ -16,7 +16,7 @@ use hyper_util::rt::TokioExecutor;
 use ipnet::IpNet;
 use slopfarm_types::{ModelList, Streamed};
 
-use crate::error::{censored, error_body};
+use crate::error::{error_body, refusal_or};
 use crate::normalize::Normalize;
 use crate::reach::Reach;
 use crate::stream::EventStream;
@@ -440,14 +440,11 @@ impl Client {
         if body.message.is_empty() {
             body.message = status.to_string();
         }
-        if censored(&bytes) {
-            return Err(Error::Censored(Box::new(body)));
-        }
-        Err(Error::Api {
+        Err(refusal_or(&bytes, body, |body| Error::Api {
             status,
-            body: Box::new(body),
+            body,
             retry_after,
-        })
+        }))
     }
 }
 

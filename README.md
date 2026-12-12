@@ -734,7 +734,8 @@ without a restart; other changes need one.
 | Situation | What slopfarm does |
 | --- | --- |
 | A provider is unreachable, overloaded (5xx, 429), rejects its key, or no longer has the model | An alias with several targets tries the next one, and the failed target cools down (see above). The journal records each attempt. |
-| The consumer's request is wrong (400, 413, 422) | It fails at once; other providers would reject it too. |
+| The consumer's request is wrong (400, 422) | It fails at once; other providers would reject it too. |
+| A provider says the input is longer than its model takes, in any of the ways that `docs/providers.md` ("Inputs too long") lists, or answers 413 for a request larger than it takes | An alias or a routing model tries the next target, and the target does not cool down: a shorter request may fit. Without one that takes it, 400 with `code: "context_length_exceeded"` and the provider's message, or the provider's 413. |
 | A provider refuses the request, by a content filter or a policy: in an error, in an answer with a `refusal` or `finish_reason: "content_filter"`, or in an answer that is a canned refusal and nothing else, such as "I can't help with that." | An alias or a routing model tries the abliterated targets that are left first, then the others, and the target does not cool down. Without one that answers, 400 with `code: "content_policy_violation"` and the provider's message or the model's refusal. A refusal for sexual content with minors fails at once, with the provider's error. A stream that a content filter stops after it began ends with `finish_reason: "content_filter"`. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |

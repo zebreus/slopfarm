@@ -904,12 +904,18 @@ pub(crate) fn gone(error: &Error) -> bool {
 
 /// Whether the consumer got the request wrong, so that every provider would refuse it.
 pub(crate) fn wrong(error: &Error) -> bool {
-    matches!(error.status.as_u16(), 400 | 413 | 422) && !lacking(error) && !censored(error)
+    matches!(error.status.as_u16(), 400 | 422) && !unserved(error)
 }
 
-/// Whether the error is that a provider lacks a feature, which another may have.
-pub(crate) fn lacking(error: &Error) -> bool {
-    error.body.code.as_ref().and_then(|c| c.as_str()) == Some("unsupported_feature")
+/// Whether a target cannot serve the request, which another may: it lacks a feature,
+/// refuses what the request asks, or takes less input or a smaller body.
+pub(crate) fn unserved(error: &Error) -> bool {
+    let code = error.body.code.as_ref().and_then(|c| c.as_str());
+    error.status == StatusCode::PAYLOAD_TOO_LARGE
+        || matches!(
+            code,
+            Some("unsupported_feature" | "content_policy_violation" | "context_length_exceeded")
+        )
 }
 
 /// Whether the error is that a provider refused what the request asks, which another may
@@ -1637,6 +1643,9 @@ pub(crate) fn upstream_error(error: slopfarm_upstream::Error) -> Error {
                 false => error.with_code("content_policy_violation"),
             }
         }
+        // However the provider spelled it, an input too long gets OpenAI's code, and a
+        // model that takes more may answer.
+        Upstream::TooLong(body) => Error::from_body(StatusCode::BAD_REQUEST, body).with_code("context_length_exceeded"),
         Upstream::Unsupported(feature) => unsupported("this model", feature),
         Upstream::Timeout => Error::gateway_timeout("the provider did not answer in time"),
         Upstream::Stalled => Error::gateway_timeout("the provider stopped sending"),

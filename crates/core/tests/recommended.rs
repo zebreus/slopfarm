@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, StatusCode, header};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
@@ -635,12 +635,16 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
     let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
     let mock = seen.clone();
-    // The first model tried fails, and may be tried again at once.
+    // The first model tried says that the input is too long for it, which a shorter one
+    // may not be, so it does not cool down.
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         let mut seen = mock.lock().unwrap();
         seen.push(("plain", body.clone()));
         match seen.len() {
-            1 => (StatusCode::BAD_GATEWAY, [(header::RETRY_AFTER, "0")]).into_response(),
+            1 => {
+                let error = json!({"error": {"message": "This endpoint's maximum context length is 8192 tokens.", "code": 400}});
+                (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+            }
             _ => answer(&body, json!({})),
         }
     };

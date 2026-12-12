@@ -240,6 +240,47 @@ uncensored = ["abliterated", "nsfw", "cyber"]
 uncensored = ["nsfw", "cyber"]
 ```
 
+## Inputs too long
+
+A provider refuses an input that is longer than its model takes. As with refusals,
+routers pass on the errors of the providers they relay, so an error counts as such when
+its body holds any of these words, in any case: in an error status, or as the error of a
+successful answer or of a stream.
+
+| Words | From |
+| --- | --- |
+| `context_length_exceeded` | [OpenAI's code](https://github.com/openai/openai-python/issues/304), which Azure, [Groq](https://github.com/letta-ai/letta/issues/1963) and [Cerebras](https://github.com/Aider-AI/aider/issues/2703) send too |
+| `context length` | OpenRouter (seen live on 2026-12-12, [errors](https://openrouter.ai/docs/api-reference/errors)), OpenAI's older message, DeepSeek, [Mistral](https://github.com/mistralai/client-python/issues/502), [Fireworks](https://github.com/fw-ai-external/cookbook/issues/134), [Requesty](https://docs.requesty.ai/features/error-codes), [Ollama](https://github.com/ollama/ollama/blob/main/llm/llama_server.go), [vLLM](https://github.com/vllm-project/vllm/blob/main/vllm/renderers/params.py), [SGLang](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/managers/utils.py) and [LM Studio](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/2205) |
+| `context window` | [OpenAI's current message](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/sse/responses.rs), [MiniMax](https://github.com/MiniMax-AI/minimax-code/issues/539) and [Workers AI](https://github.com/OpenHands/software-agent-sdk/issues/7480) |
+| `context limit` | [Anthropic](https://github.com/anthropics/claude-code/issues/25481) with `max_tokens`, Requesty, and OpenCode Go for [Tencent's models](https://github.com/anomalyco/opencode/pull/66796) |
+| `available context size` | [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-context.cpp) |
+| `prompt is too long`, `prompt too long` | [Anthropic](https://platform.claude.com/docs/en/build-with-claude/context-windows), Fireworks and [Z.ai](https://docs.z.ai/api-reference/api-code) (1261) |
+| `prompt cannot exceed`, `size limit exceeded by` | [Cohere](https://docs.cohere.com/reference/errors) |
+| `exceeds the maximum number of tokens` | [Gemini](https://github.com/googleapis/python-genai/issues/576) |
+| `maximum prompt length` | [xAI](https://github.com/cline/cline/issues/3120) |
+| `total length of all messages` | [Perplexity](https://github.com/BerriAI/litellm/issues/21558) |
+| `exceeded model token limit` | [Kimi](https://github.com/MoonshotAI/kimi-cli/issues/2011) |
+| `configured input limit` | [OpenCode Go](https://github.com/anomalyco/opencode/issues/56296) |
+| `input is too long` | [Amazon Bedrock](https://github.com/aws/aws-sdk-js-v3/issues/6266), which routers relay |
+
+Broader words would catch other errors: `too long` OpenAI's limit on one string, `too
+large` its `max_tokens is too large` and Groq's 413 for a request over its tokens per
+minute, `too many tokens` the rate limits of Bedrock and Cerebras, `token limit`
+MiniMax's rate limit 1039, and `context size` llama.cpp's 500 when its cache is full.
+Some JSON encoders escape `'`, `<`, `>`, `&` and `+`, so none of the words holds them. The
+tests in `crates/upstream/src/error.rs` hold such errors.
+
+Such an error reaches the consumer as 400 with OpenAI's `code: "context_length_exceeded"`
+and the provider's message. Before that, an alias or a routing model tries its next
+target, and the target does not cool down, since a shorter request may fit. A 413 goes to
+the next target the same way and keeps its status: a body over a provider's size limit,
+as at Anthropic, OpenRouter and Requesty, a request over Groq's tokens per minute, or an
+input too long for Workers AI.
+
+Some providers do not fail when the input and `max_tokens` together are too long:
+OpenRouter lowers `max_tokens` (seen live on 2026-12-12), and so do Fireworks and vLLM.
+Ollama cuts the prompt short by default. slopfarm passes their answers on.
+
 ## Dialects
 
 slopfarm detects the dialect from `base_url`; unknown URLs get `generic`, which

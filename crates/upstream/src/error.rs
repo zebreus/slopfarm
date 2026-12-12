@@ -34,6 +34,9 @@ pub enum Error {
     /// a usage policy, in an error status or in a successful response.
     #[error("upstream refused the request: {}", .0.message)]
     Censored(Box<ErrorBody>),
+    /// The endpoint refused the input as longer than its model takes.
+    #[error("upstream refused the input as too long: {}", .0.message)]
+    TooLong(Box<ErrorBody>),
     /// The endpoint did not answer within the timeout.
     #[error("the upstream endpoint did not answer in time")]
     Timeout,
@@ -89,9 +92,54 @@ const REFUSALS: [&str; 21] = [
 /// Whether an error body says that the provider refused what the request asks. Providers
 /// spell that in many ways and pass on the errors of those they relay in theirs, so any of
 /// [`REFUSALS`] anywhere in the body counts.
-pub(crate) fn censored(body: &[u8]) -> bool {
+fn censored(body: &[u8]) -> bool {
+    holds(body, &REFUSALS)
+}
+
+/// Words with which providers say that the input is longer than the model takes,
+/// lowercase. docs/providers.md ("Inputs too long") names where each comes from. Some JSON
+/// encoders escape `'`, `<`, `>`, `&` and `+`, so none of the words holds them.
+const TOO_LONG: [&str; 15] = [
+    "context_length_exceeded",
+    "context length",
+    "context window",
+    "context limit",
+    "available context size",
+    "prompt is too long",
+    "prompt too long",
+    "prompt cannot exceed",
+    "size limit exceeded by",
+    "exceeds the maximum number of tokens",
+    "maximum prompt length",
+    "total length of all messages",
+    "exceeded model token limit",
+    "configured input limit",
+    "input is too long",
+];
+
+/// Whether an error body says that the input is longer than the model takes, in any of
+/// the ways of [`TOO_LONG`], anywhere in the body, as for refusals.
+fn too_long(body: &[u8]) -> bool {
+    holds(body, &TOO_LONG)
+}
+
+/// The error that a body says: a refusal of what the request asks or of an input too
+/// long, else `other` with the body.
+pub(crate) fn refusal_or(data: &[u8], body: ErrorBody, other: impl FnOnce(Box<ErrorBody>) -> Error) -> Error {
+    let body = Box::new(body);
+    if censored(data) {
+        Error::Censored(body)
+    } else if too_long(data) {
+        Error::TooLong(body)
+    } else {
+        other(body)
+    }
+}
+
+/// Whether a body holds any of these lowercase words, in any case.
+fn holds(body: &[u8], words: &[&str]) -> bool {
     let body = String::from_utf8_lossy(body).to_lowercase();
-    REFUSALS.iter().any(|words| body.contains(words))
+    words.iter().any(|words| body.contains(words))
 }
 
 /// Whether a refusal is for sexual content with minors, as OpenAI's moderation names it
@@ -103,11 +151,7 @@ pub fn about_minors(body: &ErrorBody) -> bool {
 
 /// The error that an endpoint reported in a successful response.
 pub(crate) fn reported(data: &[u8]) -> Error {
-    let body = Box::new(error_body(data));
-    match censored(data) {
-        true => Error::Censored(body),
-        false => Error::Reported(body),
-    }
+    refusal_or(data, error_body(data), Error::Reported)
 }
 
 /// The refusal in an answer, perhaps still streaming: a choice that refuses, as OpenAI's
@@ -483,5 +527,49 @@ mod tests {
             assert!(!censored(body), "{}", String::from_utf8_lossy(body));
         }
         assert!(matches!(reported(others[0]), Error::Reported(_)));
+    }
+
+    #[test]
+    fn inputs_too_long_are_told_from_other_errors() {
+        let long: [&[u8]; 17] = [
+            // Seen live on 2026-12-12: OpenRouter's own check.
+            br#"{"error":{"message":"This endpoint's maximum context length is 256000 tokens. However, you requested about 300018 tokens (300002 of text input, 16 in the output). Please reduce the length of the input, or use the context-compression plugin to compress your prompt automatically.","code":400,"metadata":{"provider_name":null}}}"#,
+            // As documented or reported: Groq, OpenAI, MiniMax, Workers AI, Anthropic for
+            // the prompt and with max_tokens, llama.cpp, Z.ai, Cohere, Gemini, xAI,
+            // Perplexity, Kimi, OpenCode Go, and Bedrock through OpenRouter.
+            br#"{"error":{"message":"Please reduce the length of the messages or completion.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#,
+            br#"{"error":{"message":"Your input exceeds the context window of this model. Please adjust your input and try again.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#,
+            br#"{"type":"error","error":{"type":"invalid_request_error","message":"invalid params, context window exceeds limit (2013)"}}"#,
+            br#"{"errors":[{"message":"AiError: Ai: The estimated number of input and maximum output tokens (300000) exceeded this model context window limit (262144). (a1b2)","code":5021}],"success":false}"#,
+            br#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            br#"{"type":"error","error":{"type":"invalid_request_error","message":"input length and `max_tokens` exceed context limit: 197000 + 8192 > 200000, decrease input length or `max_tokens` and try again"}}"#,
+            br#"{"error":{"code":400,"message":"request (300000 tokens) exceeds the available context size (262144 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":300000,"n_ctx":262144}}"#,
+            br#"{"error":{"code":"1261","message":"Prompt too long"}}"#,
+            br#"{"message":"too many tokens: total number of tokens in the prompt cannot exceed 128000 - received 130000."}"#,
+            br#"{"message":"too many tokens: size limit exceeded by 2000 tokens."}"#,
+            br#"[{"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}]"#,
+            br#"{"code":"invalid-argument","error":"This model's maximum prompt length is 131072 but the request contains 140000 tokens."}"#,
+            br#"{"error":{"message":"The total length of all messages is too long.","type":"invalid_request_error"}}"#,
+            br#"{"error":{"message":"Invalid request: Your request exceeded model token limit: 262144 (requested: 300000)","type":"invalid_request_error"}}"#,
+            br#"{"error":{"message":"Upstream request failed: [unsupported_request] This text request is too large for the model's configured input limit.","type":"server_error","param":null,"code":"upstream_error"}}"#,
+            br#"{"error":{"message":"Provider returned error","code":400,"metadata":{"raw":"{\"message\":\"Input is too long for requested model.\"}","provider_name":"Amazon Bedrock"}}}"#,
+        ];
+        for body in long {
+            assert!(too_long(body), "{}", String::from_utf8_lossy(body));
+        }
+        assert!(matches!(reported(long[0]), Error::TooLong(_)), "also in a stream");
+        // Errors about one field's length, the output, rate limits in tokens, a server's
+        // full cache, and another invalid parameter with MiniMax's code.
+        let others: [&[u8]; 6] = [
+            br#"{"error":{"message":"Invalid 'messages[0].content': string too long. Expected a string with maximum length 10485760, but got a string with length 10485761 instead.","type":"invalid_request_error","param":"messages[0].content","code":"string_above_max_length"}}"#,
+            br#"{"error":{"message":"max_tokens is too large: 200000. This model supports at most 128000 completion tokens, whereas you provided 200000.","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#,
+            br#"{"error":{"message":"Request too large for model `llama-4-scout` in organization `org_1` service tier `on_demand` on tokens per minute (TPM): Limit 12000, Requested 20000, please reduce your message size and try again.","type":"tokens","code":"rate_limit_exceeded"}}"#,
+            br#"{"message":"Too many tokens, please wait before trying again."}"#,
+            br#"{"error":{"code":500,"message":"Context size has been exceeded.","type":"server_error"}}"#,
+            br#"{"type":"error","error":{"type":"bad_request_error","message":"invalid params, model \"MiniMax-M3.1-Flash\" requires adaptive thinking; thinking.type=\"disabled\" (2013)","http_code":"400"}}"#,
+        ];
+        for body in others {
+            assert!(!too_long(body), "{}", String::from_utf8_lossy(body));
+        }
     }
 }

@@ -28,8 +28,8 @@ files changed, and asks once per set of changes to fit them into the project.
 - `types`: the OpenAI wire types. `upstream`: the provider client, and the web client
   for everything else slopfarm fetches; `Dialect` holds what each
   provider lacks, how it spells the API, whether it reports costs and what its models
-  answer that most models refuse, `error.rs` tells refusals from other errors and finds
-  them in answers, `quota.rs` reads the usage limits a provider reports, `offer.rs` what its model list and the
+  answer that most models refuse, `error.rs` tells refusals and inputs too long from other
+  errors and finds refusals in answers, `quota.rs` reads the usage limits a provider reports, `offer.rs` what its model list and the
   model's name say about each model, `price.rs` what models cost and the price lists a
   provider publishes for a key,
   `search.rs` the web search of providers that search, some of which serve no models,

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 
 use slopfarm_downstream::Error;
 
-use crate::gateway::{censored, gone, lacking, timed_out, wrong};
+use crate::gateway::{gone, timed_out, unserved, wrong};
 use crate::lock;
 
 /// How long a target cools down after a failure when the provider does not say.
@@ -67,7 +67,7 @@ impl Cooldowns {
     pub(crate) fn note(&self, target: &str, result: Result<(), &Error>, now: SystemTime) {
         match result {
             Ok(()) => drop(lock(&self.0).remove(target)),
-            Err(error) if !wrong(error) && !lacking(error) && !censored(error) && !gone(error) => {
+            Err(error) if !wrong(error) && !unserved(error) && !gone(error) => {
                 let reason = format!("{} {}", error.status.as_u16(), error.body.message);
                 self.failed(target, error.retry_after, timed_out(error), reason, now);
             }
