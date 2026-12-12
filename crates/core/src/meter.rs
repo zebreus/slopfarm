@@ -9,15 +9,15 @@ use futures_core::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
 use slopfarm_types::{CompletionTokensDetails, ErrorResponse, PromptTokensDetails, ReasoningEffort, Reported, Usage};
-use slopfarm_upstream::Tape;
+use slopfarm_upstream::{Chunks, Tape};
 
 use crate::blobs::{self, Blob, Blobs};
 use crate::budget::{self, Budgets, Layer};
 use crate::cooldown::Cooldowns;
 use crate::cost::Pricing;
-use crate::emulate::{Piece, Upstream};
+use crate::emulate::Piece;
 use crate::gateway::{Provider, Routed, upstream_error};
-use crate::journal::{Attempt, Journal, Record, Trail};
+use crate::journal::{Attempt, GONE, Journal, Record, Trail};
 use crate::metrics::Metrics;
 use crate::quota::Watching;
 use crate::trace::{Settings, Trace};
@@ -159,7 +159,7 @@ impl Ticket {
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
-        let target = format!("{}/{}", attempt.provider, attempt.model);
+        let target = attempt.target();
         if result.is_ok() {
             // The blobs that the consumer got, which only this target reads.
             attempt.blobs = split(&self.written, hidden);
@@ -323,8 +323,7 @@ impl Ticket {
         }
         for attempt in attempts {
             if let Some(usd) = attempt.cost {
-                let target = format!("{}/{}", attempt.provider, attempt.model);
-                self.budgets.charge(Layer::Upstream, &target, finished, usd);
+                self.budgets.charge(Layer::Upstream, &attempt.target(), finished, usd);
             }
         }
         let _trace = self.trace.end(&record);
@@ -355,7 +354,8 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         if self.record.is_some() {
-            let gone = Error::new(http_499(), "cancelled", "the consumer went away");
+            let status = slopfarm_downstream::StatusCode::from_u16(GONE).expect("valid status code");
+            let gone = Error::new(status, "cancelled", "the consumer went away");
             self.end(Err(&gone));
         }
     }
@@ -419,16 +419,11 @@ fn outcome(result: Result<(), &Error>) -> (u16, Option<String>, Option<String>) 
     }
 }
 
-/// 499 Client Closed Request, as nginx calls it.
-fn http_499() -> slopfarm_downstream::StatusCode {
-    slopfarm_downstream::StatusCode::from_u16(499).expect("valid status code")
-}
-
 /// Passes chunks through while it records timing and token usage. Usage leaves
 /// the chunks it came in; if the consumer asked for it, it follows in one final chunk
 /// without choices, as the OpenAI API promises, whatever the provider did.
 pub(crate) struct Metered<T> {
-    chunks: Upstream<T>,
+    chunks: Chunks<T>,
     ticket: Ticket,
     /// Whether the consumer asked for usage.
     forward_usage: bool,
@@ -438,7 +433,7 @@ pub(crate) struct Metered<T> {
 }
 
 impl<T> Metered<T> {
-    pub(crate) fn new(chunks: Upstream<T>, ticket: Ticket, forward_usage: bool) -> Self {
+    pub(crate) fn new(chunks: Chunks<T>, ticket: Ticket, forward_usage: bool) -> Self {
         Self {
             chunks,
             ticket,

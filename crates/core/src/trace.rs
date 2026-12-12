@@ -22,7 +22,7 @@ use slopfarm_types::Reported;
 use slopfarm_upstream::Dialect;
 
 use crate::gateway::Provider;
-use crate::journal::{Attempt, Record};
+use crate::journal::{Attempt, GONE, Record};
 use crate::metrics::Metrics;
 
 /// The spans and measurements of a request in progress.
@@ -275,7 +275,7 @@ impl Trace {
             // The choices that did not end were interrupted if the consumer went away, which
             // says nothing about the target; else they failed.
             let (reason, failed) = match attempt.status {
-                499 => ("interrupted", false),
+                GONE => ("interrupted", false),
                 _ => ("error", true),
             };
             for index in 0..choices {

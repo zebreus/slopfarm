@@ -51,7 +51,11 @@ const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, st
     prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled, \
     cache_write_tokens, search_provider, search_cost, code";
 
-/// The requests that failed: those whose consumer went away count as left, not failed.
+/// The status of a request whose consumer went away, as nginx calls it: 499 Client Closed
+/// Request.
+pub(crate) const GONE: u16 = 499;
+
+/// The requests that failed: those whose consumer went away, `GONE`, count as left.
 const FAILED: &str = "status >= 400 AND status <> 499";
 
 /// How often old records and bodies are deleted.
@@ -167,6 +171,13 @@ pub struct Attempt {
     /// The blobs of encrypted reasoning that the consumer got from it: the SHA-256 hash of
     /// their data, and the reasoning tokens they hold.
     pub blobs: Vec<(Vec<u8>, u64)>,
+}
+
+impl Attempt {
+    /// The target, as `<provider>/<model>`.
+    pub(crate) fn target(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
 }
 
 /// What the journal keeps of a request beyond its record.

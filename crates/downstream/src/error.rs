@@ -47,6 +47,11 @@ impl Error {
         Self::new(StatusCode::BAD_GATEWAY, "upstream_error", message)
     }
 
+    /// slopfarm itself failed, such as at reading its database.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
+    }
+
     /// An upstream endpoint did not answer in time.
     pub fn gateway_timeout(message: impl Into<String>) -> Self {
         Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout_error", message)

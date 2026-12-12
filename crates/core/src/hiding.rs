@@ -20,8 +20,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slopfarm_types::TEXT_FIELDS;
+use slopfarm_upstream::Chunks;
 
-use crate::emulate::Upstream;
 use crate::journal::{Store, all, first, millis, time};
 use crate::secret::random_hex;
 
@@ -908,7 +908,7 @@ impl Hidden {
 
 /// A stream with the secrets put back, also where a chunk ends in part of a placeholder.
 pub(crate) struct Revealed<T> {
-    chunks: Upstream<T>,
+    chunks: Chunks<T>,
     hidden: Hidden,
     /// The end of each streamed text that may begin a placeholder, by its path.
     held: HashMap<Vec<Step>, String>,
@@ -918,7 +918,7 @@ pub(crate) struct Revealed<T> {
 }
 
 impl<T> Revealed<T> {
-    pub(crate) fn new(chunks: Upstream<T>, hidden: Hidden) -> Self {
+    pub(crate) fn new(chunks: Chunks<T>, hidden: Hidden) -> Self {
         Self {
             chunks,
             hidden,
@@ -2126,7 +2126,7 @@ mod tests {
     }
 
     async fn revealed(chunks: Vec<ChatCompletionChunk>, hidden: &Hidden) -> Vec<ChatCompletionChunk> {
-        let upstream: Upstream<ChatCompletionChunk> = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
+        let upstream: Chunks<ChatCompletionChunk> = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
         Revealed::new(upstream, hidden.clone())
             .map(Result::unwrap)
             .collect()

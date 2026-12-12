@@ -17,12 +17,9 @@ use slopfarm_types::{
     Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, NamedToolChoice, ReasoningEffort, Reported,
     ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
 };
-use slopfarm_upstream::{Capabilities, Feature, Wire};
+use slopfarm_upstream::{Capabilities, Chunks, Feature, Wire};
 
 use crate::trace::Settings;
-
-/// A stream of upstream chunks.
-pub(crate) type Upstream<T> = slopfarm_upstream::Chunks<T>;
 
 /// A request that the gateway can adapt to providers.
 pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> {
@@ -590,7 +587,7 @@ impl Stops {
 
 /// Applies a plan to a stream of chunks.
 pub(crate) struct Fixed<T> {
-    chunks: Upstream<T>,
+    chunks: Chunks<T>,
     plan: Plan,
     stops: Stops,
     /// Choices the answer has.
@@ -604,7 +601,7 @@ pub(crate) struct Fixed<T> {
 }
 
 impl<T: Piece> Fixed<T> {
-    pub(crate) fn new(chunks: Upstream<T>, mut plan: Plan, choices: u32, wants_usage: bool) -> Self {
+    pub(crate) fn new(chunks: Chunks<T>, mut plan: Plan, choices: u32, wants_usage: bool) -> Self {
         let stops = Stops {
             stops: std::mem::take(&mut plan.stops),
             ..Stops::default()
@@ -691,7 +688,7 @@ fn fix_chunk<T: Fix>(plan: &Plan, stops: &mut Stops, chunk: &mut T) {
 /// Several streams as one, each stream's choices under its own index, with the usage
 /// of all streams added up in a final chunk.
 pub(crate) struct FanIn<T> {
-    streams: Vec<Option<Upstream<T>>>,
+    streams: Vec<Option<Chunks<T>>>,
     next: usize,
     id: Option<String>,
     usage: Option<Usage>,
@@ -701,7 +698,7 @@ pub(crate) struct FanIn<T> {
 }
 
 impl<T: Piece> FanIn<T> {
-    pub(crate) fn new(streams: Vec<Upstream<T>>) -> Self {
+    pub(crate) fn new(streams: Vec<Chunks<T>>) -> Self {
         Self {
             streams: streams.into_iter().map(Some).collect(),
             next: 0,

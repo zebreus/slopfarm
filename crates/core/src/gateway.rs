@@ -11,7 +11,7 @@ use futures_util::future::{join, join_all};
 use serde_json::json;
 use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
+use slopfarm_upstream::{Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
 
 use crate::benchmarks::Benchmarks;
 use crate::blobs::Blobs;
@@ -20,10 +20,10 @@ use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture
 use crate::cooldown::Cooldowns;
 use crate::cost::{FetchedPrices, Prices, Pricing};
 use crate::directory::Directory;
-use crate::emulate::{self, Emulate, FanIn, Fixed, Upstream, fix_whole, merge, take_reasoning};
+use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images;
-use crate::journal::{Journal, Record, Store};
+use crate::journal::{GONE, Journal, Record, Store};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
@@ -582,7 +582,7 @@ fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
 /// What a provider produced for one attempt.
 enum Produced<E: Endpoint> {
     Whole(E::Response),
-    Stream(Upstream<E::Chunk>),
+    Stream(Chunks<E::Chunk>),
 }
 
 /// How long slopfarm holds a stream at most while it may still turn out a refusal, so that
@@ -617,7 +617,7 @@ async fn call<E: Emulate>(
 /// The stream once its answer can no longer be a refusal, or [`BEGIN`] passed, or what it
 /// failed with before. A stream that refuses is read whole, so that it fails as an answer
 /// that refuses does, and what it cost counts.
-async fn started<E: Endpoint>(mut chunks: Upstream<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
+async fn started<E: Endpoint>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let deadline = tokio::time::Instant::now() + BEGIN;
     let (mut held, mut answer) = (Vec::new(), None);
     while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
@@ -643,7 +643,7 @@ async fn started<E: Endpoint>(mut chunks: Upstream<E::Chunk>) -> Result<Produced
 /// The answer of a stream, read whole. What the provider reported before it failed is
 /// paid for.
 async fn read_whole<E: Endpoint>(
-    mut chunks: Upstream<E::Chunk>,
+    mut chunks: Chunks<E::Chunk>,
     ticket: &mut Ticket,
 ) -> Result<E::Response, slopfarm_upstream::Error> {
     let mut whole = None;
@@ -685,7 +685,7 @@ fn quota_used_up(model: &str, window: &Window) -> Error {
 
 /// The error for a target whose cost a budget would count, but slopfarm cannot tell.
 fn unpriced(model: &str, target: &str, why: &str) -> Error {
-    internal(format!(
+    Error::internal(format!(
         "a budget would count what {model} costs through {target}, but slopfarm cannot tell; {why}"
     ))
 }
@@ -714,8 +714,9 @@ fn used_up(message: String, code: &str, wait: Option<Duration>) -> Error {
     error
 }
 
-pub(crate) fn internal(message: String) -> Error {
-    Error::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
+/// Whether the consumer went away, which says nothing about the target.
+pub(crate) fn gone(error: &Error) -> bool {
+    error.status.as_u16() == GONE
 }
 
 /// Whether the consumer got the request wrong, so that every provider would refuse it.
@@ -854,7 +855,7 @@ impl<E: Emulate> Generate<E> for Gateway {
             // Secrets never reach a provider, nor a search provider; the answer gets them back.
             let hidden = match &self.secrets {
                 Some(secrets) => (secrets.hide(&mut request))
-                    .map_err(|e| internal(format!("cannot hide the secrets of the request: {e}")))?,
+                    .map_err(|e| Error::internal(format!("cannot hide the secrets of the request: {e}")))?,
                 None => Hidden::default(),
             };
             if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {
@@ -974,7 +975,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                         // against its budgets once the provider answered, and before the
                         // next throttled request has its turn.
                         Produced::Stream(chunks) => {
-                            let chunks: Upstream<_> = if hidden.is_empty() {
+                            let chunks: Chunks<_> = if hidden.is_empty() {
                                 chunks
                             } else {
                                 Box::pin(Revealed::new(chunks, hidden))
@@ -1410,7 +1411,7 @@ impl Service for Gateway {
                 .store
                 .find(id)
                 .await
-                .map_err(|e| internal(format!("cannot read the journal: {e}")))?;
+                .map_err(|e| Error::internal(format!("cannot read the journal: {e}")))?;
             // Clients only see their own completions; others get the answer for unknown IDs.
             let owner = |record: &Record| {
                 caller
