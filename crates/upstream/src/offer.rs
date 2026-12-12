@@ -164,6 +164,21 @@ impl Dialect {
                 offer.lacks.push(feature);
             }
         }
+        // Lists that name what a model answers with, OpenRouter's
+        // `architecture.output_modalities` and the `modalities.output` of OpenCode and
+        // Vercel: only decision models answer decisions, and they write no text.
+        let output = (extra
+            .get("architecture")
+            .and_then(|a| a["output_modalities"].as_array()))
+        .or_else(|| extra.get("modalities").and_then(|m| m["output"].as_array()));
+        if let Some(output) = output {
+            let answers = |name: &str| output.iter().any(|m| m == name);
+            match answers("decisions") {
+                false => offer.lacks.push(Feature::Decisions),
+                true if !answers("text") => offer.lacks.extend([Feature::ChatCompletions, Feature::TextCompletions]),
+                true => {}
+            }
+        }
         offer
     }
 }
@@ -271,15 +286,15 @@ mod tests {
         // Trimmed from the lists as seen live on 2026-12-09.
         let text = json!({"id": "nvidia/nemotron-3.5-lightning:free",
             "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]}});
-        let media = [Feature::Images, Feature::AudioInput, Feature::Files];
-        assert_eq!(lacks(Dialect::OpenRouter, text), media);
+        let writes_text = [Feature::Images, Feature::AudioInput, Feature::Files, Feature::Decisions];
+        assert_eq!(lacks(Dialect::OpenRouter, text), writes_text);
         let vision = json!({"id": "google/gemma-4-31b-it:free", "architecture": {"input_modalities": ["image", "text", "video"]}});
         assert_eq!(
             lacks(Dialect::OpenRouter, vision),
             [Feature::AudioInput, Feature::Files]
         );
         let pro = json!({"id": "deepseek-v4-pro", "modalities": {"input": ["text"], "output": ["text"]}});
-        assert_eq!(lacks(Dialect::OpenCode, pro), media);
+        assert_eq!(lacks(Dialect::OpenCode, pro), writes_text);
         let flash = json!({"id": "deepseek-v4.1-flash", "modalities": {"input": ["text", "image/jpeg", "image/png"]}});
         assert_eq!(lacks(Dialect::OpenCode, flash), [Feature::AudioInput, Feature::Files]);
         let muse = json!({"id": "muse-spark-1.3-contributor",
@@ -294,6 +309,21 @@ mod tests {
         // As Mistral's API reference describes its model cards.
         let mistral = json!({"id": "codestral-latest", "capabilities": {"completion_chat": true, "vision": false, "audio": false}});
         assert_eq!(lacks(Dialect::Mistral, mistral), [Feature::Images, Feature::AudioInput]);
+    }
+
+    #[test]
+    fn decision_models_answer_only_decisions() {
+        // Trimmed from OpenRouter's list, as seen live on 2026-12-12.
+        let decider = json!({"id": "perplexity/pplx-decider-v1.3:free", "supported_parameters": [],
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["decisions"]}});
+        let lacks = Dialect::OpenRouter.offer(&model(decider)).lacks;
+        assert!(
+            lacks.ends_with(&[Feature::ChatCompletions, Feature::TextCompletions]),
+            "{lacks:?}"
+        );
+        assert!(!lacks.contains(&Feature::Decisions));
+        let both = json!({"id": "m", "architecture": {"output_modalities": ["text", "decisions"]}});
+        assert!(Dialect::OpenRouter.offer(&model(both)).lacks.is_empty());
     }
 
     #[test]

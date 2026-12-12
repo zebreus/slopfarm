@@ -69,12 +69,14 @@ macro_rules! open_enum {
 
 mod chat;
 mod completion;
+mod decision;
 mod error;
 mod model;
 mod usage;
 
 pub use chat::*;
 pub use completion::*;
+pub use decision::*;
 pub use error::*;
 pub use model::*;
 pub use serde_json::{Map, Number, Value};
@@ -135,20 +137,25 @@ pub(crate) fn append(text: &mut Option<String>, piece: Option<String>) {
     }
 }
 
-/// An endpoint that generates text, identified by its request body.
+/// An endpoint of models, identified by its request body.
 ///
-/// The response and stream chunk types follow from the request type, so one generic
-/// client and one generic server cover every such endpoint.
+/// The response type follows from the request type, so one generic client and one
+/// generic server cover every endpoint.
 pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Send + 'static {
     /// The path below the API base URL, such as `/chat/completions`.
     const PATH: &'static str;
     /// The body of a response without streaming.
     type Response: Reported;
-    /// One server-sent event of a streamed response.
-    type Chunk: Reported + Clone;
 
     /// The requested model.
     fn model_mut(&mut self) -> &mut String;
+}
+
+/// An endpoint that generates text, which it may stream: chat and text completions.
+pub trait Streamed: Endpoint {
+    /// One server-sent event of a streamed response.
+    type Chunk: Reported + Clone;
+
     /// Whether the response is streamed.
     fn stream_mut(&mut self) -> &mut Option<bool>;
     /// Options for a streamed response.
@@ -160,18 +167,23 @@ pub trait Endpoint: Clone + serde::Serialize + serde::de::DeserializeOwned + Sen
     fn accumulate(response: &mut Option<Self::Response>, chunk: Self::Chunk);
 }
 
-/// A response or chunk that can report token usage.
+/// A response or chunk that can report token usage, and the choices it holds, if it holds
+/// any: a decision holds none.
 pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpin + 'static {
-    /// The ID that the provider gave the completion.
+    /// The ID that the provider gave the response.
     fn id(&self) -> &str;
     /// The model that answered.
     fn model_mut(&mut self) -> &mut String;
     /// The token usage, if the object reports it.
     fn usage_mut(&mut self) -> &mut Option<Usage>;
     /// Whether the object has choices; the final usage chunk of a stream has none.
-    fn has_choices(&self) -> bool;
+    fn has_choices(&self) -> bool {
+        false
+    }
     /// Why each choice that ended stopped, by the choice's index.
-    fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)>;
+    fn finish_reasons(&self) -> impl Iterator<Item = (u32, &FinishReason)> {
+        std::iter::empty()
+    }
     /// The first refusal that a choice holds, such as OpenAI's for structured outputs.
     fn refusal(&self) -> Option<&str> {
         None

@@ -608,8 +608,18 @@ mod tests {
         let providers: Vec<_> = examples.providers.keys().collect();
         assert_eq!(
             providers,
-            ["ablitron", "exa", "firecrawl", "ollama", "openlux", "tavily"]
+            [
+                "ablitron",
+                "exa",
+                "firecrawl",
+                "ollama",
+                "openlux",
+                "tavily",
+                "typesafe"
+            ]
         );
+        use slopfarm_upstream::Feature::{ChatCompletions, TextCompletions};
+        assert_eq!(examples.providers["typesafe"].lacks, [ChatCompletions, TextCompletions]);
         let dialect = |name: &str| examples.providers[name].dialect().to_string();
         assert_eq!(
             ["exa", "firecrawl", "tavily"].map(dialect),

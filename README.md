@@ -33,6 +33,14 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   of all clients.
 - `POST /v1/completions`: legacy text completions, including fill-in-the-middle with
   `suffix`.
+- `POST /v1/systemone`: decisions in the shape of TypeSafe's
+  [System One](https://docs.typesafe.ai/api/system-one.md). A `state` and named
+  `questions` go in, and the answer to each question comes back by its name, as
+  probabilities, without generated text. Questions and answers pass through unchanged.
+  Only decision models take them, and they take nothing else, such as OpenRouter's
+  `perplexity/pplx-decider-v1.3:free` ([which models](docs/providers.md#decisions)).
+  Budgets, the providers' limits, cooldowns, secret hiding and the journal apply as to
+  chats; the usage is `input_tokens` and `output_tokens`, as System One spells it.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
   models of every provider that the client may use. slopfarm fetches each provider's
   list at start, unless the database kept it, and waits up to 10 seconds for it; then
@@ -649,8 +657,8 @@ that can be made to call one. Without one, the request gets `400` with `code:
 "unsupported_feature"` and the feature in `param`, such as `images`. Routing models take
 nothing that few models give, or that means something else at each model: requests with
 `logprobs`, `logit_bias`, `store`, `moderation` or audio answers, with
-`web_search_options` where no provider searches the web, and text completions at
-`/v1/completions`, get the same `400`.
+`web_search_options` where no provider searches the web, text completions at
+`/v1/completions` and decisions at `/v1/systemone`, get the same `400`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -829,10 +837,12 @@ duration_ms; `{service_name="slopfarm"} | status >= 500` finds the failures.
 
 slopfarm describes requests in the terms of OpenTelemetry's
 [GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/docs/gen-ai)
-as they stand on their main branch, still in development, and of two proposals: the
-costs of [#443](https://github.com/open-telemetry/semantic-conventions-genai/pull/443)
-and the gateway attributes of
-[#299](https://github.com/open-telemetry/semantic-conventions-genai/issues/299), whose
+as they stand on their main branch, still in development, and of three proposals: the
+costs of [#443](https://github.com/open-telemetry/semantic-conventions-genai/pull/443),
+the gateway attributes of
+[#299](https://github.com/open-telemetry/semantic-conventions-genai/issues/299) and the
+operation `decision` of
+[#596](https://github.com/open-telemetry/semantic-conventions-genai/pull/596), whose
 names may still change. To the consumer, slopfarm is a model server and a gateway; to
 each provider that a request goes to, an inference client. The model as the consumer
 requested it is `gen_ai.gateway.request.model`, and the client is
@@ -843,7 +853,8 @@ conversation IDs are not recorded.
 Each request leaves a trace. The span kind tells the two sides apart:
 
 - The request's span, of kind server, is the gateway's: the downstream side. It is named
-  after the operation and the model as requested, such as `chat smart`. It carries
+  after the operation, `chat`, `text_completion` or `decision`, and the model as
+  requested, such as `chat smart`. It carries
   `gen_ai.gateway.name` `slopfarm`, `gen_ai.gateway.request.model`,
   `gen_ai.gateway.app.id`, `gen_ai.gateway.streamed`, the `http.response.status_code`,
   `slopfarm.throttled`, and `slopfarm.charged`: what the request counts against the
@@ -943,7 +954,7 @@ sum by (slopfarm_provider) (increase(gen_ai_client_operation_cost_sum[1d]))
 
 | Crate | Purpose |
 | --- | --- |
-| [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
+| [`slopfarm-types`](crates/types) | Lossless wire types of the OpenAI API and of System One's decisions. Unknown fields go to `extra`, unknown enumeration values to `Other`. |
 | [`slopfarm-upstream`](crates/upstream) | Client for OpenAI-compatible endpoints: hyper, rustls, HTTP/2, no Nagle. Streams are `futures::Stream`s, decoded by a WHATWG-compliant SSE state machine. It knows the dialect and capabilities of each provider, refuses what a provider lacks, brings answers into the OpenAI shape, and reads the usage limits and prices that a provider reports and the pages that its web search finds in one shape for all. |
 | [`slopfarm-downstream`](crates/downstream) | The consumer-facing HTTP API: the `Service` and `Generate` traits behind axum routes, OpenAI-shaped errors, and an SSE body with keep-alive comments. |
 | [`slopfarm-core`](crates/core) | The gateway: configuration, routing and fallbacks, emulation of what providers lack, web search, secret hiding, pricing, budgets, the providers' limits, cooldowns, benchmarks, metering, metrics and the journal. |

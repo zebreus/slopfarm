@@ -87,6 +87,7 @@ impl Trace {
     pub(crate) fn new(metrics: Metrics, record: &Record) -> Self {
         let operation = match &*record.endpoint {
             "/completions" => "text_completion",
+            "/systemone" => "decision",
             _ => "chat",
         };
         let tracer = global::tracer("slopfarm");

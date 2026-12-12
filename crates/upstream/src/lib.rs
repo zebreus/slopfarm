@@ -36,6 +36,7 @@ pub use client::{Client, Web};
 pub use dialect::Dialect;
 pub use error::{Error, about_minors, may_refuse, refusal};
 pub use features::{Capabilities, Feature, Wire};
+pub use normalize::Normalize;
 pub use offer::{Offer, Uncensored};
 pub use price::Price;
 pub use quota::Window;

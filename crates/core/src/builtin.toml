@@ -123,6 +123,14 @@ base_url = "http://127.0.0.1:11434/v1"
 # api_key_file = "/run/secrets/openlux"
 # routing_models = []
 
+# Decision models answer questions about a text with probabilities, at /v1/systemone in
+# the shape of TypeSafe's System One, and take no chats. OpenRouter's model list tells
+# its decision models from the others; TypeSafe serves nothing else.
+# [providers.typesafe]
+# base_url = "https://api.typesafe.ai/v1"
+# api_key_file = "/run/secrets/typesafe"
+# lacks = ["chat_completions", "text_completions"]
+
 # Providers that search the web and serve no models: Exa, Tavily and Firecrawl, detected
 # from base_url. slopfarm searches with them for requests with `web_search_options`, the
 # same for every model, with the providers in a random order; MiniMax's plans search too.

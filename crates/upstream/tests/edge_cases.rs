@@ -19,7 +19,7 @@ use common::{chat, chunk, connect, event_stream, request, sse};
 async fn provider_that_never_answers_times_out() {
     let client = connect(chat(post(std::future::pending::<&'static str>))).await;
     let client = client.timeout(Duration::from_millis(200));
-    assert!(matches!(client.send(&mut request()).await, Err(Error::Timeout)));
+    assert!(matches!(client.send(&request()).await, Err(Error::Timeout)));
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Timeout)));
 
     // A whole answer to a stream request, its headers and its body each within the
@@ -118,16 +118,16 @@ async fn error_bodies_that_are_empty_or_huge() {
             ),
     )
     .await;
-    let Err(Error::Api { body, .. }) = client.send(&mut request()).await else {
+    let Err(Error::Api { body, .. }) = client.send(&request()).await else {
         panic!()
     };
     assert_eq!(body.message, "503 Service Unavailable");
 
-    let mut completion = slopfarm_types::CompletionRequest {
+    let completion = slopfarm_types::CompletionRequest {
         model: "m".into(),
         ..Default::default()
     };
-    let Err(Error::Api { status, body, .. }) = client.send(&mut completion).await else {
+    let Err(Error::Api { status, body, .. }) = client.send(&completion).await else {
         panic!()
     };
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -171,9 +171,7 @@ async fn error_object_in_a_successful_answer() {
         axum::Json(json!({"error": {"message": "quota exceeded", "code": 402}}))
     })))
     .await;
-    assert!(
-        matches!(client.send(&mut request()).await, Err(Error::Reported(body)) if body.message == "quota exceeded")
-    );
+    assert!(matches!(client.send(&request()).await, Err(Error::Reported(body)) if body.message == "quota exceeded"));
     assert!(matches!(client.stream(&mut request()).await, Err(Error::Reported(_))));
     let client = connect(Router::new().route(
         "/v1/models",
@@ -185,7 +183,7 @@ async fn error_object_in_a_successful_answer() {
     // The error may be its message alone, in a whole answer or in a stream.
     let client = connect(chat(post(|| async { axum::Json(json!({"error": "rate limited"})) }))).await;
     let reported = |result| matches!(result, Err(Error::Reported(body)) if body.message == "rate limited");
-    assert!(reported(client.send(&mut request()).await.map(drop)));
+    assert!(reported(client.send(&request()).await.map(drop)));
     let client = connect(chat(post(|| async {
         sse(["data: {\"error\": \"rate limited\"}\n\n"])
     })))

@@ -9,9 +9,13 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::{join, join_all};
 use serde_json::json;
-use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored, seconds};
-use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
-use slopfarm_upstream::{Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
+use slopfarm_downstream::{
+    Answer, Deliver, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored, seconds,
+};
+use slopfarm_types::{ChatRequest, Decision, DecisionRequest, Model, ModelList, ReasoningEffort, Reported, Streamed};
+use slopfarm_upstream::{
+    Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window, Wire,
+};
 
 use crate::benchmarks::Benchmarks;
 use crate::blobs::Blobs;
@@ -596,8 +600,169 @@ fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
     Ok(Some(table))
 }
 
+/// What an endpoint does on the one path that every request takes, [`Gateway::generate`]:
+/// chat and text completions, which stream and which slopfarm emulates, and decisions.
+pub(crate) trait Serve: Wire + Deliver + Sync {
+    /// What one attempt produces.
+    type Produced: Send;
+
+    /// Whether the consumer asked for a stream.
+    fn streams(&mut self) -> bool {
+        false
+    }
+
+    /// How many choices the consumer asked for.
+    fn choices(&self) -> u32 {
+        1
+    }
+
+    /// The request as a chat, for what only chats have, such as web search and reasoning
+    /// efforts.
+    fn chat(&mut self) -> Option<&mut ChatRequest> {
+        None
+    }
+
+    /// The first feature that a target with these capabilities lacks and slopfarm cannot
+    /// emulate, if any.
+    fn missing(&self, capabilities: &Capabilities, stream: bool) -> Option<Feature>;
+
+    /// Serves the request with one target; `start` begins the attempt once the request is
+    /// ready to go. Returns what the target produced and the hints that were left out.
+    fn attempt(
+        gateway: &Gateway,
+        provider: &Provider,
+        capabilities: &Capabilities,
+        request: &mut Self,
+        stream: bool,
+        ticket: &mut Ticket,
+        start: impl FnOnce(&mut Ticket) -> Option<Tape> + Send,
+    ) -> impl Future<Output = Result<(Self::Produced, Vec<Feature>), Error>> + Send;
+
+    /// What the consumer gets of what an attempt produced: with its secrets back, metered
+    /// by the ticket, and at the pace of a throttled request.
+    fn deliver(
+        &mut self,
+        produced: Self::Produced,
+        ticket: Ticket,
+        hidden: Hidden,
+        pace: Option<Pace>,
+    ) -> impl Future<Output = Self::Answer> + Send;
+}
+
+impl<E: Emulate> Serve for E {
+    type Produced = Produced<E>;
+
+    fn streams(&mut self) -> bool {
+        self.stream_mut().unwrap_or(false)
+    }
+
+    fn choices(&self) -> u32 {
+        Emulate::choices(self)
+    }
+
+    fn chat(&mut self) -> Option<&mut ChatRequest> {
+        Emulate::chat(self)
+    }
+
+    fn missing(&self, capabilities: &Capabilities, stream: bool) -> Option<Feature> {
+        emulate::plan(self, capabilities, stream).err()
+    }
+
+    async fn attempt(
+        gateway: &Gateway,
+        provider: &Provider,
+        capabilities: &Capabilities,
+        request: &mut Self,
+        stream: bool,
+        ticket: &mut Ticket,
+        start: impl FnOnce(&mut Ticket) -> Option<Tape> + Send,
+    ) -> Result<(Produced<E>, Vec<Feature>), Error> {
+        // An attempt asks for the usage at the end of streams; the next attempt and the
+        // answer see what the consumer asked.
+        let options = request.stream_options_mut().clone();
+        let attempted = (gateway.attempt(provider, capabilities, request, stream, ticket, start)).await;
+        *request.stream_options_mut() = options;
+        attempted
+    }
+
+    async fn deliver(
+        &mut self,
+        produced: Produced<E>,
+        ticket: Ticket,
+        hidden: Hidden,
+        pace: Option<Pace>,
+    ) -> Answer<E> {
+        match produced {
+            // The answer is metered before it is paced, so that it counts against its
+            // budgets once the provider answered, and before the next throttled request
+            // has its turn.
+            Produced::Stream(chunks) => {
+                let forward_usage = self.stream_options_mut().as_ref().and_then(|o| o.include_usage) == Some(true);
+                let chunks: Chunks<_> = if hidden.is_empty() {
+                    chunks
+                } else {
+                    Box::pin(Revealed::new(chunks, hidden))
+                };
+                let metered = Metered::new(chunks, ticket, forward_usage);
+                Answer::Stream(match pace {
+                    Some(pace) => Box::pin(Paced::new(metered, pace)),
+                    None => Box::pin(metered),
+                })
+            }
+            Produced::Whole(response) => Answer::Complete(whole(response, ticket, hidden, pace).await),
+        }
+    }
+}
+
+/// Decisions: a target that takes them answers each whole, and nothing is emulated.
+impl Serve for DecisionRequest {
+    type Produced = Decision;
+
+    fn missing(&self, capabilities: &Capabilities, _: bool) -> Option<Feature> {
+        capabilities.first_missing(self.features_when(false))
+    }
+
+    async fn attempt(
+        _: &Gateway,
+        provider: &Provider,
+        _: &Capabilities,
+        request: &mut Self,
+        _: bool,
+        ticket: &mut Ticket,
+        start: impl FnOnce(&mut Ticket) -> Option<Tape> + Send,
+    ) -> Result<(Decision, Vec<Feature>), Error> {
+        let tape = start(ticket);
+        let (request, tape) = (&*request, &tape);
+        let decision = (provider
+            .keyed(|client| async move { Client::clone(&client).with_tape(tape.clone()).send(request).await }))
+        .await
+        .map_err(upstream_error)?;
+        Ok((decision, Vec::new()))
+    }
+
+    async fn deliver(&mut self, decision: Decision, ticket: Ticket, hidden: Hidden, pace: Option<Pace>) -> Decision {
+        whole(decision, ticket, hidden, pace).await
+    }
+}
+
+/// A whole answer as the consumer gets it: with its secrets back, metered, and at the pace
+/// of a throttled request.
+async fn whole<R: Reported>(mut response: R, mut ticket: Ticket, hidden: Hidden, pace: Option<Pace>) -> R {
+    hidden.reveal(&mut response);
+    ticket.answer(&mut response);
+    if let Some(usage) = response.usage_mut() {
+        ticket.shown(usage);
+    }
+    ticket.deliver(&response);
+    ticket.finish(Ok(()));
+    if let Some(pace) = &pace {
+        pace.deliver(&response).await;
+    }
+    response
+}
+
 /// What a provider produced for one attempt.
-enum Produced<E: Endpoint> {
+pub(crate) enum Produced<E: Streamed> {
     Whole(E::Response),
     Stream(Chunks<E::Chunk>),
 }
@@ -622,7 +787,10 @@ async fn call<E: Emulate>(
                 Ok(chunks) => started::<E>(chunks).await,
                 Err(error) => Err(error),
             },
-            false => client.send(request).await.map(Produced::Whole),
+            false => {
+                (*request.stream_mut(), *request.stream_options_mut()) = (None, None);
+                client.send(request).await.map(Produced::Whole)
+            }
         };
         match produced {
             Err(error) if provider.rekey(&mut used, &error) => {}
@@ -634,7 +802,7 @@ async fn call<E: Emulate>(
 /// The stream once its answer can no longer be a refusal, or [`BEGIN`] passed, or what it
 /// failed with before. A stream that refuses is read whole, so that it fails as an answer
 /// that refuses does, and what it cost counts.
-async fn started<E: Endpoint>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
+async fn started<E: Streamed>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let deadline = tokio::time::Instant::now() + BEGIN;
     let (mut held, mut answer) = (Vec::new(), None);
     while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
@@ -659,7 +827,7 @@ async fn started<E: Endpoint>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E
 
 /// The answer of a stream, read whole. What the provider reported before it failed is
 /// paid for.
-async fn read_whole<E: Endpoint>(
+async fn read_whole<E: Streamed>(
     mut chunks: Chunks<E::Chunk>,
     ticket: &mut Ticket,
 ) -> Result<E::Response, slopfarm_upstream::Error> {
@@ -809,7 +977,7 @@ fn entry(provider: &Provider, model: &Model, id: String) -> Model {
     entry
 }
 
-impl<E: Emulate> Generate<E> for Gateway {
+impl<E: Serve> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
     async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
@@ -818,9 +986,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
         let (starts, tokens) = (prefixes::starts(&sent, &self.blobs), tokens::count(&sent, &self.blobs));
         let sent = (self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes());
-        let stream = request.stream_mut().unwrap_or(false);
-        let stream_options = request.stream_options_mut().clone();
-        let forward_usage = stream && stream_options.as_ref().and_then(|o| o.include_usage) == Some(true);
+        let stream = request.streams();
         let mut ticket = Ticket::new(
             self.journal.clone(),
             self.budgets.clone(),
@@ -954,14 +1120,11 @@ impl<E: Emulate> Generate<E> for Gateway {
                 _ => None,
             };
             request.model_mut().clone_from(&upstream_model);
-            request.stream_options_mut().clone_from(&stream_options);
             let start = |ticket: &mut Ticket| {
                 let watching = self.quotas.watch(&provider.name, &upstream_model);
                 ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching)
             };
-            let error = match self
-                .attempt(provider, &capabilities, &mut request, stream, &mut ticket, start)
-                .await
+            let error = match E::attempt(self, provider, &capabilities, &mut request, stream, &mut ticket, start).await
             {
                 Ok((produced, mut ignored)) => {
                     self.prefixes.note(&target, &starts, SystemTime::now());
@@ -985,36 +1148,7 @@ impl<E: Emulate> Generate<E> for Gateway {
                             "left out hints the provider lacks"
                         );
                     }
-                    let answer = match produced {
-                        // The answer is metered before it is paced, so that it counts
-                        // against its budgets once the provider answered, and before the
-                        // next throttled request has its turn.
-                        Produced::Stream(chunks) => {
-                            let chunks: Chunks<_> = if hidden.is_empty() {
-                                chunks
-                            } else {
-                                Box::pin(Revealed::new(chunks, hidden))
-                            };
-                            let metered = Metered::new(chunks, ticket, forward_usage);
-                            Answer::Stream(match pace {
-                                Some(pace) => Box::pin(Paced::new(metered, pace)),
-                                None => Box::pin(metered),
-                            })
-                        }
-                        Produced::Whole(mut response) => {
-                            hidden.reveal(&mut response);
-                            ticket.answer(&mut response);
-                            if let Some(usage) = response.usage_mut() {
-                                ticket.shown(usage);
-                            }
-                            ticket.deliver(&response);
-                            ticket.finish(Ok(()));
-                            if let Some(pace) = &pace {
-                                pace.deliver(&response).await;
-                            }
-                            Answer::Complete(response)
-                        }
-                    };
+                    let answer = request.deliver(produced, ticket, hidden, pace).await;
                     let ignored = ignored.iter().map(ToString::to_string).collect();
                     let limits = slopfarm_downstream::Limits {
                         key: self.key_limits(caller.as_deref()),
@@ -1174,7 +1308,7 @@ impl Gateway {
         request: &mut E,
         stream: bool,
         ticket: &mut Ticket,
-        start: impl FnOnce(&mut Ticket) -> Option<Tape>,
+        start: impl FnOnce(&mut Ticket) -> Option<Tape> + Send,
     ) -> Result<(Produced<E>, Vec<Feature>), Error> {
         // A provider that takes images only inline gets them so, and later attempts too.
         if emulate::fetches_images(capabilities)

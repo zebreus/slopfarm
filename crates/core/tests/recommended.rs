@@ -920,10 +920,14 @@ async fn rare_features_are_refused_before_any_provider() {
         refused(feature, json(setup.post(None, &request).await).await);
     }
     let prompt = json!({"model": RECOMMENDED, "prompt": "Once upon a time"});
-    let response = setup
-        .call(Method::POST, "/v1/completions", None, Body::from(prompt.to_string()))
-        .await;
-    refused("text_completions", json(response).await);
+    let decision = json!({"model": RECOMMENDED, "state": "hi", "questions": {"greets": {"type": "noul"}}});
+    for (path, body, feature) in [
+        ("/v1/completions", prompt, "text_completions"),
+        ("/v1/systemone", decision, "decisions"),
+    ] {
+        let response = setup.call(Method::POST, path, None, Body::from(body.to_string())).await;
+        refused(feature, json(response).await);
+    }
     assert!(got(&setup.mock).is_empty());
 }
 

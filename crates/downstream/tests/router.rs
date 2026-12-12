@@ -11,10 +11,18 @@ use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use slopfarm_downstream::{
-    Answer, Error, Generate, Limit, Limits, ModelLimits, Quotas, Reply, Service, Stored, router,
+    Answer, Deliver, Error, Generate, Limit, Limits, ModelLimits, Quotas, Reply, Service, Stored, router,
 };
-use slopfarm_types::{ChatCompletionChunk, Endpoint, Model, ModelList};
+use slopfarm_types::{
+    ChatCompletionChunk, ChatRequest, CompletionRequest, Decision, DecisionRequest, Model, ModelList, Streamed,
+};
 use tower::ServiceExt;
+
+/// The endpoints that stream.
+trait Streams: Streamed + Deliver<Answer = Answer<Self>> {}
+
+impl Streams for ChatRequest {}
+impl Streams for CompletionRequest {}
 
 /// Answers with the request's `model` as the content of each chunk.
 struct Echo;
@@ -56,7 +64,7 @@ impl Service for Echo {
     }
 }
 
-impl<E: Endpoint> Generate<E> for Echo {
+impl<E: Streams> Generate<E> for Echo {
     async fn generate(&self, caller: String, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         if model == "fail" {
@@ -87,6 +95,24 @@ impl<E: Endpoint> Generate<E> for Echo {
                 limits: limits(),
             })
         }
+    }
+}
+
+/// Answers each question with yes, by the caller.
+impl Generate<DecisionRequest> for Echo {
+    async fn generate(&self, caller: String, request: DecisionRequest) -> Result<Reply<DecisionRequest>, Error> {
+        let answers = (request.questions.into_iter())
+            .map(|(name, _)| (name, json!({"type": "noul", "noul": 1.0, "by": caller})))
+            .collect();
+        Ok(Reply {
+            answer: Decision {
+                model: request.model,
+                answers,
+                ..Decision::default()
+            },
+            ignored: Vec::new(),
+            limits: limits(),
+        })
     }
 }
 
@@ -171,6 +197,26 @@ async fn stream_reply_is_server_sent_events() {
     let first: ChatCompletionChunk = serde_json::from_str(events[0].strip_prefix("data: ").unwrap()).unwrap();
     assert_eq!(first.choices[0].delta.content.as_deref(), Some("bob"));
     assert_eq!(events[2], "data: [DONE]");
+}
+
+#[tokio::test]
+async fn decisions_are_json() {
+    let response = call(
+        "POST",
+        "/v1/systemone",
+        Some("alice"),
+        r#"{"model":"d","state":"hi","questions":{"code":{"type":"noul","instructions":"Is it code?"}}}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert!(response.headers().contains_key("ratelimit"));
+    let decision = json(response).await;
+    assert_eq!(
+        decision["answers"]["code"],
+        json!({"type": "noul", "noul": 1.0, "by": "alice"})
+    );
+    assert_eq!(decision["model"], "d");
 }
 
 #[tokio::test]
@@ -309,13 +355,19 @@ impl Drop for DropFlag {
     }
 }
 
-impl<E: Endpoint> Generate<E> for Silent {
+impl<E: Streams> Generate<E> for Silent {
     async fn generate(&self, _: (), _: E) -> Result<Reply<E>, Error> {
         Ok(Reply {
             answer: Answer::Stream(self.pending()),
             ignored: Vec::new(),
             limits: Limits::default(),
         })
+    }
+}
+
+impl Generate<DecisionRequest> for Silent {
+    async fn generate(&self, _: (), _: DecisionRequest) -> Result<Reply<DecisionRequest>, Error> {
+        std::future::pending().await
     }
 }
 

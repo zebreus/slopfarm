@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
 use slopfarm_types::{
-    ChatCompletion, ChatCompletionChunk, Completion, Extra, FinishReason, FunctionCall, ToolCall, Usage, Value,
+    ChatCompletion, ChatCompletionChunk, Completion, Decision, Extra, FinishReason, FunctionCall, ToolCall, Usage,
+    Value,
 };
 
 use crate::price::{GO_ALLOWANCE, GO_PRICE};
@@ -131,6 +132,13 @@ impl Normalize for ChatCompletion {
     }
 }
 
+/// Decisions come in one shape.
+impl Normalize for Decision {
+    type State = ();
+
+    fn normalize(&mut self, (): &mut ()) {}
+}
+
 impl Normalize for Completion {
     type State = ();
 
@@ -221,7 +229,7 @@ fn generated_id() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use slopfarm_types::{ChatRequest, Endpoint};
+    use slopfarm_types::{ChatRequest, Streamed};
 
     fn normalized_stream(chunks: Vec<Value>) -> Vec<ChatCompletionChunk> {
         let mut state = Choices::default();

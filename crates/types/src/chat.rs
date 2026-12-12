@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use crate::{Endpoint, Extra, Number, Reported, Stop, StreamOptions, Usage, Value};
+use crate::{Endpoint, Extra, Number, Reported, Stop, StreamOptions, Streamed, Usage, Value};
 
 /// A chat completion request.
 #[skip_serializing_none]
@@ -73,11 +73,15 @@ impl ChatRequest {
 impl Endpoint for ChatRequest {
     const PATH: &'static str = "/chat/completions";
     type Response = ChatCompletion;
-    type Chunk = ChatCompletionChunk;
 
     fn model_mut(&mut self) -> &mut String {
         &mut self.model
     }
+}
+
+impl Streamed for ChatRequest {
+    type Chunk = ChatCompletionChunk;
+
     fn stream_mut(&mut self) -> &mut Option<bool> {
         &mut self.stream
     }

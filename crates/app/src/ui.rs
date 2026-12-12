@@ -419,7 +419,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
                 "Encrypted reasoning that a request carries goes back only to the model that wrote it (Blobs), and counts as the reasoning tokens it holds; the others get the request without it. "
                 "A request that a model refuses, by a content filter or a policy, in an error or in its answer, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
-                "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
+                "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, text completions and decisions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
@@ -963,6 +963,7 @@ fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
                 code { title: "{r.endpoint} → {routed}", "{r.model}" }
                 if r.model != routed { span { class: "muted", " → {routed}" } }
                 if r.stream { span { class: "chip", "stream" } }
+                if r.endpoint != "/chat/completions" { span { class: "chip", title: "the endpoint", "{r.endpoint}" } }
                 if r.attempts > 1 { span { class: "chip", title: "providers tried", "fallback ×{r.attempts}" } }
                 if r.throttled { span { class: "chip", title: "answered at the pace of its used-up budget", "throttled" } }
                 if let Some(provider) = &r.search_provider {

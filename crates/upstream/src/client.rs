@@ -14,9 +14,10 @@ use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use ipnet::IpNet;
-use slopfarm_types::ModelList;
+use slopfarm_types::{ModelList, Streamed};
 
 use crate::error::{censored, error_body};
+use crate::normalize::Normalize;
 use crate::reach::Reach;
 use crate::stream::EventStream;
 use crate::stream::{parse, read_json};
@@ -267,11 +268,9 @@ impl Client {
         Ok(self)
     }
 
-    /// Sends a request and reads the whole response. It turns streaming off in the
-    /// request; the request stays with the caller, who may send it again.
-    pub async fn send<E: Wire>(&self, request: &mut E) -> Result<E::Response, Error> {
-        *request.stream_mut() = None;
-        *request.stream_options_mut() = None;
+    /// Sends a request and reads the whole response. The caller turns streaming off in a
+    /// request that may stream.
+    pub async fn send<E: Wire>(&self, request: &E) -> Result<E::Response, Error> {
         self.check(request, false)?;
         timed(self.timeout, async {
             let (response, track) = self.post(request).await?;
@@ -282,7 +281,10 @@ impl Client {
 
     /// Sends a request and streams the response. It turns streaming on in the request;
     /// the request stays with the caller, who may send it again.
-    pub async fn stream<E: Wire>(&self, request: &mut E) -> Result<Chunks<E::Chunk>, Error> {
+    pub async fn stream<E: Wire + Streamed<Chunk: Normalize>>(
+        &self,
+        request: &mut E,
+    ) -> Result<Chunks<E::Chunk>, Error> {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
         let start = tokio::time::Instant::now() + self.timeout;
@@ -307,7 +309,10 @@ impl Client {
         if !self.dialect.serves_models() {
             return Ok(ModelList::new(Vec::new()));
         }
-        timed(LOOKUP, async { parse(&self.get(&self.url("/models")).await?) }).await
+        timed(LOOKUP, async {
+            parse(&self.get(&self.url(self.dialect.models_path())).await?)
+        })
+        .await
     }
 
     /// What a web search finds, where the provider [searches](Dialect::searches) with the key.

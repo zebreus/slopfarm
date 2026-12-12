@@ -5,8 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use slopfarm_types::{
-    ChatRequest, CompletionRequest, Content, ContentPart, Endpoint, Message, Modality, NamedToolChoice, ResponseFormat,
-    Role, Tool, ToolChoice, ToolChoiceMode,
+    ChatRequest, CompletionRequest, Content, ContentPart, DecisionRequest, Endpoint, Message, Modality,
+    NamedToolChoice, ResponseFormat, Role, Tool, ToolChoice, ToolChoiceMode,
 };
 
 use crate::Dialect;
@@ -89,8 +89,12 @@ pub enum Feature {
     /// The `max_tokens` limit of chat completions, which OpenAI's reasoning models reject.
     /// Text completions have no other limit.
     MaxTokens,
+    /// The chat completion endpoint, `/chat/completions`, which decision models lack.
+    ChatCompletions,
     /// The legacy text completion endpoint, `/completions`.
     TextCompletions,
+    /// Decisions in System One's shape, `/systemone`, which only decision models take.
+    Decisions,
     /// Fill-in-the-middle in text completions, `suffix`.
     Suffix,
     /// Text completions that repeat the prompt, `echo`.
@@ -148,7 +152,7 @@ impl Capabilities {
 }
 
 /// A request body as it goes over the wire.
-pub trait Wire: Endpoint<Response: Normalize, Chunk: Normalize> {
+pub trait Wire: Endpoint<Response: Normalize> {
     /// The features the request uses, apart from streaming, which depends on how it is sent.
     fn features(&self) -> BTreeSet<Feature>;
 
@@ -192,7 +196,7 @@ impl Wire for ChatRequest {
 
     fn features(&self) -> BTreeSet<Feature> {
         use Feature::*;
-        let mut used = BTreeSet::new();
+        let mut used = BTreeSet::from([ChatCompletions]);
         let mut uses = |feature, condition: bool| {
             if condition {
                 used.insert(feature);
@@ -272,6 +276,16 @@ impl Wire for ChatRequest {
     }
 }
 
+impl Wire for DecisionRequest {
+    fn spell(&self, _: Dialect) -> Option<Self> {
+        None
+    }
+
+    fn features(&self) -> BTreeSet<Feature> {
+        BTreeSet::from([Feature::Decisions])
+    }
+}
+
 impl Wire for CompletionRequest {
     fn spell(&self, _: Dialect) -> Option<Self> {
         None
@@ -342,9 +356,9 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_request_uses_nothing_special() {
+    fn a_plain_request_uses_only_its_endpoint() {
         let request = ChatRequest::new("m", vec![slopfarm_types::Message::user("hi")]);
-        assert!(request.features().is_empty());
+        assert_eq!(request.features(), [Feature::ChatCompletions].into());
     }
 
     #[test]
@@ -360,6 +374,7 @@ mod tests {
         .unwrap();
         use Feature::*;
         let expected = [
+            ChatCompletions,
             MultipleChoices,
             Stop,
             Tools,
@@ -377,5 +392,10 @@ mod tests {
         let completion: CompletionRequest =
             serde_json::from_value(serde_json::json!({"model": "m", "prompt": "hi", "max_tokens": 5})).unwrap();
         assert_eq!(completion.features(), [TextCompletions].into_iter().collect());
+        let decision = DecisionRequest::default();
+        assert_eq!(decision.features(), [Decisions].into());
+        let only_decisions = Capabilities::without([ChatCompletions, TextCompletions]);
+        assert_eq!(only_decisions.first_missing(request.features()), Some(ChatCompletions));
+        assert_eq!(only_decisions.first_missing(decision.features()), None);
     }
 }

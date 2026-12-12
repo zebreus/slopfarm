@@ -1,4 +1,5 @@
-//! The consumer-facing side: an OpenAI-compatible HTTP API.
+//! The consumer-facing side: an OpenAI-compatible HTTP API, and decisions in System One's
+//! shape.
 //!
 //! [`router`] turns a [`Service`] into axum routes and takes care of the HTTP side:
 //! bearer tokens, body limits, OpenAI-shaped errors, `RateLimit` headers, and server-sent
@@ -22,7 +23,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_core::Stream;
-use slopfarm_types::{ChatRequest, CompletionRequest, Endpoint, Model, ModelList};
+use slopfarm_types::{ChatRequest, CompletionRequest, Decision, DecisionRequest, Endpoint, Model, ModelList, Streamed};
 use tokio::net::TcpListener;
 
 pub use axum::http::StatusCode;
@@ -70,8 +71,8 @@ pub struct Stored {
 }
 
 /// The answer to a request, and what of the request the answer leaves out.
-pub struct Reply<E: Endpoint> {
-    pub answer: Answer<E>,
+pub struct Reply<E: Deliver> {
+    pub answer: E::Answer,
     /// Hints of the request that the provider does not support and that were left
     /// out, such as `seed`; consumers see them in the `slopfarm-ignored` header.
     pub ignored: Vec<String>,
@@ -81,22 +82,65 @@ pub struct Reply<E: Endpoint> {
 }
 
 /// One response, or a stream of chunks.
-pub enum Answer<E: Endpoint> {
+pub enum Answer<E: Streamed> {
     Complete(E::Response),
     Stream(Chunks<E::Chunk>),
+}
+
+/// How consumers get the answers of an endpoint.
+pub trait Deliver: Endpoint {
+    /// What answers a request: a response, or where the endpoint streams, a stream.
+    type Answer: Send;
+
+    /// The answer as an HTTP response.
+    fn respond(answer: Self::Answer) -> Response;
+}
+
+impl Deliver for ChatRequest {
+    type Answer = Answer<Self>;
+
+    fn respond(answer: Answer<Self>) -> Response {
+        streamed(answer)
+    }
+}
+
+impl Deliver for CompletionRequest {
+    type Answer = Answer<Self>;
+
+    fn respond(answer: Answer<Self>) -> Response {
+        streamed(answer)
+    }
+}
+
+impl Deliver for DecisionRequest {
+    type Answer = Decision;
+
+    fn respond(answer: Decision) -> Response {
+        axum::Json(answer).into_response()
+    }
+}
+
+/// A response as JSON, or a stream as server-sent events.
+fn streamed<E: Streamed>(answer: Answer<E>) -> Response {
+    match answer {
+        Answer::Complete(response) => axum::Json(response).into_response(),
+        Answer::Stream(chunks) => sse::response(chunks),
+    }
 }
 
 /// The chunks of a streamed reply. An error ends the stream with an error event.
 pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 
-/// What answers the requests of an endpoint that generates text: chat completions and
-/// legacy text completions.
-pub trait Generate<E: Endpoint>: Service {
+/// What answers the requests of an endpoint: chat completions, legacy text completions and
+/// decisions.
+pub trait Generate<E: Deliver>: Service {
     fn generate(&self, caller: Self::Caller, request: E) -> impl Future<Output = Result<Reply<E>, Error>> + Send;
 }
 
 /// The routes of the API below `/v1`.
-pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S) -> Router {
+pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest> + Generate<DecisionRequest>>(
+    service: S,
+) -> Router {
     Router::new()
         .route(
             "/v1/chat/completions",
@@ -110,6 +154,7 @@ pub fn router<S: Generate<ChatRequest> + Generate<CompletionRequest>>(service: S
         )
         .route("/v1/chat/completions/{id}/messages", get(stored::<S>))
         .route("/v1/completions", post(generate::<S, CompletionRequest>))
+        .route("/v1/systemone", post(generate::<S, DecisionRequest>))
         .route("/v1/models", get(models::<S>))
         .route("/v1/models/{*model}", get(model::<S>))
         .route("/v1/quotas", get(quotas::<S>))
@@ -132,7 +177,7 @@ async fn read<S: Service>(service: &S, request: Request) -> Result<(S::Caller, B
     Ok((caller, Bytes::from_request(request, &()).await?))
 }
 
-async fn generate<S: Generate<E>, E: Endpoint>(
+async fn generate<S: Generate<E>, E: Deliver>(
     State(service): State<Arc<S>>,
     request: Request,
 ) -> Result<Response, Error> {
@@ -144,10 +189,7 @@ async fn generate<S: Generate<E>, E: Endpoint>(
         ignored,
         limits,
     } = service.generate(caller, request).await?;
-    let mut response = match answer {
-        Answer::Complete(response) => axum::Json(response).into_response(),
-        Answer::Stream(chunks) => sse::response(chunks),
-    };
+    let mut response = E::respond(answer);
     if !ignored.is_empty()
         && let Ok(value) = HeaderValue::try_from(ignored.join(", "))
     {

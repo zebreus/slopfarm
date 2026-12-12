@@ -7,7 +7,10 @@ whether a request is nsfw, cyber or likely to be refused, and later its task typ
 difficulty. For each it gives the request, the answer, the categories, the price, the
 limits, and whether slopfarm's upstream client can call it today. Researched on
 2026-12-11. Prices are from that day, in USD per million input tokens unless stated.
-Nothing here is built.
+Of all this, slopfarm serves decisions in System One's shape: consumers send them to
+`/v1/systemone`, and slopfarm passes them on to the providers that take them at
+`/systemone` (see [Decisions](providers.md#decisions)). It does not ask a decision model
+anything before it routes.
 
 ## Summary
 
@@ -42,8 +45,9 @@ Six shapes of API can classify a request:
    `logprobs`, or an `enum` in a JSON schema.
 
 slopfarm can call shapes 3 and 6 today, and the routers of shape 4 as models that answer,
-all through `Client::send` with a `ChatRequest`. Every other shape needs a request type of
-its own in `upstream`, as web search has (see [Fit for slopfarm](#fit-for-slopfarm)). The
+all through `Client::send` with a `ChatRequest`, and System One's decisions at
+`/systemone` with a `DecisionRequest`. Every other shape needs a request type of its own
+in `upstream`, as web search has (see [Fit for slopfarm](#fit-for-slopfarm)). The
 decision APIs fit slopfarm's decisions best: one question for each decision, and two
 request shapes for almost every host.
 
@@ -547,27 +551,28 @@ The upstream client sends a `ChatRequest` to any configured provider with `Clien
 | One label from a chat model | a provider whose dialect keeps `logprobs` or `json_schema`, a concrete model, and reasoning off |
 | A router that answers | nothing: `openrouter/auto` and `typesafe/jev-router` are models; their choice shows only in the answer's `model` |
 | OpenAI's `moderation` | nothing; the scores come with the answer, too late for routing |
+| System One at `/systemone` | `Client::send` with a `DecisionRequest`, as `/v1/systemone` sends it for consumers |
 
 ### Needs a request type of its own
 
 | Shape | Paths | Key |
 | --- | --- | --- |
-| System One | `…/v1/systemone` (TypeSafe, OpenRouter, Fireworks, DeepInfra, Baseten, Liquid, Upstage, Nace.AI, Respan, Microsoft Foundry, Ollama, vLLM, Dynamo); `/v1/decisions` (Perplexity, Inception, DeepInfra); `/ai/run/{model}` (Cloudflare); `/v3/models/decisions` (HeyGen); `/v1/scaledown` (ScaleDown) | bearer; `api-key` at Microsoft Foundry, as the `azure` dialect sends it; `X-Api-Key` at HeyGen and ScaleDown |
+| System One elsewhere | `/v1/decisions` (Perplexity, Inception, DeepInfra); `/ai/run/{model}` (Cloudflare); `/v3/models/decisions` (HeyGen); `/v1/scaledown` (ScaleDown) | bearer; `X-Api-Key` at HeyGen and ScaleDown |
 | Google's variant | `/v1beta/decisions` | `x-goog-api-key` |
 | OpenAI Decisions | `…/v1/decisions` (OpenAI, Azure, Fireworks, vLLM, Dynamo, Respan) | bearer; `api-key` at Azure |
 | Moderation | `/v1/moderations` (OpenAI, Mistral); Azure, Google, Amazon, Model Armor and Lakera each their own | bearer for OpenAI, Mistral and Lakera; `Ocp-Apim-Subscription-Key` at Azure; OAuth at Google; AWS signatures, or a Bedrock API key as bearer where the [IAM reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html) allows it |
 | Classification, rerank, embeddings | `/hf-inference/models/{model}`, `/rerank`, `/embeddings` | bearer |
 | Routers that only decide | Not Diamond's and Morph's own paths | bearer |
 
-A decision API would fit the way web search does
-([`search.rs`](../crates/upstream/src/search.rs)): one type for every provider, questions
-in and answers by name out, a path and a body for each dialect, as `spell_search` writes
-them, and a reader for each dialect, as `read_found` is. The path does not tell the shape,
-so the dialect has to. Most of these paths lie below the base URL that the configuration
+The other decision APIs would fit the way web search does
+([`search.rs`](../crates/upstream/src/search.rs)): System One's type for every provider,
+questions in and answers by name out, a path and a body for each dialect, as
+`spell_search` writes them, and a reader for each dialect, as `read_found` is. The path
+does not tell the shape, so the dialect has to. Most of these paths lie below the base URL that the configuration
 names, as `Client::url` expects. DeepInfra's, Cloudflare's, Google's and Microsoft
 Foundry's lie outside the OpenAI-compatible base URL, as does OpenRouter's alpha path. A
-provider that serves only decision models, such as TypeSafe, would be a dialect without
-models, as Exa is. A classification sends the request's text to one more provider; secret
+provider that serves only decision models, such as TypeSafe, lacks `chat_completions`
+and `text_completions` in the configuration. A classification sends the request's text to one more provider; secret
 hiding would have to cover it too.
 
 ## Could not verify

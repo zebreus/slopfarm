@@ -133,7 +133,10 @@ impl Dialect {
         let lacks: &[Feature] = match self {
             Self::Generic => &[],
             // OpenAI's reasoning models reject `max_tokens`; all models take `max_completion_tokens`.
-            Self::OpenAi | Self::Azure => &[MaxTokens],
+            // OpenAI's decisions take its own shape, at `/decisions`; on Azure, Foundry's take
+            // System One's.
+            Self::OpenAi => &[MaxTokens, Decisions],
+            Self::Azure => &[MaxTokens],
             Self::Anthropic => &[
                 MultipleChoices,
                 Logprobs,
@@ -234,6 +237,8 @@ impl Dialect {
                 Metadata,
                 Prediction,
                 PromptCaching,
+                // It takes decisions in System One's shape at `/v1/decisions`.
+                Decisions,
             ],
             Self::Cohere => &[
                 MultipleChoices,
@@ -278,6 +283,8 @@ impl Dialect {
                 AudioInput,
                 AudioOutput,
                 Files,
+                // Seen live on 2026-12-12: `/systemone` is not found.
+                Decisions,
             ],
             Self::Vercel => &[
                 MultipleChoices,
@@ -339,15 +346,15 @@ impl Dialect {
                 PromptCaching,
             ],
             Self::Fireworks => &[Verbosity, WebSearch, AudioOutput, AudioInput, Files],
-            // Seen live: `n` above 1 is rejected, `/completions` is not found, and
-            // `web_search_options` is ignored or rejected. What else a model lacks, the
-            // model list says model by model.
-            Self::OpenCode => &[MultipleChoices, WebSearch, TextCompletions],
+            // Seen live: `n` above 1 is rejected, `/completions` and `/systemone` are not
+            // found, and `web_search_options` is ignored or rejected. What else a model
+            // lacks, the model list says model by model.
+            Self::OpenCode => &[MultipleChoices, WebSearch, TextCompletions, Decisions],
             // Seen live on 2026-12-06: `n` above 1, `functions`, `prompt_cache_retention`,
             // `web_search_options`, audio and file parts get 400, image URLs 502; stop
             // sequences also cut the reasoning; `seed`, `logprobs` and message names are
             // ignored; `tool_choice: "none"` swallows the answer and Ablitron Pro ignores
-            // forced calls; `/completions` is not found.
+            // forced calls; `/completions` and `/systemone` are not found.
             Self::Ablitron => &[
                 MultipleChoices,
                 Stop,
@@ -363,9 +370,11 @@ impl Dialect {
                 RemoteImages,
                 MessageNames,
                 TextCompletions,
+                Decisions,
             ],
             // Its list of parameters lacks the rest; seen live, the groups that resell
-            // Codex ignore `n`, `stop` and `logprobs`, and `/completions` fails.
+            // Codex ignore `n`, `stop` and `logprobs`, `/completions` fails, and its model
+            // list names no endpoint for decisions.
             Self::OpenLux => &[
                 MultipleChoices,
                 Stop,
@@ -378,6 +387,7 @@ impl Dialect {
                 Verbosity,
                 PromptCaching,
                 Functions,
+                Decisions,
             ],
             // OpenRouter passes parameters it does not list to providers that may ignore them.
             // Some of its models have no endpoint that fetches image URLs.
@@ -407,7 +417,10 @@ impl Dialect {
                 ParallelToolCalls,
                 PromptCaching,
             ],
-            Self::Gemini | Self::Requesty | Self::Cloudflare | Self::Portkey => &[],
+            // Google's decisions take a shape of their own, and Workers AI runs decision
+            // models at a path of its own.
+            Self::Gemini | Self::Cloudflare => &[Decisions],
+            Self::Requesty | Self::Portkey => &[],
             // They serve no models, so nothing reaches them that could lack anything.
             Self::Exa | Self::Tavily | Self::Firecrawl => &[],
         };
@@ -436,6 +449,15 @@ impl Dialect {
                 .into_iter()
                 .find_map(|(says, feature)| message.contains(says).then_some(feature)),
             _ => None,
+        }
+    }
+
+    /// The path of the model list. OpenRouter lists only the models that answer with text
+    /// unless asked for others too, such as decision models.
+    pub(crate) fn models_path(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "/models?output_modalities=text,decisions",
+            _ => "/models",
         }
     }
 

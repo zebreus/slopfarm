@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use slopfarm_types::{CompletionRequest, FinishReason, Prompt, StreamOptions};
+use slopfarm_types::{CompletionRequest, FinishReason, Prompt};
 use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, Tape, Web};
 use tokio::sync::mpsc;
 
@@ -30,7 +30,6 @@ async fn send_posts_json_with_credentials() {
                 "only providers that route by it get one"
             );
         }
-        // `send` never streams, whatever the request says.
         assert_eq!(
             *body,
             json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
@@ -49,13 +48,7 @@ async fn send_posts_json_with_credentials() {
         .header("x-title", "slopfarm")
         .unwrap();
     assert!(!format!("{client:?}").contains("sk-test"), "Debug leaves out the key");
-    let mut request = request();
-    request.stream = Some(true);
-    request.stream_options = Some(StreamOptions {
-        include_usage: Some(true),
-        ..Default::default()
-    });
-    let completion = client.send(&mut request).await.unwrap();
+    let completion = client.send(&request()).await.unwrap();
     assert_eq!(completion.model, "m-2025");
     assert_eq!(completion.choices[0].finish_reason, Some(FinishReason::Stop));
     assert_eq!(completion.usage.unwrap().total_tokens, 4);
@@ -223,7 +216,7 @@ async fn error_status_keeps_status_and_message() {
     })))
     .await;
     for result in [
-        client.send(&mut request()).await.err(),
+        client.send(&request()).await.err(),
         client.stream(&mut request()).await.err(),
     ] {
         let Some(Error::Api {
@@ -249,7 +242,7 @@ async fn error_status_with_text_body() {
     .await;
     let tape = Tape::default();
     let client = client.with_tape(Some(tape.clone()));
-    let Err(Error::Api { status, body, .. }) = client.send(&mut request()).await else {
+    let Err(Error::Api { status, body, .. }) = client.send(&request()).await else {
         panic!()
     };
     assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -363,7 +356,7 @@ async fn unreachable_endpoint() {
     drop(listener);
     let result = Client::new(&format!("http://{addr}/v1"))
         .unwrap()
-        .send(&mut request())
+        .send(&request())
         .await;
     assert!(matches!(result, Err(Error::Request(_))));
     let error = result.unwrap_err().to_string();
@@ -495,7 +488,7 @@ async fn what_the_provider_lacks_is_refused_before_sending() {
     let mut asking = request();
     asking.logprobs = Some(true);
     assert!(matches!(
-        client.send(&mut asking).await,
+        client.send(&asking).await,
         Err(Error::Unsupported(Feature::Logprobs))
     ));
     assert!(matches!(

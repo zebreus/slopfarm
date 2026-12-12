@@ -39,8 +39,8 @@ use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::cost::{Prices, Pricing, Quote, Tier};
-use crate::emulate::{Emulate, retain_serving};
-use crate::gateway::{Provider, Routed, Target, advertise, input};
+use crate::emulate::retain_serving;
+use crate::gateway::{Provider, Routed, Serve, Target, advertise, input};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::prefixes::{Prefixes, Start};
@@ -74,7 +74,7 @@ impl RoutingModel {
 const MAX_INPUT_TOKENS: u64 = 350_000;
 /// What few models give, or what means something else at each model, such as biases of
 /// tokens by their IDs: routing models take none of it.
-const RARE: [Feature; 7] = [
+const RARE: [Feature; 8] = [
     Feature::Logprobs,
     Feature::LogitBias,
     Feature::Store,
@@ -82,6 +82,7 @@ const RARE: [Feature; 7] = [
     Feature::WebSearch,
     Feature::AudioOutput,
     Feature::TextCompletions,
+    Feature::Decisions,
 ];
 /// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
@@ -706,7 +707,7 @@ impl Recommender {
     /// The targets to try for a request of about `tokens` of input with these starts that
     /// asks for an effort, or for none, in order; and the abliterated ones by name, in the
     /// order of a pick among them alone, to try first once a target refused the request.
-    pub(crate) fn route<E: Emulate>(
+    pub(crate) fn route<E: Serve>(
         &self,
         request: &E,
         stream: bool,

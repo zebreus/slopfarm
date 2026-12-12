@@ -74,8 +74,12 @@ model. A list that names a model's input, such as OpenRouter's
 `architecture.input_modalities` or the `modalities.input` of OpenCode and Vercel, and
 leaves out images, audio or files, takes them away; so does a flag that is off, such as
 Requesty's `supports_vision` and `supports_vision_url` or Mistral's `capabilities.vision`
-and `capabilities.audio`. OpenCode's and OpenRouter's lists also say which models take
-no forced tool choice. Where a list says nothing, name what a model lacks in the
+and `capabilities.audio`. A list that names what a model answers with, such as
+OpenRouter's `architecture.output_modalities` or the `modalities.output` of OpenCode and
+Vercel, tells [decision models](#decisions) from the others: a model that answers no
+`decisions` lacks them, and one that answers nothing else lacks `chat_completions` and
+`text_completions`. OpenCode's and OpenRouter's lists also say which models take no
+forced tool choice. Where a list says nothing, name what a model lacks in the
 configuration:
 
 ```toml
@@ -96,8 +100,42 @@ The names that `lacks`, `supports` and `unsupported_feature` errors use: `stream
 `web_search`, `json_object`, `json_schema`, `audio_output`, `tools`, `strict_tools`,
 `tool_choice`, `allowed_tools`, `parallel_tool_calls`, `functions`, `images`, `remote_images`,
 `structured_streaming`, `audio_input`, `files`, `content_parts`, `developer_role`,
-`message_names`, `max_completion_tokens`, `max_tokens`, `text_completions`, `suffix`,
-`echo`, `best_of`.
+`message_names`, `max_completion_tokens`, `max_tokens`, `chat_completions`,
+`text_completions`, `decisions`, `suffix`, `echo`, `best_of`.
+
+## Decisions
+
+Decisions in the shape of TypeSafe's System One go to `/systemone` below a provider's
+base URL. TypeSafe, OpenRouter, Fireworks, Upstage, Baseten, Microsoft Foundry, Ollama,
+vLLM, llama.cpp and NVIDIA Dynamo take them there
+([hosts](decision-models.md#hosts)). A host whose decisions are below another base URL
+than its chats, such as Liquid's `https://api.liquid.ai/decisions/v1`, is a provider of
+its own for them. These dialects lack `decisions`:
+
+- `openai`: OpenAI takes decisions in a shape of its own, at `/v1/decisions`.
+- `gemini`: Google takes a variant of its own, with `input` in place of `state`.
+- `perplexity`: Perplexity takes System One's shape at `/v1/decisions`.
+- `cloudflare`: Workers AI runs decision models at `/ai/run/{model}`.
+- `opencode`, `minimax` and `ablitron`: seen live on 2026-12-12, `/systemone` is not
+  found.
+- `openlux`: its model list names no endpoint for decisions, and `/systemone` is not found
+  (seen live on 2026-12-12).
+
+The other dialects document nothing about decisions, so slopfarm passes them on. On
+Azure, Microsoft Foundry takes them at `/providers/microsoft/v1/systemone`.
+
+A decision model takes no chats. Where its provider's list does not say which models
+are decision models, say it in the configuration, for a provider that serves nothing
+else, such as TypeSafe, or for each model in `models`:
+
+```toml
+[providers.typesafe]
+base_url = "https://api.typesafe.ai/v1"
+lacks = ["chat_completions", "text_completions"]
+```
+
+A decision passes through as the provider answered it: slopfarm emulates nothing for it
+and never streams it. Routing models take no decisions.
 
 ## Refusals
 
@@ -216,10 +254,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 
 | Dialect | Detected from | Lacks | Spelling |
 | --- | --- | --- | --- |
-| `openai` | `api.openai.com` | `max_tokens` | `max_tokens` becomes `max_completion_tokens`, which reasoning models need. |
-| `azure` | `*.openai.azure.com`, `*.cognitiveservices.azure.com`, `*.services.ai.azure.com` | as `openai` | The key goes in an `api-key` header. |
+| `openai` | `api.openai.com` | `max_tokens`, `decisions` | `max_tokens` becomes `max_completion_tokens`, which reasoning models need. |
+| `azure` | `*.openai.azure.com`, `*.cognitiveservices.azure.com`, `*.services.ai.azure.com` | `max_tokens` | The key goes in an `api-key` header. |
 | `anthropic` | `api.anthropic.com` | `multiple_choices`, `logprobs`, `logit_bias`, `seed`, `penalties`, `reasoning_effort`, `verbosity`, `service_tier`, `prompt_caching`, `end_user_ids`, `metadata`, `prediction`, `audio_output`, `audio_input`, `files`, `json_object`, `strict_tools`, `web_search`, `message_names` | JSON schemas become strict ones, the only kind it takes. |
-| `gemini` | `generativelanguage.googleapis.com` | | |
+| `gemini` | `generativelanguage.googleapis.com` | `decisions` | |
 | `mistral` | `api.mistral.ai` | `logit_bias`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `developer_role`, `audio_output`, `web_search` | `seed` becomes `random_seed`; tool call IDs become nine letters and digits, the same ID the same way; `name` only on tool messages; unknown message fields left out. |
 | `groq` | `api.groq.com` | `multiple_choices`, `logprobs`, `logit_bias`, `message_names`, `audio_output`, `structured_streaming` | |
 | `deepseek` | `api.deepseek.com` | `multiple_choices`, `logit_bias`, `penalties`, `seed`, `json_schema`, `max_completion_tokens`, `audio_input`, `audio_output`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `web_search`, `parallel_tool_calls`, `functions` | `user` and `safety_identifier` become `user_id`; text parts become strings; in requests with tools, every earlier assistant message carries `reasoning_content`, `" "` if the consumer dropped it; a forced tool choice turns thinking off, since DeepSeek rejects it while thinking. |
@@ -227,10 +265,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `cerebras` | `api.cerebras.ai` | `multiple_choices`, `remote_images`, `audio_input`, `files`, `audio_output`, `web_search`, `verbosity`, `metadata`, `stream_usage`, `structured_streaming` | With both token limits, the lower one is sent as `max_completion_tokens`. |
 | `together` | `api.together.xyz`, `api.together.ai` | `logit_bias`, `logprobs`, `service_tier`, `metadata`, `prediction`, `audio_output` | |
 | `fireworks` | `api.fireworks.ai` | `verbosity`, `web_search`, `audio_output`, `audio_input`, `files` | `safety_identifier` becomes `user`; with both token limits, the lower one is sent as `max_completion_tokens`. Keeps `allowed_tools`. Sends the session as `x-session-affinity` (see [sessions](#sessions)). |
-| `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching` | |
+| `perplexity` | `api.perplexity.ai` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `penalties`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `end_user_ids`, `max_completion_tokens`, `stream_usage`, `audio_output`, `audio_input`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `decisions` | |
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
-| `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
-| `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
+| `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files`, `decisions` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
+| `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions`, `decisions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
 
 ### Routers
 
@@ -238,10 +276,10 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | --- | --- | --- | --- |
 | `openrouter` | `openrouter.ai` | `multiple_choices`, `service_tier`, `prediction`, `metadata`, `audio_output`, `remote_images` | Passes parameters on to providers that may ignore them; a consumer can send `provider: {"require_parameters": true}` to rule those out. Sends `: OPENROUTER PROCESSING` comments; errors mid-stream as chunks with an `error` member, also when the provider it relays takes too long: `{"code": 504, "message": "A Timeout Occurred"}`, which counts as a timeout (seen live on 2026-12-11, after 128 s of comments). Sends the session as `x-session-id` (see [sessions](#sessions)). |
 | `requesty` | `router.requesty.ai`, `router.eu.requesty.ai` | | Errors as `{"error": {"origin": "router" or "provider", "message"}}`; usage with `cost`. |
-| `opencode` | `opencode.ai` | `multiple_choices`, `web_search`, `text_completions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
-| `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
+| `opencode` | `opencode.ai` | `multiple_choices`, `web_search`, `text_completions`, `decisions` | OpenCode's Zen and Go. Each request carries `x-opencode-session`: a hash of the tools and the first message, such as an agent's system prompt, with which every start of the prompt begins, so that prompts that share a start share it. A request that Go's subscription covers costs its share of it (see [OpenCode Go](#opencode-go--go-models-usage-terms)). |
+| `openlux` | `openlux.ai` | `multiple_choices`, `stop`, `logprobs`, `text_completions`, `prediction`, `metadata`, `service_tier`, `audio_output`, `verbosity`, `prompt_caching`, `functions`, `decisions` | `safety_identifier` becomes `user`. Bills by use and reports no costs: slopfarm fetches its price list and counts each model at the dearest group of the key (see [OpenLux](#openlux--chat-completions-price-list-terms)), and shows what the key spent. |
 | `vercel` | `ai-gateway.vercel.sh` | `multiple_choices`, `seed`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `stream_usage`, `service_tier`, `verbosity`, `metadata`, `prediction`, `prompt_caching`, `functions`, `audio_input`, `audio_output`, `web_search` | `user` becomes `safety_identifier`. Sends `: heartbeat` comments; reasoning in `delta.reasoning`; extensions `reasoning`, `providerOptions`, `models`. Sends the session as `x-session-id` (see [sessions](#sessions)). |
-| `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. Sends the session as `x-session-affinity` (see [sessions](#sessions)). |
+| `cloudflare` | `gateway.ai.cloudflare.com`, `api.cloudflare.com/…/ai/…` | `decisions` | On `gateway.ai.cloudflare.com`, authenticated gateways need `cf-aig-authorization` next to the provider key: use `secret_headers`. The REST API takes the Cloudflare token as the key. Sends the session as `x-session-affinity` (see [sessions](#sessions)). |
 | `portkey` | `api.portkey.ai` | | Needs `x-portkey-api-key` and `x-portkey-provider` (or `x-portkey-config`): use `secret_headers` and `headers`. Forwards only the parameters its mapping for the backend lists: give it the backend's `dialect` and `lacks` for the rest (see [Portkey](#portkey--headers-introduction-gateway)). Gateway errors as `{"status": "failure", "message"}`. |
 | (backend's) | LiteLLM proxy | as its backend | Rejects parameters its backend lacks with `UnsupportedParamsError` (400) unless `drop_params` is set, and passes some on that the backend ignores, such as `tool_choice: "none"` to Ollama: give the provider its backend's `dialect`. OpenAI-shaped errors with `code` as a string. |
 
@@ -625,7 +663,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `prompt_tokens`. A free model sent the field too, at 0 (seen live on 2026-12-06).
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort`, `supported_parameters` and
-  `architecture.input_modalities`; slopfarm reads all but the default. Budgets count an
+  `architecture.input_modalities` and `output_modalities`; slopfarm reads all but the
+  default. It lists only the models that answer with text, unless asked for others, so
+  slopfarm asks with `?output_modalities=text,decisions`: 48 decision models next to 437
+  others, seen live on 2026-12-12. Decision models answer at `/api/v1/systemone`, with
+  the cost in `usage.cost`. Budgets count an
   answer that reports no cost at the listed price. Seen on
   2026-12-06: defaults differ by model, such as `medium` for GPT-6.2 Sol, `high` for
   Claude Fable 5.2 and `max` for Kimi K3.1 Pro.

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;
 
-use crate::{Endpoint, Extra, FinishReason, Number, Reported, Stop, StreamOptions, Usage};
+use crate::{Endpoint, Extra, FinishReason, Number, Reported, Stop, StreamOptions, Streamed, Usage};
 
 /// A text completion request.
 #[skip_serializing_none]
@@ -40,11 +40,15 @@ pub struct CompletionRequest {
 impl Endpoint for CompletionRequest {
     const PATH: &'static str = "/completions";
     type Response = Completion;
-    type Chunk = Completion;
 
     fn model_mut(&mut self) -> &mut String {
         &mut self.model
     }
+}
+
+impl Streamed for CompletionRequest {
+    type Chunk = Completion;
+
     fn stream_mut(&mut self) -> &mut Option<bool> {
         &mut self.stream
     }

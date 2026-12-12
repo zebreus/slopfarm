@@ -12,17 +12,21 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
+use slopfarm_downstream::{Answer, Deliver};
 use slopfarm_types::{
     ChatCompletion, ChatCompletionChunk, ChatRequest, ChunkChoice, Completion, CompletionChoice, CompletionRequest,
-    Content, Delta, Endpoint, Extra, FinishReason, FunctionCallChoice, NamedToolChoice, ReasoningEffort, Reported,
-    ResponseFormat, Role, Stop, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
+    Content, Delta, Extra, FinishReason, FunctionCallChoice, NamedToolChoice, ReasoningEffort, Reported,
+    ResponseFormat, Role, Stop, Streamed, Tool, ToolCall, ToolChoice, ToolChoiceMode, Usage, Value,
 };
-use slopfarm_upstream::{Capabilities, Chunks, Feature, Wire};
+use slopfarm_upstream::{Capabilities, Chunks, Feature, Normalize, Wire};
 
+use crate::gateway::Serve;
 use crate::trace::Settings;
 
-/// A request that the gateway can adapt to providers.
-pub(crate) trait Emulate: Wire + Sync + Endpoint<Response: Whole, Chunk: Piece> {
+/// A request that the gateway can adapt to providers: chat and text completions.
+pub(crate) trait Emulate:
+    Wire + Sync + Streamed<Response: Whole, Chunk: Piece + Normalize> + Deliver<Answer = Answer<Self>>
+{
     /// Rewrites the request for the provider as far as possible, and notes in the plan
     /// what the answer needs.
     fn adapt(&mut self, capabilities: &Capabilities, plan: &mut Plan);
@@ -158,7 +162,7 @@ pub(crate) fn plan<E: Emulate>(
 /// Keeps the targets that can serve a request, with what the gateway emulates, planning
 /// once for each set of capabilities. If none can, returns the feature that the last
 /// lacks.
-pub(crate) fn retain_serving<T, E: Emulate>(
+pub(crate) fn retain_serving<T, E: Serve>(
     targets: &mut Vec<T>,
     capabilities: impl Fn(&T) -> Capabilities,
     request: &E,
@@ -167,7 +171,7 @@ pub(crate) fn retain_serving<T, E: Emulate>(
     let mut planned = HashMap::new();
     let mut lacking = None;
     targets.retain(|target| {
-        let missing = *(planned.entry(capabilities(target))).or_insert_with_key(|c| plan(request, c, stream).err());
+        let missing = *(planned.entry(capabilities(target))).or_insert_with_key(|c| request.missing(c, stream));
         lacking = missing.or(lacking);
         missing.is_none()
     });
