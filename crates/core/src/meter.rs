@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_core::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
-use slopfarm_types::{CompletionTokensDetails, ErrorResponse, PromptTokensDetails, ReasoningEffort, Reported, Usage};
+use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::{Chunks, Tape};
 
 use crate::blobs::{self, Blob, Blobs};
@@ -20,6 +20,7 @@ use crate::gateway::{Provider, Routed, upstream_error};
 use crate::journal::{Attempt, GONE, Journal, Record, Trail};
 use crate::metrics::Metrics;
 use crate::quota::Watching;
+use crate::tokens::in_own_tokens;
 use crate::trace::{Settings, Trace};
 
 /// A request in progress. It completes its record when the request finishes, or
@@ -361,27 +362,6 @@ impl Drop for Ticket {
     }
 }
 
-/// A usage in the tokens that slopfarm counts: `input` for the request as the consumer
-/// sent it, and the answer's `reasoning` and other `text` counted, with the `hidden`
-/// reasoning tokens of its blobs. Cached tokens and cache writes keep their share of the
-/// input; counts that slopfarm cannot tell, such as of audio, are left out. The cost stays.
-fn in_own_tokens(usage: &mut Usage, input: u64, reasoning: &str, text: &str, hidden: u64) {
-    let reasoning = slopfarm_tokenizer::count(reasoning) + hidden;
-    let output = reasoning + slopfarm_tokenizer::count(text);
-    let theirs = usage.prompt_tokens.max(1) as f64;
-    let share = |part: u64| (part as f64 * input as f64 / theirs).round().min(input as f64) as u64;
-    usage.prompt_tokens_details = (usage.prompt_tokens_details.take()).map(|details| PromptTokensDetails {
-        cached_tokens: details.cached_tokens.map(share),
-        cache_write_tokens: details.cache_write_tokens.map(share),
-        ..PromptTokensDetails::default()
-    });
-    usage.completion_tokens_details = (usage.completion_tokens_details.take()).map(|details| CompletionTokensDetails {
-        reasoning_tokens: details.reasoning_tokens.map(|_| reasoning),
-        ..CompletionTokensDetails::default()
-    });
-    (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) = (input, output, input + output);
-}
-
 /// The reasoning tokens of an answer, split among its blobs by their size.
 fn split(written: &[(Vec<u8>, usize)], tokens: u64) -> Vec<(Vec<u8>, u64)> {
     let size = written.iter().map(|(_, size)| *size as u64).sum::<u64>().max(1);
@@ -496,36 +476,7 @@ impl<T: Piece + Unpin> Stream for Metered<T> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    #[test]
-    fn a_usage_counts_in_own_tokens_at_the_same_cost() {
-        let mut usage: Usage = serde_json::from_value(json!({
-            "prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "cost": 0.0011,
-            "prompt_tokens_details": {"cached_tokens": 400, "cache_write_tokens": 100, "audio_tokens": 5},
-            "completion_tokens_details": {"reasoning_tokens": 60, "audio_tokens": 5}}))
-        .unwrap();
-        let (reasoning, text) = (
-            "Let me think about the fox.",
-            "The quick brown fox jumps over the lazy dog.",
-        );
-        in_own_tokens(&mut usage, 500, reasoning, text, 40);
-        // The reasoning counts with the 40 tokens of its blobs.
-        let (reasoned, said) = (
-            slopfarm_tokenizer::count(reasoning) + 40,
-            slopfarm_tokenizer::count(text),
-        );
-        // The input as the consumer sent it, with the cached share of the provider's count.
-        let output = reasoned + said;
-        assert_eq!(
-            serde_json::to_value(&usage).unwrap(),
-            json!({"prompt_tokens": 500, "completion_tokens": output, "total_tokens": 500 + output, "cost": 0.0011,
-                   "prompt_tokens_details": {"cached_tokens": 200, "cache_write_tokens": 50},
-                   "completion_tokens_details": {"reasoning_tokens": reasoned}})
-        );
-    }
 
     #[test]
     fn blobs_share_the_reasoning_by_size() {
