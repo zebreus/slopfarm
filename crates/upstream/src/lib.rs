@@ -42,3 +42,9 @@ pub use quota::Window;
 pub use search::{Found, Page, Search};
 pub use stream::Chunks;
 pub use tape::{Exchange, Tape};
+
+/// Writes a value by its serde name, such as a variant as configuration files spell it.
+fn serde_name(value: &impl serde::Serialize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let name = serde_json::to_value(value).map_err(|_| std::fmt::Error)?;
+    f.write_str(name.as_str().ok_or(std::fmt::Error)?)
+}

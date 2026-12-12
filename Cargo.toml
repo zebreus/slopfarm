@@ -17,6 +17,7 @@ slopfarm-tokenizer = { path = "crates/tokenizer" }
 
 axum = { version = "0.8", default-features = false }
 bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }
 http = "1"
@@ -24,16 +25,20 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = "1"
 hyper-util = "0.1"
+ipnet = "2"
 opentelemetry = { version = "0.33", default-features = false }
 opentelemetry-appender-tracing = "0.33"
 opentelemetry_sdk = { version = "0.33", default-features = false }
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_with = { version = "3", default-features = false, features = ["macros"] }
 thiserror = "2"
 tokio = "1"
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false }
+url = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

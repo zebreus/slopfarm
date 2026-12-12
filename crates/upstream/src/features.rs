@@ -102,7 +102,7 @@ pub enum Feature {
 /// The name in configuration files and messages, such as `multiple_choices`.
 impl fmt::Display for Feature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?.replace('"', ""))
+        crate::serde_name(self, f)
     }
 }
 

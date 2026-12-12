@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, LOCATION, RETRY_AFTER, USER_AGENT};
 use http::{HeaderMap, Method, Request, Response, Uri};
-use http_body_util::{BodyExt, Empty, Full, Limited};
-use hyper::body::{Body, Incoming};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -37,7 +37,7 @@ const REDIRECTS: usize = 5;
 /// Cloning is cheap; clones share the connection pool.
 #[derive(Debug, Clone)]
 pub struct Web {
-    http: Http<Empty<Bytes>>,
+    http: Http,
     reach: Reach,
 }
 
@@ -93,7 +93,7 @@ impl Web {
                 }
                 let response = (self
                     .http
-                    .request(request.body(Empty::new()).map_err(|e| invalid(&e))?)
+                    .request(request.body(Full::default()).map_err(|e| invalid(&e))?)
                     .await)
                     .map_err(Error::Request)?;
                 let location = (response.headers().get(LOCATION)).and_then(|to| url.join(to.to_str().ok()?).ok());
@@ -116,14 +116,11 @@ impl Web {
     }
 }
 
-/// An HTTP client for http and https URLs that sends bodies of type `B`.
-type Http<B> = legacy::Client<HttpsConnector<HttpConnector<Reach>>, B>;
+/// An HTTP client for http and https URLs.
+type Http = legacy::Client<HttpsConnector<HttpConnector<Reach>>, Full<Bytes>>;
 
 /// A client that connects only to the addresses that `reach` allows.
-fn http<B: Body + Send>(reach: Reach) -> Http<B>
-where
-    B::Data: Send,
-{
+fn http(reach: Reach) -> Http {
     let mut connector = HttpConnector::new_with_resolver(reach);
     connector.enforce_http(false);
     connector.set_nodelay(true);
@@ -148,7 +145,7 @@ where
 /// the server offers it and Nagle's algorithm is off, so small chunks are not delayed.
 #[derive(Debug, Clone)]
 pub struct Client {
-    http: Http<Full<Bytes>>,
+    http: Http,
     base: Arc<str>,
     headers: HeaderMap,
     timeout: Duration,

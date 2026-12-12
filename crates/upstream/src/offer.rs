@@ -44,13 +44,13 @@ pub enum Uncensored {
 
 impl Uncensored {
     /// What an abliterated model answers.
-    pub const ALL: [Self; 3] = [Self::Abliterated, Self::Nsfw, Self::Cyber];
+    pub(crate) const ALL: [Self; 3] = [Self::Abliterated, Self::Nsfw, Self::Cyber];
 }
 
 /// The name in configuration files and on the dashboard, such as `abliterated`.
 impl fmt::Display for Uncensored {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&serde_json::to_string(self).map_err(|_| fmt::Error)?.replace('"', ""))
+        crate::serde_name(self, f)
     }
 }
 

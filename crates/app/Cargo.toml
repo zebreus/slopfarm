@@ -52,7 +52,7 @@ server = [
 ]
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
+tower.workspace = true
 
 [lints]
 workspace = true

@@ -77,11 +77,7 @@ pub enum Dialect {
 /// The name in configuration files, such as `openrouter`.
 impl std::fmt::Display for Dialect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            &serde_json::to_string(self)
-                .map_err(|_| std::fmt::Error)?
-                .replace('"', ""),
-        )
+        crate::serde_name(self, f)
     }
 }
 
