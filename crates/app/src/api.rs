@@ -42,10 +42,10 @@ pub struct Setup {
     pub providers: Vec<ProviderRow>,
     /// Aliases with the targets to try in order.
     pub aliases: Vec<(String, Vec<String>)>,
-    /// How many days records are kept; forever without.
-    pub keep_days: Option<u32>,
-    /// How many days the bodies of requests and answers are kept; 0 keeps none.
-    pub keep_days_body: u64,
+    /// How many seconds records are kept; forever without.
+    pub keep: Option<u64>,
+    /// How many seconds the bodies of requests and answers are kept; 0 keeps none.
+    pub keep_bodies: u64,
     /// How many MB the kept bodies may take.
     pub body_limit_mb: u64,
     pub prices: Vec<PriceRow>,

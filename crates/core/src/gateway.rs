@@ -292,9 +292,7 @@ impl Gateway {
         let cooldowns = Arc::<Cooldowns>::default();
         let lives = (config.providers.iter())
             .flat_map(|(name, provider)| provider.models.iter().map(move |(model, m)| (name, model, m)))
-            .filter_map(|(name, model, m)| {
-                Some((format!("{name}/{model}"), Duration::from_secs(m.cache_minutes? * 60)))
-            })
+            .filter_map(|(name, model, m)| Some((format!("{name}/{model}"), m.cache_life?)))
             .collect();
         let blobs = Arc::new(Blobs::load(&store).await);
         let prefixes = Arc::new(Prefixes::load(&store, &blobs, lives, SystemTime::now()).await);
@@ -494,11 +492,11 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
         .map_err(|e| invalid(e.to_string()))?
         .with_dialect(provider.dialect())
         .with_capabilities(provider.capabilities());
-    if let Some(secs) = provider.timeout {
-        base = base.timeout(Duration::from_secs(secs));
+    if let Some(timeout) = provider.timeout {
+        base = base.timeout(timeout);
     }
-    if let Some(secs) = provider.idle_timeout {
-        base = base.idle_timeout(Duration::from_secs(secs));
+    if let Some(idle_timeout) = provider.idle_timeout {
+        base = base.idle_timeout(idle_timeout);
     }
     for (header, value) in &provider.headers {
         base = base.header(header, value).map_err(|e| invalid(e.to_string()))?;

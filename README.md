@@ -234,7 +234,8 @@ one, it reads the first file of `$XDG_CONFIG_HOME/slopfarm/config.toml` and
 `/etc/slopfarm/config.toml`. If neither exists, it uses its
 [builtin configuration](crates/core/src/builtin.toml), which uses a local Ollama.
 `slopfarm --help` prints it. `slopfarm --check CONFIG` checks a file without reading or
-creating the files it names.
+creating the files it names. Durations are a whole number and a unit, `s`, `m`, `h` or
+`d`, such as `"30s"`, `"10m"`, `"1h"` or `"7d"`, budget windows among them.
 
 ```toml
 listen = "127.0.0.1:8484"
@@ -245,14 +246,14 @@ image_networks = ["172.20.0.0/14"]          # private networks to fetch images f
 
 [database]
 path = "/var/lib/slopfarm/slopfarm.db"      # default: slopfarm.db in the state directory
-keep_days = 90                              # default: keep records forever
+keep = "90d"                                # default: keep records forever
 
 [providers.openrouter]
 base_url = "https://openrouter.ai/api/v1"
 api_key_file = "/run/secrets/openrouter"    # secrets are files, never values
 headers = { "X-Title" = "slopfarm" }
-timeout = 600                               # seconds for an answer or the start of a stream
-idle_timeout = 300                          # seconds a stream may be silent
+timeout = "10m"                             # for an answer or the start of a stream
+idle_timeout = "5m"                         # that a stream may be silent
 # secret_headers = { "x-portkey-api-key" = "/run/secrets/portkey" }
 # dialect = "openrouter"                    # detected from base_url; see docs/providers.md
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
@@ -261,8 +262,8 @@ idle_timeout = 300                          # seconds a stream may be silent
 # What all its models answer that most models refuse; a model in `models` takes it too:
 # uncensored = ["abliterated", "nsfw", "cyber"]
 # What a model lacks beyond the provider, and the tokens of input it takes, where the
-# provider's model list does not say, and the minutes its prompt cache keeps a prompt:
-# models = { "some/model" = { lacks = ["images"], context = 128_000, cache_minutes = 30 } }
+# provider's model list does not say, and how long its prompt cache keeps a prompt:
+# models = { "some/model" = { lacks = ["images"], context = 128_000, cache_life = "30m" } }
 
 [providers.minimax]
 base_url = "https://api.minimax.io/v1"
@@ -620,9 +621,9 @@ that part from the cache, at a lower price and sooner. slopfarm notes the starts
 every prompt that a provider's model answers, whatever name the request used: the tools
 with the messages up to each one, from 1,250 tokens on. A start counts as
 cached for as long after the last prompt that had it as the model's cache likely keeps
-one: `cache_minutes` of the model's configuration, else the minutes that slopfarm saw
-its cache keep a prompt, from 3 for Claude Haiku 5.5 and Gemini 4 Argon to 45 for
-MiniMax-M3.1-Flash, else 10 (see [prompt caches](docs/providers.md#prompt-caches)).
+one: `cache_life` of the model's configuration, else as long as slopfarm saw its cache
+keep a prompt, from 3 minutes for Claude Haiku 5.5 and Gemini 4 Argon to 45 for
+MiniMax-M3.1-Flash, else 10 minutes (see [prompt caches](docs/providers.md#prompt-caches)).
 What providers document of their caches and the cached tokens they report do not count.
 A start counts for the account that answered; other accounts of a provider share a cache
 only for some models. Several providers keep the requests of one session on the machine
@@ -631,7 +632,7 @@ names the same session for prompts with the same tools and first message, which 
 start has, so that prompts that share a start share the session. slopfarm keeps the
 starts in memory, and at start reads them back from the requests that the caches may
 still hold that were answered or began to stream, if it keeps their bodies
-(`keep_days_body`). A request goes to the model whose provider has the longest start of
+(`keep_bodies`). A request goes to the model whose provider has the longest start of
 it cached, unless the model cannot answer. Where several have that start, the pick is
 among them. So a conversation keeps its model while its start is cached, whatever the
 model costs, and requests from any client that start the same, such as the conversations
@@ -772,12 +773,12 @@ new input, cache reads, cache writes and output in the tokens, and the cost. A c
 that went away does not count as a failure. The medians of the time to the first token
 and of the output tokens per second after it count streams that succeeded and were not
 throttled, from the start of the attempt that answered. So neither a wait for a turn nor
-a provider that failed counts. With `keep_days`, slopfarm deletes older records with
-their attempts and blobs at start and every hour. Budgets count from the records after a restart,
-twice their longest window back, so slopfarm refuses a shorter `keep_days`.
+a provider that failed counts. With `keep`, slopfarm deletes older records with their
+attempts and blobs at start and every hour. Budgets count from the records after a
+restart, twice their longest window back, so slopfarm refuses a shorter `keep`.
 
-slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not
-set, and never longer than `keep_days`; 0 keeps none. On the consumer's side, they are
+slopfarm also keeps the bodies on both of its sides for `keep_bodies`, `"7d"` if not set,
+and never longer than `keep`; `"0d"` keeps none. On the consumer's side, they are
 the request as slopfarm read it and the answer as it went back, a stream one chunk per
 line. For each attempt, they are each request as slopfarm spelled it for the provider,
 with secrets hidden, and the bytes that came back: error bodies and server-sent events

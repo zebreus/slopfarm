@@ -316,8 +316,8 @@ impl State {
                 .iter()
                 .map(|(alias, targets)| (alias.clone(), targets.list().to_vec()))
                 .collect(),
-            keep_days: config.database.keep_days,
-            keep_days_body: retention.bodies.as_secs() / 86_400,
+            keep: retention.records.map(|records| records.as_secs()),
+            keep_bodies: retention.bodies.as_secs(),
             body_limit_mb: retention.body_limit / 1_000_000,
         };
         Self {

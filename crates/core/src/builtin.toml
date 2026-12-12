@@ -3,6 +3,8 @@
 # slopfarm reads its configuration from the file given on the command line, else
 # from $XDG_CONFIG_HOME/slopfarm/config.toml, else from /etc/slopfarm/config.toml.
 # The state directory is $STATE_DIRECTORY under systemd, else $XDG_STATE_HOME/slopfarm.
+# Durations are a whole number and a unit, s, m, h or d, such as "30s", "10m", "1h" or
+# "7d".
 
 # Where the API (below /v1) and the dashboard listen.
 # listen = "127.0.0.1:8484"
@@ -37,11 +39,11 @@
 # the bodies on both sides.
 # [database]
 # path = "/var/lib/slopfarm/slopfarm.db"  # default: slopfarm.db in the state directory
-# keep_days = 90                          # default: forever; at least twice the longest budget window
+# keep = "90d"                            # default: forever; at least twice the longest budget window
 # The bodies of requests and answers on both sides of slopfarm, deduplicated and
 # compressed. Past the limit, the bodies of the oldest requests go first. At start,
 # slopfarm reads those that the providers' prompt caches may still hold.
-# keep_days_body = 7                      # default: 7, at most keep_days; 0 keeps none
+# keep_bodies = "7d"                      # default: 7d, at most keep; "0d" keeps none
 # body_limit_mb = 2000                    # default: 2000
 
 # A provider is an OpenAI-compatible API, or an API that searches the web (below).
@@ -54,8 +56,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # headers = { "X-Title" = "slopfarm" }
 # Headers whose values are secrets, from files, such as a gateway's own key:
 # secret_headers = { "cf-aig-authorization" = "/run/secrets/cloudflare" }
-# timeout = 600       # seconds for a whole answer, or for the start of a stream
-# idle_timeout = 300  # seconds a stream may be silent before it counts as stalled
+# timeout = "10m"      # for a whole answer, or for the start of a stream
+# idle_timeout = "5m"  # that a stream may be silent before it counts as stalled
 # How the provider speaks the API, such as "openai", "mistral" or "vllm"; detected
 # from base_url. What it lacks, slopfarm emulates or refuses. Correct the dialect's
 # capabilities with feature names such as "multiple_choices" or "logprobs":
@@ -66,10 +68,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # provider's model list may say, as OpenRouter's and OpenCode's do; where it does not,
 # say it per model, as for Ablitron Pro below. The routing models take only models known
 # to take 350,000 tokens. They keep a conversation on the model whose prompt cache likely
-# holds its start: for as many minutes after its last turn as slopfarm saw the model's
-# cache keep a prompt, or 10 for a model it has not seen. Correct it per model with
-# `cache_minutes`, such as for Ollama, which unloads a model after 5 idle minutes:
-# models = { "qwen3.5:9b" = { cache_minutes = 5 } }
+# holds its start: for as long after its last turn as slopfarm saw the model's cache keep
+# a prompt, or 10 minutes for a model it has not seen. Correct it per model with
+# `cache_life`, such as for Ollama, which unloads a model after 5 idle minutes:
+# models = { "qwen3.5:9b" = { cache_life = "5m" } }
 # How much the requests count against budgets, as a multiple of what they cost:
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.
 # A subscription key, for example, costs a fraction of the API price:

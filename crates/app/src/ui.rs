@@ -119,20 +119,20 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !setup.clients.is_empty() {
                 Clients { clients: setup.clients.clone() }
             }
-            Requests { recent, bodies, keep_days_body: setup.keep_days_body, body_limit_mb: setup.body_limit_mb }
+            Requests { recent, bodies, keep_bodies: setup.keep_bodies, body_limit_mb: setup.body_limit_mb }
         }
         footer {
             div { class: "wrap",
                 "Configured by "
                 code { "{setup.source}" }
                 ". To change anything, edit the file and restart slopfarm. "
-                match setup.keep_days {
-                    Some(days) => rsx! { "Requests are kept for {days} days" },
+                match setup.keep {
+                    Some(secs) => rsx! { "Requests are kept for {age(secs)}" },
                     None => rsx! { "Requests are kept forever" },
                 }
-                match setup.keep_days_body {
+                match setup.keep_bodies {
                     0 => rsx! { ", their bodies not at all." },
-                    days => rsx! { ", their bodies for {days} days and in at most {setup.body_limit_mb} MB." },
+                    secs => rsx! { ", their bodies for {age(secs)} and in at most {setup.body_limit_mb} MB." },
                 }
                 if let Some(otlp) = &setup.otlp {
                     " Metrics, logs and traces go to "
@@ -895,7 +895,7 @@ fn ModelLine(m: ModelRow, counted: bool) -> Element {
 }
 
 #[component]
-fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, body_limit_mb: u64) -> Element {
+fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_bodies: u64, body_limit_mb: u64) -> Element {
     // The request whose attempts and bodies are open.
     let open = use_signal(|| None::<i64>);
     let (recent, more) = use_more(recent);
@@ -907,10 +907,10 @@ fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, bo
                 p { class: "muted", "No requests yet. Point a client at the base URL above." }
             } else {
                 p { class: "muted",
-                    if keep_days_body == 0 {
-                        "Click a request for the providers it went to. Bodies are not kept: keep_days_body is 0."
+                    if keep_bodies == 0 {
+                        "Click a request for the providers it went to. Bodies are not kept: keep_bodies is 0d."
                     } else if bodies.requests == 0 {
-                        "Click a request for the providers it went to and its bodies, which are kept for {keep_days_body} days."
+                        "Click a request for the providers it went to and its bodies, which are kept for {age(keep_bodies)}."
                     } else {
                         "Click a request for the providers it went to and its bodies on both sides. The bodies of "
                         {plural(bodies.requests, "request")}

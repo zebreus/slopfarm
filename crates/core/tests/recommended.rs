@@ -347,7 +347,7 @@ async fn a_plan_model_answers_at_the_effort_asked_for() {
 
 #[tokio::test]
 async fn a_used_up_account_leaves_the_other() {
-    let lives = "[providers.go-2.models.\"kimi-k3.1-pro\"]\ncache_minutes = 7";
+    let lives = "[providers.go-2.models.\"kimi-k3.1-pro\"]\ncache_life = \"7m\"";
     let setup = setup(benchmarks(), &["go-1"], false, &format!("{BUDGET}\n{lives}")).await;
     for conversation in 0..6 {
         let response = setup.post(None, &ask(&conversation.to_string(), None)).await;

@@ -14,7 +14,7 @@ use common::{Setup, delta, secrets, serve, sse, temp_dir};
 
 /// A gateway with an alias whose first provider is down and whose second streams the
 /// text of the last message back.
-async fn gateway(keep_days_body: u32) -> Setup<()> {
+async fn gateway(keep_bodies: &str) -> Setup<()> {
     let down = Router::new().route(
         "/v1/chat/completions",
         post(|| async {
@@ -31,7 +31,7 @@ async fn gateway(keep_days_body: u32) -> Setup<()> {
     );
     let config = format!(
         "hide_secrets = true\n[providers.down]\nbase_url = \"{}\"\n[providers.echo]\nbase_url = \"{}\"\n\
-         [aliases]\nboth = [\"down/m\", \"echo/m\"]\n[database]\nkeep_days_body = {keep_days_body}\n",
+         [aliases]\nboth = [\"down/m\", \"echo/m\"]\n[database]\nkeep_bodies = \"{keep_bodies}\"\n",
         serve(down).await,
         serve(echo).await
     );
@@ -66,7 +66,7 @@ async fn body(store: &Store, request: i64, attempt: u32, answer: bool) -> String
 #[tokio::test]
 async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
     let [aws, ..] = secrets();
-    let (store, id) = ask(gateway(7).await).await;
+    let (store, id) = ask(gateway("7d").await).await;
 
     let attempts: Vec<_> = (store.attempts(id).await.unwrap().into_iter())
         .map(|a| (a.provider.to_string(), a.status, a.error))
@@ -111,7 +111,7 @@ async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
 
 #[tokio::test]
 async fn without_bodies_the_attempts_are_kept() {
-    let (store, id) = ask(gateway(0).await).await;
+    let (store, id) = ask(gateway("0d").await).await;
     assert_eq!(store.attempts(id).await.unwrap().len(), 2);
     assert!(store.bodies(id).await.unwrap().is_empty());
 }

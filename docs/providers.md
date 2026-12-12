@@ -9,7 +9,7 @@ The code: [`dialect.rs`](../crates/upstream/src/dialect.rs) (what each provider 
 and how it spells requests), [`normalize.rs`](../crates/upstream/src/normalize.rs)
 (answers brought into the OpenAI shape) and [`emulate.rs`](../crates/core/src/emulate.rs)
 (missing features emulated). To see what a provider got and sent, byte for byte, click
-the request on the dashboard: slopfarm keeps the bodies for `keep_days_body` days.
+the request on the dashboard: slopfarm keeps the bodies for `keep_bodies`, 7 days by default.
 
 ## How a request reaches a provider
 

@@ -184,7 +184,7 @@ async fn setup(extra: &str) -> Setup<Mock> {
     let dir = temp_dir();
     std::fs::write(dir.join("upstream.key"), "k1").unwrap();
     let config = format!(
-        "[providers.mock]\nbase_url = \"{base}\"\napi_key_file = \"$DIR/upstream.key\"\ntimeout = 1\nidle_timeout = 1\n\
+        "[providers.mock]\nbase_url = \"{base}\"\napi_key_file = \"$DIR/upstream.key\"\ntimeout = \"1s\"\nidle_timeout = \"1s\"\n\
          [providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"\n\
          [aliases]\nfast = \"mock/ok\"\nresilient = [\"down/x\", \"mock/slow\", \"mock/busy\", \"mock/ok\"]\n\
          picky = [\"mock/invalid\", \"mock/ok\"]\n{extra}"

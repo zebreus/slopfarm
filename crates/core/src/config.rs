@@ -184,12 +184,15 @@ pub struct Budget {
 pub struct Database {
     /// The database file; defaults to `slopfarm.db` in the state directory.
     pub path: Option<PathBuf>,
-    /// How many days records are kept. Without it, records are kept forever. Budgets count
-    /// from them after a restart, so it is at least twice the longest budget window.
-    pub keep_days: Option<u32>,
-    /// How many days the bodies of requests and answers are kept, on both sides of
-    /// slopfarm, at most `keep_days`; 7 if not set, and 0 keeps none.
-    pub keep_days_body: Option<u32>,
+    /// How long records are kept, such as `90d`. Without it, records are kept forever.
+    /// Budgets count from them after a restart, so it is at least twice the longest budget
+    /// window.
+    #[serde(default, deserialize_with = "duration_of")]
+    pub keep: Option<Duration>,
+    /// How long the bodies of requests and answers are kept, on both sides of slopfarm, at
+    /// most `keep`; `7d` if not set, and `0d` keeps none.
+    #[serde(default, deserialize_with = "duration_of")]
+    pub keep_bodies: Option<Duration>,
     /// How many MB the kept bodies may take, deduplicated and compressed; 2000 if not
     /// set. Past it, the oldest go.
     pub body_limit_mb: Option<u64>,
@@ -211,12 +214,14 @@ pub struct Provider {
     /// `cf-aig-authorization` for Cloudflare or `x-portkey-api-key` for Portkey.
     #[serde(default)]
     pub secret_headers: BTreeMap<String, PathBuf>,
-    /// Seconds that a whole answer, or the start of a stream, may take; the client's 10
-    /// minutes if not set.
-    pub timeout: Option<u64>,
-    /// Seconds that a stream may be silent before it counts as stalled; the client's 5
-    /// minutes if not set.
-    pub idle_timeout: Option<u64>,
+    /// How long a whole answer, or the start of a stream, may take; the client's `10m` if
+    /// not set.
+    #[serde(default, deserialize_with = "duration_of")]
+    pub timeout: Option<Duration>,
+    /// How long a stream may be silent before it counts as stalled; the client's `5m` if
+    /// not set.
+    #[serde(default, deserialize_with = "duration_of")]
+    pub idle_timeout: Option<Duration>,
     /// How the provider speaks the API; detected from the base URL if not set.
     pub dialect: Option<slopfarm_upstream::Dialect>,
     /// Features the provider lacks, beyond what its dialect says.
@@ -270,9 +275,10 @@ pub struct Model {
     /// such as `["nsfw", "cyber"]`.
     #[serde(default)]
     pub uncensored: Vec<slopfarm_upstream::Uncensored>,
-    /// How many minutes its prompt cache likely keeps a prompt after the last one that
-    /// had it, in place of what slopfarm saw live of the model, or 10.
-    pub cache_minutes: Option<u64>,
+    /// How long its prompt cache likely keeps a prompt after the last one that had it, in
+    /// place of what slopfarm saw live of the model, or `10m`.
+    #[serde(default, deserialize_with = "duration_of")]
+    pub cache_life: Option<Duration>,
 }
 
 /// Factors for the costs of a provider's requests, such as 0.2 for a subscription key
@@ -419,16 +425,11 @@ impl Config {
 
     /// How long the journal keeps records and bodies, and how much room the bodies get.
     pub fn retention(&self) -> Retention {
-        let days = |days: u32| Duration::from_secs(u64::from(days) * 24 * 60 * 60);
-        let keep_days = self.database.keep_days;
+        let records = self.database.keep;
+        let bodies = (self.database.keep_bodies).unwrap_or(Duration::from_secs(7 * 24 * 60 * 60));
         Retention {
-            records: keep_days.map(days),
-            bodies: days(
-                self.database
-                    .keep_days_body
-                    .unwrap_or(7)
-                    .min(keep_days.unwrap_or(u32::MAX)),
-            ),
+            records,
+            bodies: records.map_or(bodies, |records| bodies.min(records)),
             body_limit: self.database.body_limit_mb.unwrap_or(2000) * 1_000_000,
         }
     }
@@ -486,6 +487,31 @@ pub(crate) fn instant(datetime: &toml::value::Datetime) -> Option<SystemTime> {
         _ => 0,
     };
     Some((moment - TimeDelta::minutes(offset.into())).into())
+}
+
+/// A duration as the configuration writes it: a whole number and a unit, `s`, `m`, `h`
+/// or `d`, such as `30s`, `10m`, `1h` or `7d`.
+pub(crate) fn duration(text: &str) -> Option<Duration> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
+        _ => return None,
+    };
+    number
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(seconds)
+        .map(Duration::from_secs)
+}
+
+/// A [`duration`] in the configuration.
+fn duration_of<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let wrong = || serde::de::Error::custom(format!("{text:?} is no duration such as 30s, 10m, 1h or 7d"));
+    duration(&text).map(Some).ok_or_else(wrong)
 }
 
 /// A URL that slopfarm reaches over plain HTTP, as it does an OTLP endpoint.
@@ -596,7 +622,7 @@ mod tests {
         );
         let ollama = &examples.providers["ollama"];
         assert_eq!(ollama.dialect(), slopfarm_upstream::Dialect::Ollama);
-        assert_eq!(ollama.models["qwen3.5:9b"].cache_minutes, Some(5));
+        assert_eq!(ollama.models["qwen3.5:9b"].cache_life, Some(Duration::from_secs(300)));
         let aa = examples.artificial_analysis.unwrap();
         assert_eq!(
             (aa.ratings.len(), aa.score_floor, aa.score_preference),
@@ -664,7 +690,7 @@ mod tests {
         };
         assert_eq!(config.retention(), retention);
         let config = Config::parse(
-            "[database]\npath = \"/x.db\"\nkeep_days = 2\nkeep_days_body = 0\nbody_limit_mb = 1\n\
+            "[database]\npath = \"/x.db\"\nkeep = \"2d\"\nkeep_bodies = \"0d\"\nbody_limit_mb = 1\n\
              [clients.a]\nkey_file = \"/k\"",
             Source::Builtin,
         )
@@ -678,8 +704,31 @@ mod tests {
         assert_eq!(config.retention(), retention);
         assert_eq!(config.key_file("a"), Path::new("/k"));
         // Bodies go with their records at the latest.
-        let config = Config::parse("[database]\nkeep_days = 2", Source::Builtin).unwrap();
+        let config = Config::parse("[database]\nkeep = \"2d\"", Source::Builtin).unwrap();
         assert_eq!(config.retention().bodies, 2 * day);
+    }
+
+    #[test]
+    fn durations_have_a_unit() {
+        assert_eq!(duration("30s"), Some(Duration::from_secs(30)));
+        assert_eq!(duration("10m"), Some(Duration::from_secs(600)));
+        assert_eq!(duration("1h"), Some(Duration::from_secs(3600)));
+        assert_eq!(duration("7d"), Some(Duration::from_secs(7 * 86_400)));
+        assert_eq!(duration("0d"), Some(Duration::ZERO));
+        for wrong in ["", "m", "1", "1 m", "1w", "-1m", "1.5h", "99999999999999999999d"] {
+            assert_eq!(duration(wrong), None, "{wrong}");
+        }
+        let error = Config::parse("[database]\nkeep = 90", Source::Builtin).unwrap_err();
+        assert!(error.to_string().contains("expected a string"), "{error}");
+        let error = Config::parse(
+            "[providers.p]\nbase_url = \"http://p\"\ntimeout = \"10 min\"",
+            Source::Builtin,
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains("\"10 min\" is no duration such as 30s, 10m, 1h or 7d"),
+            "{error}"
+        );
     }
 
     #[test]

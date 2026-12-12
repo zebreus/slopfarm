@@ -9,7 +9,7 @@ self:
       enable = true;
       credentials.alice = "${pkgs.writeText "alice-key" "alice-secret"}";
       settings = {
-        database.keep_days = 7;
+        database.keep = "7d";
         providers.nowhere.base_url = "http://127.0.0.1:9/v1";
         providers.elsewhere.base_url = "http://127.0.0.1:10/v1";
         aliases.fast = [

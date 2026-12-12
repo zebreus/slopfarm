@@ -43,7 +43,7 @@ in
       example = lib.literalExpression ''
         {
           listen = "127.0.0.1:8484";
-          database.keep_days = 90;
+          database.keep = "90d";
           providers.openrouter = {
             base_url = "https://openrouter.ai/api/v1";
             api_key_file = "/run/credentials/slopfarm.service/openrouter";

@@ -22,20 +22,6 @@ use crate::config::{self, INTERNAL, matches};
 use crate::journal::Store;
 use crate::lock;
 
-/// A window such as `30s`, `1m`, `10m`, `1h` or `1d`.
-fn window(text: &str) -> Option<Duration> {
-    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
-    let seconds = match unit {
-        "s" => 1,
-        "m" => 60,
-        "h" => 60 * 60,
-        "d" => 24 * 60 * 60,
-        _ => return None,
-    };
-    let number: u64 = number.parse().ok().filter(|&n| n > 0)?;
-    Some(Duration::from_secs(number * seconds))
-}
-
 /// Which name of a request a budget limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Layer {
@@ -237,10 +223,10 @@ impl Budgets {
         };
         // After a restart, they count what the journal keeps, from twice their longest
         // window back.
-        let needed = (2 * budgets.horizon()).as_secs().div_ceil(86_400);
-        match records {
-            Some(kept) if kept.as_secs() / 86_400 < needed => Err(format!(
-                "database: keep_days is below {needed}, twice the longest budget window, which budgets count back"
+        let longest = (budgets.ledgers.iter()).filter_map(|ledger| ledger.limits.last());
+        match (records, longest.max_by_key(|(_, window, _)| *window)) {
+            (Some(kept), Some((text, window, _))) if kept < 2 * *window => Err(format!(
+                "database: keep is below twice {text}, the longest budget window, which budgets count back"
             )),
             _ => Ok(budgets),
         }
@@ -332,11 +318,13 @@ impl Ledger {
         }
         let mut limits = limits
             .iter()
-            .map(|(text, &usd)| match window(text) {
-                Some(duration) if usd >= 0.0 => Ok((text.clone(), duration, usd)),
-                Some(_) => Err(format!("budget {pattern}: {usd} is no amount of USD")),
-                None => Err(format!("budget {pattern}: {text:?} is no window such as 1m, 10m or 1h")),
-            })
+            .map(
+                |(text, &usd)| match config::duration(text).filter(|window| !window.is_zero()) {
+                    Some(duration) if usd >= 0.0 => Ok((text.clone(), duration, usd)),
+                    Some(_) => Err(format!("budget {pattern}: {usd} is no amount of USD")),
+                    None => Err(format!("budget {pattern}: {text:?} is no window such as 1m, 10m or 1h")),
+                },
+            )
             .collect::<Result<Vec<_>, _>>()?;
         limits.sort_by_key(|(_, duration, _)| *duration);
         let throttle = match chars_per_second {
@@ -648,14 +636,9 @@ mod tests {
 
     #[test]
     fn windows() {
-        assert_eq!(window("30s"), Some(Duration::from_secs(30)));
-        assert_eq!(window("10m"), Some(Duration::from_secs(600)));
-        assert_eq!(window("1d"), Some(Duration::from_secs(86_400)));
-        for wrong in ["", "m", "0m", "1", "1 m", "1w", "-1m"] {
-            assert_eq!(window(wrong), None, "{wrong}");
-        }
         let wrong = |budget| downstream([("m", budget)]).is_err();
         assert!(wrong(budget(&[("1w", 1.0)], None)));
+        assert!(wrong(budget(&[("0m", 1.0)], None)), "a window takes some time");
         assert!(wrong(budget(&[("1m", 1.0)], Some(0.0))), "no pace");
         assert!(wrong(budget(&[], Some(10.0))), "no window");
         let clients = config::Budgets {
@@ -674,7 +657,7 @@ mod tests {
         let kept = |records| Budgets::new(&downstream, std::iter::empty(), records).map(|_| ());
         assert_eq!((kept(None), kept(days(60))), (Ok(()), Ok(())));
         let error = kept(days(59)).unwrap_err();
-        assert!(error.contains("below 60"), "{error}");
+        assert!(error.contains("below twice 30d"), "{error}");
         let share = |free_again| {
             let budgets = config::Budgets {
                 free_again: Some(free_again),
