@@ -10,17 +10,16 @@
 //! random. A model's chance falls with how far it is from the best value: what a request
 //! is expected to cost on it, as [`cost`](crate::cost) works it out, with 5 points of
 //! score worth twice the cost. The chance falls again with how far the model is from its
-//! provider's frontier of score and cost, and for chats grows towards a preferred score
-//! if one is set.
+//! provider's frontier of score and cost, and grows towards a preferred score if one is
+//! set, for chats alone so far.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
 //! Chats take at most 350,000 tokens of input, decisions as many as their models take, and
 //! requests go only to models that take their images, audio and files. Answers name the
-//! model the same
-//! whichever provider answers, and count against the budgets of the routing model and of
-//! the client what they cost; a free model's at its list price.
+//! model the same whichever provider answers, and count against the budgets of the routing
+//! model and of the client what they cost; a free model's at its list price.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -166,12 +165,6 @@ pub struct Candidate {
 impl Candidate {
     pub fn target(&self) -> String {
         format!("{}/{}", self.provider, self.model)
-    }
-
-    /// Whether a request's input likely counts at the price of cached input here: chats go
-    /// where their start is cached; nothing routes decisions by their cache.
-    pub fn cached(&self) -> bool {
-        self.endpoint == Feature::ChatCompletions
     }
 
     /// Whether a budget that counts what the routing model's answers are charged can count
@@ -443,7 +436,6 @@ fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Can
             effort: None,
             efforts: None,
             pricing: *pricing,
-            // Its answers take a few tokens, which count as none, as they do for budgets.
             answer: 0.0,
             score: scored.score,
             benchmark: scored.label.clone(),
@@ -649,13 +641,11 @@ pub(crate) struct Shared {
     pub(crate) benchmarks: Benchmarks,
     /// Ratings of models, by model name.
     pub(crate) ratings: BTreeMap<String, Rating>,
-    /// The score that the recommended option's chat models must have at least.
-    pub(crate) floor: f64,
-    /// A score that the routing models prefer for chats, if set.
-    pub(crate) preference: Option<f64>,
-    /// DecisionBench's scores of decision models, if it is configured, with the score that
-    /// the recommended option's decision models must have at least.
-    pub(crate) decisions: Option<(DecisionBench, f64)>,
+    /// How the routing models weigh Artificial Analysis's scores of chat models.
+    pub(crate) chats: Scoring,
+    /// DecisionBench's scores of decision models, if it is configured, with how the
+    /// routing models weigh them.
+    pub(crate) decisions: Option<(DecisionBench, Scoring)>,
     pub(crate) quotas: Arc<Quotas>,
     /// The model list of each provider.
     pub(crate) models: Arc<Lists<Vec<Model>>>,
@@ -707,13 +697,20 @@ pub struct RecommendedStatus {
     pub pools: Vec<Pool>,
 }
 
+/// How a routing model weighs the scores of an endpoint's benchmark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scoring {
+    /// The score that its candidates have at least.
+    pub floor: f64,
+    /// A score that the pick prefers, if set.
+    pub preference: Option<f64>,
+}
+
 /// The candidates of an endpoint.
 #[derive(Debug, Clone)]
 pub struct Pool {
     pub endpoint: Feature,
-    /// The score that its candidates have at least, and one that routing prefers, if set.
-    pub floor: f64,
-    pub preference: Option<f64>,
+    pub scoring: Scoring,
     /// The input tokens of the latest request to it, which the order is for.
     pub tokens: u64,
     /// Every candidate in the order that a request with that input tries them after the
@@ -761,22 +758,14 @@ impl Recommender {
         self.0.providers.iter().any(|p| *p.name == *provider)
     }
 
-    /// The score that its candidates for an endpoint must have at least; `None` for an
-    /// endpoint that it does not serve, such as decisions without DecisionBench.
-    fn floor(&self, endpoint: Feature) -> Option<f64> {
+    /// How it weighs the scores of an endpoint's candidates; `None` for an endpoint that
+    /// it does not serve, such as decisions without DecisionBench.
+    fn scoring(&self, endpoint: Feature) -> Option<Scoring> {
         match endpoint {
-            Feature::ChatCompletions => Some(self.0.shared.floor),
-            Feature::Decisions => self.0.shared.decisions.as_ref().map(|(_, floor)| *floor),
+            Feature::ChatCompletions => Some(self.0.shared.chats),
+            Feature::Decisions => self.0.shared.decisions.as_ref().map(|(_, scoring)| *scoring),
             _ => None,
         }
-    }
-
-    /// A score that routing prefers for an endpoint, if set: for chats alone.
-    fn preference(&self, endpoint: Feature) -> Option<f64> {
-        self.0
-            .shared
-            .preference
-            .filter(|_| endpoint == Feature::ChatCompletions)
     }
 
     /// Its entry in the model list of a client with a budget or without, with what a chat
@@ -820,9 +809,10 @@ impl Recommender {
                 .with_code("unsupported_feature")
                 .with_param(feature)
         };
-        let Some(floor) = self.floor(E::ENDPOINT) else {
+        let Some(scoring) = self.scoring(E::ENDPOINT) else {
             return Err(unsupported(E::ENDPOINT));
         };
+        let floor = scoring.floor;
         let (_, catalog) = self.catalog();
         let mut candidates: Vec<_> = (catalog.candidates(budgeted))
             .filter(|c| c.endpoint == E::ENDPOINT)
@@ -869,7 +859,7 @@ impl Recommender {
                 |c| self.usability(c, now),
                 |c| self.quote(c, tokens, now),
                 |c| self.0.shared.prefixes.cached(&c.target(), starts, now),
-                self.preference(E::ENDPOINT),
+                scoring.preference,
                 getrandom::u64().unwrap_or_default(),
             )
         };
@@ -901,15 +891,14 @@ impl Recommender {
         let now = SystemTime::now();
         let latest = lock(&self.0.latest).clone();
         let (prompts, written) = (self.0.shared.prefixes.prompts(now), self.0.shared.blobs.written());
-        let pool = |endpoint, floor| {
+        let pool = |endpoint, scoring: Scoring| {
             let tokens = latest.get(&endpoint).copied().unwrap_or_default();
             let ordered = order(
                 catalog.candidates.iter().filter(|c| c.endpoint == endpoint),
                 |c| self.usability(c, now),
                 |c| self.quote(c, tokens, now),
             );
-            let preference = self.preference(endpoint);
-            let chances = chances(&ordered, preference);
+            let chances = chances(&ordered, scoring.preference);
             let candidates = (ordered.into_iter().zip(chances)).map(
                 |(
                     Standing {
@@ -931,8 +920,7 @@ impl Recommender {
             );
             Pool {
                 endpoint,
-                floor,
-                preference,
+                scoring,
                 tokens,
                 candidates: candidates.collect(),
             }
@@ -941,7 +929,7 @@ impl Recommender {
             built,
             errors: self.errors(&catalog),
             pools: (ENDPOINTS.into_iter())
-                .filter_map(|endpoint| Some(pool(endpoint, self.floor(endpoint)?)))
+                .filter_map(|endpoint| Some(pool(endpoint, self.scoring(endpoint)?)))
                 .collect(),
         }
     }
@@ -989,7 +977,7 @@ impl Recommender {
     fn quote(&self, candidate: &Candidate, tokens: u64, now: SystemTime) -> Quote {
         let provider = self.provider(&candidate.provider);
         let windows = self.0.shared.quotas.windows(provider, &candidate.model);
-        (candidate.pricing).quote(tokens, candidate.cached(), candidate.answer, &windows, now)
+        (candidate.pricing).quote(tokens, candidate.answer, &windows, now)
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
@@ -1033,7 +1021,7 @@ impl Recommender {
         }));
         let decisions = async {
             match decisions {
-                Some((bench, floor)) => Some((bench.status().await, *floor)),
+                Some((bench, scoring)) => Some((bench.status().await, scoring.floor)),
                 None => None,
             }
         };
@@ -1061,7 +1049,7 @@ impl Recommender {
         let Shared {
             prices,
             ratings,
-            floor,
+            chats,
             budgets,
             store,
             ..
@@ -1094,7 +1082,7 @@ impl Recommender {
                 }
             })
             .collect();
-        let mut candidates = catalog(&benchmarks.models, ratings, *floor, &sellers);
+        let mut candidates = catalog(&benchmarks.models, ratings, chats.floor, &sellers);
         if let Some((scores, floor)) = &decisions {
             candidates.extend(deciders(&scores.models, *floor, &sellers));
         }
@@ -1106,7 +1094,7 @@ impl Recommender {
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
         let length = lengths(answers);
-        for candidate in candidates.iter_mut().filter(|c| c.endpoint == Feature::ChatCompletions) {
+        for candidate in &mut candidates {
             candidate.answer = length(&candidate.name);
         }
         let scored = by_model(&benchmarks.models);
@@ -1679,7 +1667,7 @@ mod tests {
         let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
         // What a request with `tokens` of input costs, on plans without reported limits.
-        let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, true, c.answer, &[], SystemTime::UNIX_EPOCH);
+        let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, c.answer, &[], SystemTime::UNIX_EPOCH);
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
         // What a target's provider has cached of the request, in tokens.
         let cold = |_: &Candidate| 0;
@@ -1858,7 +1846,7 @@ mod tests {
         month.starts_at = now.checked_sub(Duration::from_secs(99 * 60 * 60));
         month.resets_at = Some(now + Duration::from_secs(60 * 60));
         let month = [month];
-        let unused = |c: &Candidate| c.pricing.quote(0, true, c.answer, &month, now);
+        let unused = |c: &Candidate| c.pricing.quote(0, c.answer, &month, now);
         assert_eq!(
             chances_for(&two, &used_up, &unused, None),
             [
@@ -2015,7 +2003,7 @@ mod tests {
             ]
         );
         assert_eq!(candidates[0].name, "pplx-decider-v1-3");
-        assert!((candidates.iter()).all(|c| c.endpoint == Feature::Decisions && !c.cached()));
+        assert!((candidates.iter()).all(|c| c.endpoint == Feature::Decisions));
         assert!(!candidates[2].countable(), "no budget can count it");
     }
 }

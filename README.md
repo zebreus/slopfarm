@@ -538,10 +538,8 @@ as for Artificial Analysis, so that `perplexity/pplx-decider-v1.3:free` has the 
 `perplexity/pplx-decider-v1.3`. A model that it scores on some benchmarks only counts as
 unscored. slopfarm fetches the list at most every hour, and the database keeps it as
 fetched last. A pick among the decision models goes by score and cost as for chats, with
-5 points worth twice the cost and no preferred score; a decision's input counts at the
-price of input, since nothing routes decisions by what the providers' caches hold. Their
-answers count as none, since they hold a few tokens and decision models charge none for
-them at OpenRouter. A free one counts against budgets at the least price that a
+5 points worth twice the cost and no preferred score. Most decision models list no price
+of cached input, which then is that of input, and none of output. A free one counts against budgets at the least price that a
 provider asks for the same model, such as `perplexity/pplx-decider-v1.3:free` at that
 of `perplexity/pplx-decider-v1.3`. A decision goes only to the models that take its
 tokens, its images and its audio; one that the model declined, every question of it,
@@ -739,15 +737,14 @@ only for those it has none of, up to a minute; a list that cannot be fetched cou
 the one fetched last. Requests never wait for them. The dashboard shows each routing
 model: how much it is used, by the targets that answered, with their token shares, their
 speed, what the requests cost and what they counted against its budgets, and every
-candidate in the order for a request with the input of the latest: the effort and
-benchmark of its best setting, its prices of cached input and output, how long its
-answers are, what the request is expected to cost and on a plan the pace it counts at, the
-chance that a pick gets it, whether it can answer now, how many prompts it likely has
-cached that no later one went on from, and how many blobs of encrypted reasoning it wrote;
-and marks what each answers that most models refuse. The decision models have a table of
-their own, in the order for the latest decision: the input each takes, DecisionBench's
-name and score of it, the tokens it takes, its prices of input and output, what the decision is expected to cost, the chance that a
-pick gets it and whether it can answer now. The Providers card shows the routing
+candidate in the order for a request with the input of the latest: the input it takes,
+the effort and benchmark of its best setting, its score there and the tokens it gets, its
+prices of cached input and output, how long its answers are, what the request is expected
+to cost and on a plan the pace it counts at, the chance that a pick gets it, whether it
+can answer now, how many prompts it likely has cached that no later one went on from, and
+how many blobs of encrypted reasoning it wrote; and marks what each answers that most
+models refuse. The decision models have a table of the same columns, in the order for the
+latest decision, with DecisionBench's name and score of each. The Providers card shows the routing
 models of each provider, and marks those with `plan = true` or a `plan_price` (OpenCode
 Go's candidates count as on a plan without the mark) and what their models answer that
 most models refuse.

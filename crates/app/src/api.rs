@@ -204,8 +204,8 @@ pub struct CandidateRow {
     pub uncensored: Vec<String>,
     /// `free`, `plan` or `by use`.
     pub tier: String,
-    /// What a million tokens of input, cached for chats, and of output count against
-    /// budgets here, in USD.
+    /// What a million tokens of cached input and of output count against budgets here, in
+    /// USD.
     pub rates: Option<(f64, f64)>,
     /// The most tokens of input it gets.
     pub context: u64,

@@ -34,7 +34,7 @@ use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
 use crate::quota::{Limits, Quotas};
-use crate::recommend::{Recommender, RoutingModel, Shared};
+use crate::recommend::{Recommender, RoutingModel, Scoring, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
 use crate::tokens;
@@ -307,12 +307,17 @@ impl Gateway {
                 prices: prices.clone(),
                 benchmarks: Benchmarks::new(aa.base_url.as_deref(), aa.api_key_file.clone(), store.clone()).await,
                 ratings: aa.ratings.clone(),
-                floor: aa.score_floor,
-                preference: aa.score_preference,
+                chats: Scoring {
+                    floor: aa.score_floor,
+                    preference: aa.score_preference,
+                },
                 decisions: match &config.decision_bench {
                     Some(bench) => Some((
                         DecisionBench::new(bench.url.as_deref(), store.clone()).await,
-                        bench.score_floor,
+                        Scoring {
+                            floor: bench.score_floor,
+                            preference: None,
+                        },
                     )),
                     None => None,
                 },

@@ -989,7 +989,10 @@ async fn the_floor_and_the_preferred_score_are_set() {
     assert_eq!(json(response).await["model"], "small-model", "28 is over 25");
     // It serves chats alone, without DecisionBench.
     let pools = setup.router(RECOMMENDED).status().pools;
-    let chats: Vec<_> = pools.iter().map(|p| (p.endpoint, p.floor, p.preference)).collect();
+    let chats: Vec<_> = pools
+        .iter()
+        .map(|p| (p.endpoint, p.scoring.floor, p.scoring.preference))
+        .collect();
     assert_eq!(chats, [(Feature::ChatCompletions, 25.0, Some(45.0))]);
 }
 

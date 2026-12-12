@@ -126,14 +126,13 @@ impl Pricing {
         })
     }
 
-    /// What a request with `tokens` of input, at the price of cached input or not, and an
-    /// answer of `answer` tokens is expected to cost, with the windows that limit the target
-    /// as they stand `now`.
-    pub(crate) fn quote(&self, tokens: u64, cached: bool, answer: f64, windows: &[Window], now: SystemTime) -> Quote {
+    /// What a request with `tokens` of input at the price of cached input, since requests go
+    /// where their start is cached, and an answer of `answer` tokens is expected to cost,
+    /// with the windows that limit the target as they stand `now`.
+    pub(crate) fn quote(&self, tokens: u64, answer: f64, windows: &[Window], now: SystemTime) -> Quote {
         let power = (self.price.or(self.guess)).map_or(1.0, |price| power(price.input));
-        let input = |rates: Price| if cached { rates.cached() } else { rates.input };
         Quote {
-            usd: (self.rates()).map(|rates| (tokens as f64 * input(rates) + answer * rates.output) / 1e6),
+            usd: (self.rates()).map(|rates| (tokens as f64 * rates.cached() + answer * rates.output) / 1e6),
             pace: (self.tier() == Tier::Plan).then(|| pace(windows, now).powf(power)),
         }
     }
@@ -240,7 +239,7 @@ mod tests {
         let fast = [window(now, 30 * 24, 0.5, 0.7)];
         // 300,000 tokens at 0.2 USD a million and 1,000 at 10, a sixth of that on the plan,
         // at its pace of 5/3 to the power of 1.3 for a model at 2 USD: 1.94.
-        let quote = plan.quote(300_000, true, 1_000.0, &fast, now);
+        let quote = plan.quote(300_000, 1_000.0, &fast, now);
         let usd = (0.06 + 0.01) / 6.0;
         assert!((quote.usd.unwrap() - usd).abs() < 1e-12, "{quote:?}");
         assert!((quote.paced().unwrap() - usd * 1.9427).abs() < 1e-6, "{quote:?}");
@@ -253,18 +252,18 @@ mod tests {
             },
             ..plan
         };
-        let quote = usage.quote(300_000, true, 1_000.0, &fast, now);
+        let quote = usage.quote(300_000, 1_000.0, &fast, now);
         assert_eq!((usage.tier(), quote.pace), (Tier::Usage, None), "paid by use: no pace");
         assert!((quote.paced().unwrap() - 0.14).abs() < 1e-12, "{quote:?}");
         let reports = Pricing { reports: true, ..usage };
-        assert!((reports.quote(300_000, true, 1_000.0, &[], now).usd.unwrap() - 0.07).abs() < 1e-12);
+        assert!((reports.quote(300_000, 1_000.0, &[], now).usd.unwrap() - 0.07).abs() < 1e-12);
 
         let guessed = Pricing {
             price: None,
             guess: usage.price,
             ..usage
         };
-        assert_eq!(guessed.quote(300_000, true, 1_000.0, &[], now), quote, "at the guess");
+        assert_eq!(guessed.quote(300_000, 1_000.0, &[], now), quote, "at the guess");
         assert!(guessed.costless(), "which budgets never count");
     }
 
@@ -291,7 +290,7 @@ mod tests {
                 plan: true,
                 ..Pricing::default()
             };
-            plan.quote(1_000, true, 100.0, windows, now).pace.unwrap()
+            plan.quote(1_000, 100.0, windows, now).pace.unwrap()
         };
         for (through, used, cheap, dear) in [(0.99, 0.0, 0.5, 0.05), (0.0, 0.999, 2.0, 20.0)] {
             let month = [window(now, 30 * 24, through, used)];

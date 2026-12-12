@@ -427,7 +427,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     a { href: "https://www.decisionbench.lol/", "DecisionBench" }
                     " ("
                     a { href: "https://creativecommons.org/licenses/by/4.0/", "CC BY 4.0" }
-                    ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. A pick among them goes by score and cost as for chats, a decision's input at the price of input, since nothing routes decisions by their cache. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
+                    ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. A pick among them goes by score and cost as for chats; most decision models list no price of cached input, which then is that of input. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
                 }
                 "Candidates worked out {built}."
             }
@@ -448,10 +448,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
 /// The candidates of a routing model for one endpoint, in the order for its latest request.
 #[component]
 fn Candidates(pool: PoolView) -> Element {
-    let chats = pool.endpoint != "decisions";
-    let (title, latest, input, score) = match chats {
-        true => ("Chats", "chat", "cached input", "Index"),
-        false => ("Decisions", "decision", "input", "Score"),
+    let (title, latest) = match pool.endpoint.as_str() {
+        "decisions" => ("Decisions", "decision"),
+        _ => ("Chats", "chat"),
     };
     let usable = pool.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = pool.candidates.len();
@@ -465,30 +464,20 @@ fn Candidates(pool: PoolView) -> Element {
                     tr {
                         th { "Candidate" }
                         th { "Input" }
-                        if chats {
-                            th { "Effort" }
-                        }
+                        th { "Effort" }
                         th { "Benchmark" }
-                        th { class: "num", "{score}" }
-                        if !chats {
-                            th { class: "num", title: "tokens of input, as its model list or the configuration says", "Context" }
-                        }
+                        th { class: "num", "Score" }
+                        th { class: "num", title: "tokens of input that it gets", "Context" }
                         th { "Paid" }
-                        th { class: "num", title: "USD per million tokens of {input} / of output", "Price" }
-                        if chats {
-                            th { class: "num", title: "tokens, on average", "Answer" }
-                        }
+                        th { class: "num", title: "USD per million tokens of cached input / of output", "Price" }
+                        th { class: "num", title: "tokens, on average", "Answer" }
                         th { class: "num", "Expected" }
-                        if chats {
-                            th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" }
-                        }
+                        th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" }
                         th { class: "num", title: "that a pick gets it", "Chance" }
                         th { "Now" }
-                        if chats {
-                            th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" }
-                            th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" }
-                            th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" }
-                        }
+                        th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" }
+                        th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" }
+                        th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" }
                     }
                 }
                 tbody {
@@ -496,23 +485,15 @@ fn Candidates(pool: PoolView) -> Element {
                         tr { key: "{c.target}",
                             td { code { "{c.target}" } Uncensored { tags: c.uncensored } }
                             td { {c.input.join(", ")} }
-                            if chats {
-                                td { "{c.effort}" }
-                            }
+                            td { "{c.effort}" }
                             td { "{c.benchmark}" }
                             td { class: "num", "{c.score:.1}" }
-                            if !chats {
-                                td { class: "num", {count(c.context)} }
-                            }
+                            td { class: "num", {count(c.context)} }
                             td { "{c.tier}" }
                             td { class: "num", {c.rates.map_or("–".into(), |(input, output)| format!("{} / {}", price(input), price(output)))} }
-                            if chats {
-                                td { class: "num", {count(c.answer.round() as u64)} }
-                            }
+                            td { class: "num", {count(c.answer.round() as u64)} }
                             td { class: "num", {c.expected.map_or("–".into(), usd)} }
-                            if chats {
-                                td { class: "num", {c.pace.map_or("–".into(), |pace| format!("×{pace:.2}"))} }
-                            }
+                            td { class: "num", {c.pace.map_or("–".into(), |pace| format!("×{pace:.2}"))} }
                             td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }
                             td { class: "wraps",
                                 match c.unusable {
@@ -525,11 +506,9 @@ fn Candidates(pool: PoolView) -> Element {
                                     },
                                 }
                             }
-                            if chats {
-                                td { class: "num", "{c.cache_minutes} min" }
-                                td { class: "num", "{c.prompts}" }
-                                td { class: "num", "{c.blobs}" }
-                            }
+                            td { class: "num", "{c.cache_minutes} min" }
+                            td { class: "num", "{c.prompts}" }
+                            td { class: "num", "{c.blobs}" }
                         }
                     }
                 }

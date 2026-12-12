@@ -552,8 +552,8 @@ impl State {
             pools: (status.pools.into_iter())
                 .map(|pool| PoolView {
                     endpoint: pool.endpoint.to_string(),
-                    floor: pool.floor,
-                    preference: pool.preference,
+                    floor: pool.scoring.floor,
+                    preference: pool.scoring.preference,
                     tokens: pool.tokens,
                     candidates: pool.candidates.into_iter().map(|c| candidate_row(c, now)).collect(),
                 })
@@ -564,7 +564,6 @@ impl State {
 
 /// A candidate of a routing model for the dashboard.
 fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
-    let cached = c.candidate.cached();
     CandidateRow {
         target: c.candidate.target(),
         input: c.input.into_iter().map(Into::into).collect(),
@@ -578,7 +577,7 @@ fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
             Tier::Usage => "by use",
         }
         .into(),
-        rates: (c.candidate.pricing.rates()).map(|r| (if cached { r.cached() } else { r.input }, r.output)),
+        rates: (c.candidate.pricing.rates()).map(|r| (r.cached(), r.output)),
         context: c.candidate.context,
         answer: c.candidate.answer,
         expected: c.quote.usd,

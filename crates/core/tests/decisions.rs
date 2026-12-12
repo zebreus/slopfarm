@@ -231,7 +231,10 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
             (format!("router/{DECIDER}"), "Decider V1.3", 79.6),
         ]
     );
-    assert_eq!((decisions.endpoint, decisions.floor), (Feature::Decisions, 60.0));
+    assert_eq!(
+        (decisions.endpoint, decisions.scoring.floor),
+        (Feature::Decisions, 60.0)
+    );
 
     // About 5,000 tokens fit the free model alone, 10,000 none.
     let response = setup.decide(RECOMMENDED, "word ".repeat(5_000)).await;
