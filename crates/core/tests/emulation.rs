@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, chunk, chunks, json, serve, serve_images, sse, streamed_text, temp_dir, text};
+use common::{Seen, Setup, chunk, chunks, delta, json, serve, serve_images, sse, streamed_text, temp_dir, text};
 
 /// A provider that lacks the features named in `lacks` and rejects requests using them.
 #[derive(Clone, Default)]
@@ -22,10 +22,6 @@ struct Limited {
 fn rejection(feature: &str) -> Response {
     let error = json!({"error": {"message": format!("unsupported: {feature}"), "type": "invalid_request_error"}});
     (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
-}
-
-fn delta(delta: Value) -> Value {
-    chunk("m", json!([{"index": 0, "delta": delta}]))
 }
 
 impl Limited {

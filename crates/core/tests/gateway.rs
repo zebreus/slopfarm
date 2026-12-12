@@ -50,11 +50,8 @@ fn provider(seen: Seen) -> Router {
             "/v1/completions",
             // Streams one chunk, then nothing until the consumer gives up.
             post(|| async {
-                let first = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(Bytes::from(
-                    "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"text\":\"x\"}]}\n\n",
-                ))]);
-                let body = Body::from_stream(futures_util::StreamExt::chain(first, futures_util::stream::pending()));
-                ([(header::CONTENT_TYPE, "text/event-stream")], body)
+                let first = json!({"id": "1", "choices": [{"index": 0, "text": "x"}]});
+                common::stream_of(first, futures_util::stream::pending())
             }),
         )
 }

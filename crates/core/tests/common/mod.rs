@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
@@ -34,6 +34,28 @@ pub fn sse(events: impl IntoIterator<Item = impl Display>) -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], body + "data: [DONE]\n\n").into_response()
 }
 
+/// OpenCode Go with its `models` and its `usage`, where given, that answers with `chat`:
+/// its base URL.
+pub async fn go<H: axum::handler::Handler<T, ()>, T: 'static>(
+    models: Option<Value>,
+    usage: Option<Value>,
+    chat: H,
+) -> String {
+    use axum::routing::{get, post};
+    let mut router = Router::new().route("/inference/go/openai/v1/chat/completions", post(chat));
+    if let Some(models) = models {
+        router = router.route(
+            "/inference/go/openai/v1/models",
+            get(move || async move { axum::Json(models) }),
+        );
+    }
+    if let Some(usage) = usage {
+        router = router.route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }));
+    }
+    let served = serve(router).await;
+    format!("{}/inference/go/openai/v1", served.trim_end_matches("/v1"))
+}
+
 /// A provider's whole answer: `content` from `model`, and its `usage`, if not null.
 pub fn completion(model: impl serde::Serialize, content: &str, usage: Value) -> Response {
     let answer = json!({"id": "up", "object": "chat.completion", "created": 1, "model": model, "usage": usage,
@@ -41,9 +63,25 @@ pub fn completion(model: impl serde::Serialize, content: &str, usage: Value) -> 
     axum::Json(answer).into_response()
 }
 
+/// A stream of server-sent events that begins with `first` and goes on as `then` does: with
+/// an error, say, or with nothing ever.
+pub fn stream_of(
+    first: Value,
+    then: impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+) -> Response {
+    let first = futures_util::stream::iter([Ok(Bytes::from(format!("data: {first}\n\n")))]);
+    let body = Body::from_stream(futures_util::StreamExt::chain(first, then));
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+}
+
 /// A chunk of a provider's stream: `choices` from `model`.
 pub fn chunk(model: impl serde::Serialize, choices: Value) -> Value {
     json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": model, "choices": choices})
+}
+
+/// A chunk of a provider's stream with one choice: `delta` from `m`.
+pub fn delta(delta: Value) -> Value {
+    chunk("m", json!([{"index": 0, "delta": delta}]))
 }
 
 /// A provider's answer to a request, streamed if it asks for that: `content`, and its

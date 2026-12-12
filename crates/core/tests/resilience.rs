@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
-use common::{Setup, events, json, serve, sse, temp_dir, text};
+use common::{Setup, events, json, serve, sse, stream_of, temp_dir, text};
 
 /// The mock provider's state.
 #[derive(Clone, Default)]
@@ -27,18 +27,6 @@ struct Mock {
     next_id: Arc<AtomicU32>,
     /// The requests for the model that is slow only the first time.
     sluggish: Arc<AtomicU32>,
-}
-
-fn stream_of(
-    first: Value,
-    then: impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static,
-) -> Response {
-    let first = futures_util::stream::iter([Ok(Bytes::from(format!("data: {first}\n\n")))]);
-    (
-        [(header::CONTENT_TYPE, "text/event-stream")],
-        Body::from_stream(first.chain(then)),
-    )
-        .into_response()
 }
 
 fn delta(id: &str, index: u32, delta: Value) -> Value {

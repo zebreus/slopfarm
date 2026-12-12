@@ -386,7 +386,7 @@ async fn the_target_that_cools_down_soonest_is_tried() {
 /// An OpenCode Go account with 40% of its 5 hours used and its week used up if `spent`,
 /// and, if `listed`, a model list with two models that draw on the plan, a free one and
 /// an embedding model. Each model answers.
-fn go(spent: bool, listed: bool) -> Router {
+async fn go(spent: bool, listed: bool) -> String {
     let meter = |status: &str, percent: u32| json!({"status": status, "percent": percent, "resetsAt": "2027-01-01T00:00:00.000Z"});
     let week = if spent {
         meter("rate-limited", 100)
@@ -407,27 +407,16 @@ fn go(spent: bool, listed: bool) -> Router {
             json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}),
         )
     };
-    let limits = Router::new()
-        .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
-        .route("/inference/go/openai/v1/chat/completions", post(chat));
-    match listed {
-        true => limits.route(
-            "/inference/go/openai/v1/models",
-            get(move || async move { axum::Json(models) }),
-        ),
-        false => limits,
-    }
+    common::go(listed.then_some(models), Some(usage), chat).await
 }
 
 #[tokio::test]
 async fn opencode_go_shows_what_each_model_has_left() {
-    let account = |name: &str, base: String| {
-        let base = base.replace("/v1", "/inference/go/openai/v1");
-        format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n")
-    };
-    let config = account("go", serve(go(false, true)).await)
-        + &account("spent", serve(go(true, true)).await)
-        + &account("unlisted", serve(go(false, false)).await);
+    let account =
+        |name: &str, base: String| format!("[providers.{name}]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n");
+    let config = account("go", go(false, true).await)
+        + &account("spent", go(true, true).await)
+        + &account("unlisted", go(false, false).await);
     let setup = Setup::new((), temp_dir(), &config).await;
     let limits = setup.limits.status().await;
     let left: Vec<Vec<_>> = (limits.iter())

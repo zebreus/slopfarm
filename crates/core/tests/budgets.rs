@@ -6,17 +6,14 @@
 
 mod common;
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
-use futures_util::StreamExt;
+use axum::routing::post;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
@@ -98,13 +95,7 @@ async fn an_answer_without_a_cost_counts_at_the_price_of_the_model_list() {
             json!({"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000}),
         )
     };
-    let go = Router::new()
-        .route(
-            "/inference/go/openai/v1/models",
-            get(move || async move { axum::Json(models) }),
-        )
-        .route("/inference/go/openai/v1/chat/completions", post(chat));
-    let base = serve(go).await.replace("/v1", "/inference/go/openai/v1");
+    let base = common::go(Some(models), None, chat).await;
     let config = format!("[providers.go]\nbase_url = \"{base}\"\ndialect = \"opencode\"\n");
     let setup = Setup::new((), temp_dir(), &config).await;
     assert_eq!(setup.complete("go/kimi-k3.1-pro", false).await.status(), StatusCode::OK);
@@ -487,11 +478,9 @@ async fn streamed_copies_that_finished_count_when_another_fails() {
         );
         let error = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            Ok::<_, Infallible>("data: {\"error\": {\"message\": \"overloaded\"}}\n\n".to_owned())
+            Ok("data: {\"error\": {\"message\": \"overloaded\"}}\n\n".into())
         };
-        let start = futures_util::stream::iter([Ok(format!("data: {start}\n\n"))]);
-        let body = Body::from_stream(start.chain(futures_util::stream::once(error)));
-        ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
+        common::stream_of(start, futures_util::stream::once(error))
     };
     let base = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
     // The second provider streams also when the consumer does not.

@@ -86,15 +86,7 @@ async fn go(name: &'static str, used_up: bool, month: u32, seen: Seen) -> String
         seen.lock().unwrap().push((name, body));
         answer
     };
-    let router = Router::new()
-        .route(
-            "/inference/go/openai/v1/models",
-            get(move || async move { axum::Json(models) }),
-        )
-        .route("/inference/go/v1/usage", get(move || async move { axum::Json(usage) }))
-        .route("/inference/go/openai/v1/chat/completions", post(chat));
-    let served = serve(router).await;
-    format!("{}/inference/go/openai/v1", served.trim_end_matches("/v1"))
+    common::go(Some(models), Some(usage), chat).await
 }
 
 /// OpenRouter with Kimi paid by use, and a free model that takes images if `free`.

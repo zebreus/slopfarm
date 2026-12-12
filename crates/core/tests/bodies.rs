@@ -10,7 +10,7 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use slopfarm_core::{Place, Store};
 
-use common::{Setup, chunk, secrets, serve, sse, temp_dir};
+use common::{Setup, delta, secrets, serve, sse, temp_dir};
 
 /// A gateway with an alias whose first provider is down and whose second streams the
 /// text of the last message back.
@@ -26,7 +26,6 @@ async fn gateway(keep_days_body: u32) -> Setup<()> {
         "/v1/chat/completions",
         post(|axum::Json(body): axum::Json<Value>| async move {
             let text = body["messages"][0]["content"].clone();
-            let delta = |delta: Value| chunk("m", json!([{"index": 0, "delta": delta}]));
             sse([delta(json!({"content": text})), delta(json!({}))])
         }),
     );
