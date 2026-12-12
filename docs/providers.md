@@ -91,6 +91,12 @@ A request with images, audio or files then goes only to the models that take the
 alias leaves out the others before it tries any; without a model left, or for a model
 named directly, the answer is `400` with `code: "unsupported_feature"`.
 
+A provider may still turn such input away. An error from any provider that holds
+`support image input`, `support input audio` or `balance for audio`, in any case, as
+[OpenRouter's](#openrouter--parameters-streaming-errors) do, counts as the model lacking
+images or audio: an alias or a routing model tries its next target, and that target does
+not cool down.
+
 ## Features
 
 The names that `lacks`, `supports` and `unsupported_feature` errors use: `streaming`,
@@ -714,9 +720,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   2026-12-06: defaults differ by model, such as `medium` for GPT-6.2 Sol, `high` for
   Claude Fable 5.2 and `max` for Kimi K3.1 Pro.
 - An image or audio part for a model that takes none gets 404 `No endpoints found that
-  support image input`, or `input audio` (seen live on 2026-12-09). slopfarm counts it as
-  a feature the model lacks: no cooldown, and an alias tries its next target. The list
-  says so first, unless it is out of date.
+  support image input`, or `input audio` (seen live on 2026-12-09); the list says so
+  first, unless it is out of date. Audio also needs a key whose limit leaves at least
+  0.50 USD, for free models too, else 402 `This request requires at least $0.50 in
+  balance for audio` (seen live on 2026-12-12). Both count as a feature the model lacks
+  ([When a feature counts as lacking](#when-a-feature-counts-as-lacking)).
 - [PDFs](https://openrouter.ai/docs/guides/overview/multimodal/pdfs) work with every
   model: for one without file input, OpenRouter parses them, by default with Mistral OCR
   at 2 USD per 1,000 pages. slopfarm sends files only to models whose list names `file`.
@@ -759,7 +767,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `application/pdf`: it refuses or emulates a forced tool choice for such a model, and
   sends images, audio and files only to the models that take them. Seen live on
   2026-12-09: DeepSeek V4 Pro, whose list names only text, got an image anyway and tried
-  to decode its base64 by hand, for minutes.
+  to decode its base64 by hand, for minutes. Gemini 4 Argon and MiMo v2.6 Flash, whose
+  lists name audio, took a WAV file as an `input_audio` part (seen live on 2026-12-12).
 - No web search through the API, seen live on 2026-12-09. Models that answer chat
   completions natively, such as DeepSeek V4.1 Flash, ignore `web_search_options`; the
   others get 400 (`cannot be represented by openai-responses`). Hosted search tools get

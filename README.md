@@ -746,7 +746,7 @@ without a restart; other changes need one.
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |
 | No provider can search the web for a request with `web_search_options` | 503 with `code: "web_search_unavailable"`, naming why each could not, and a `Retry-After` where slopfarm knows when one can again. |
-| A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. |
+| A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. A provider that turns images or audio away in an error (see `docs/providers.md`, "When a feature counts as lacking") counts the same: the next target, and no cooldown. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
 | A request carries encrypted reasoning that another target wrote, or that slopfarm did not deliver | slopfarm leaves the blob out for that target, which would refuse the request with 400 or ignore it. The target that wrote a blob gets it back. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |

@@ -6,6 +6,8 @@ use regex::Regex;
 use serde_json::Value;
 use slopfarm_types::{ErrorBody, FinishReason, Reported};
 
+use crate::Feature;
+
 /// Why a request to an upstream endpoint failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -49,7 +51,7 @@ pub enum Error {
     /// The request uses a feature that the endpoint lacks: nothing was sent, or the
     /// endpoint refused it for that.
     #[error("the upstream endpoint does not support {0}")]
-    Unsupported(crate::Feature),
+    Unsupported(Feature),
 }
 
 /// An error with all its sources.
@@ -123,9 +125,28 @@ fn too_long(body: &[u8]) -> bool {
     holds(body, &TOO_LONG)
 }
 
-/// The error that a body says: a refusal of what the request asks or of an input too
-/// long, else `other` with the body.
+/// Words with which providers say that a model, or the key for it, takes none of an
+/// input, with the feature it lacks. docs/providers.md ("When a feature counts as
+/// lacking") names where each comes from.
+const LACKING: [(&str, Feature); 3] = [
+    ("support image input", Feature::Images),
+    ("support input audio", Feature::AudioInput),
+    ("balance for audio", Feature::AudioInput),
+];
+
+/// The feature that an error body says a model, or the key for it, lacks, in any of the
+/// ways of [`LACKING`], anywhere in the body, as for refusals.
+fn lacking(body: &[u8]) -> Option<Feature> {
+    let body = String::from_utf8_lossy(body).to_lowercase();
+    (LACKING.iter()).find_map(|&(words, feature)| body.contains(words).then_some(feature))
+}
+
+/// The error that a body says: a feature that the model, or the key for it, lacks, a
+/// refusal of what the request asks, or of an input too long; else `other` with the body.
 pub(crate) fn refusal_or(data: &[u8], body: ErrorBody, other: impl FnOnce(Box<ErrorBody>) -> Error) -> Error {
+    if let Some(feature) = lacking(data) {
+        return Error::Unsupported(feature);
+    }
     let body = Box::new(body);
     if censored(data) {
         Error::Censored(body)
@@ -527,6 +548,31 @@ mod tests {
             assert!(!censored(body), "{}", String::from_utf8_lossy(body));
         }
         assert!(matches!(reported(others[0]), Error::Reported(_)));
+    }
+
+    #[test]
+    fn what_a_model_or_its_key_lacks_is_told_by_its_words() {
+        let lacks = |body: &[u8]| match refusal_or(body, error_body(body), Error::Reported) {
+            Error::Unsupported(feature) => Some(feature),
+            _ => None,
+        };
+        // Seen live: OpenRouter's 404s on 2026-12-09, and on 2026-12-12 its 402 for audio
+        // to a free model with a key whose limit left less than 0.50 USD.
+        let image = br#"{"error":{"message":"No endpoints found that support image input","code":404}}"#;
+        let audio = br#"{"error":{"message":"No endpoints found that support input audio","code":404}}"#;
+        let balance = br#"{"error":{"message":"This request requires at least $0.50 in balance for audio. To increase, visit https://openrouter.ai/workspaces/default/keys/k1 and adjust the key's total limit","code":402,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
+        assert_eq!(lacks(image), Some(Feature::Images));
+        assert_eq!(lacks(audio), Some(Feature::AudioInput));
+        assert_eq!(lacks(balance), Some(Feature::AudioInput));
+        // A model that is gone, and a key without credit for anything.
+        assert_eq!(
+            lacks(br#"{"error":{"message":"No endpoints found for x/y.","code":404}}"#),
+            None
+        );
+        assert_eq!(
+            lacks(br#"{"error":{"message":"Insufficient credits","code":402}}"#),
+            None
+        );
     }
 
     #[test]

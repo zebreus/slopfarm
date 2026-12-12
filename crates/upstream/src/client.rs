@@ -434,9 +434,6 @@ impl Client {
         let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
         track.record(&bytes);
         let mut body = error_body(&bytes);
-        if let Some(feature) = self.dialect.lacking(status, &body.message) {
-            return Err(Error::Unsupported(feature));
-        }
         if body.message.is_empty() {
             body.message = status.to_string();
         }

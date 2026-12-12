@@ -55,11 +55,17 @@ fn openrouter(seen: Seen, lists: Arc<AtomicUsize>) -> Router {
         .route("/v1/chat/completions", post(chat))
 }
 
-/// A provider of the plain dialect whose list names only its models.
+/// A provider of the plain dialect whose list names only its models. Its `poor` turns
+/// audio away as OpenRouter does for a key with too little left of its limit.
 fn plain(seen: Seen) -> Router {
-    let list = json!({"object": "list", "data": [{"id": "pro", "object": "model"}, {"id": "core", "object": "model"}]});
+    let list = json!({"object": "list", "data": [{"id": "pro", "object": "model"}, {"id": "core", "object": "model"},
+        {"id": "poor", "object": "model"}]});
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         let model = body["model"].as_str().unwrap().to_owned();
+        if model == "poor" && body["messages"].to_string().contains("input_audio") {
+            let error = json!({"error": {"message": "This request requires at least $0.50 in balance for audio.", "code": 402}});
+            return (StatusCode::PAYMENT_REQUIRED, axum::Json(error)).into_response();
+        }
         seen.lock().unwrap().push(format!("plain/{model}"));
         completion(&model, "ok", Value::Null)
     };
@@ -87,6 +93,7 @@ async fn setup() -> Setup<Seen> {
         look = ["router/lab/text", "router/lab/vision"]
         blind = ["router/lab/text", "plain/pro"]
         stale = ["router/lab/stale", "router/lab/vision"]
+        hear = ["plain/poor", "plain/core"]
         "r/*" = "router/*"
         "#
     );
@@ -97,6 +104,12 @@ async fn setup() -> Setup<Seen> {
 fn image() -> Value {
     json!([{"type": "text", "text": "What is this?"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}])
+}
+
+/// A message with a recording.
+fn audio() -> Value {
+    json!([{"type": "text", "text": "What is said?"},
+        {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}])
 }
 
 async fn ask(setup: &Setup<Seen>, model: &str, content: Value) -> Response {
@@ -178,6 +191,21 @@ async fn a_model_that_turns_images_away_is_skipped_without_a_cooldown() {
     assert_eq!(
         (error["code"].as_str(), error["param"].as_str()),
         (Some("unsupported_feature"), Some("images"))
+    );
+    assert_eq!(journaled(setup).await, [(200, 2), (200, 1), (400, 1)]);
+}
+
+#[tokio::test]
+async fn any_provider_that_turns_audio_away_is_skipped_without_a_cooldown() {
+    let setup = setup().await;
+    assert_eq!(ask(&setup, "hear", audio()).await.status(), StatusCode::OK);
+    // It answers text at once: it does not cool down for every chat.
+    assert_eq!(ask(&setup, "hear", "hi".into()).await.status(), StatusCode::OK);
+    assert_eq!(answered(&setup), ["plain/core", "plain/poor"]);
+    let error = json(ask(&setup, "plain/poor", audio()).await).await["error"].clone();
+    assert_eq!(
+        (error["code"].as_str(), error["param"].as_str()),
+        (Some("unsupported_feature"), Some("audio_input"))
     );
     assert_eq!(journaled(setup).await, [(200, 2), (200, 1), (400, 1)]);
 }
