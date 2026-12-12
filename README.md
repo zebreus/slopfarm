@@ -539,15 +539,18 @@ as for Artificial Analysis, so that `perplexity/pplx-decider-v1.3:free` has the 
 unscored. slopfarm fetches the list at most every hour, and the database keeps it as
 fetched last. A pick among the decision models goes by score and cost as for chats, with
 5 points worth twice the cost and no preferred score. Most decision models list no price
-of cached input, which then is that of input, and none of output. A free one counts against budgets at the least price that a
-provider asks for the same model, such as `perplexity/pplx-decider-v1.3:free` at that
-of `perplexity/pplx-decider-v1.3`. A decision goes only to the models that take its
-tokens, its images and its audio; one that the model declined, every question of it,
-goes to the next. The answer names the model the same at every provider, such as
-`pplx-decider-v1-3`, and its usage counts the routing model's tokens of the request, with
-no output tokens, since the answers hold no text. The model list says that the routing
-model answers `text` and `decisions` in `architecture.output_modalities`; its
-`input_modalities` and `context_length` are those of chats.
+of cached input, which then is that of input, and none of output. A free one counts
+against budgets at the least price that a provider asks for the same model, such as
+`perplexity/pplx-decider-v1.3:free` at that of `perplexity/pplx-decider-v1.3`. A decision
+takes at most 100,000 tokens of input, as slopfarm counts them, and goes only to the
+models that take its tokens, its images and its audio; one that the model declined,
+every question of it, goes to the next. The answer names the model the same at every
+provider, such as `pplx-decider-v1-3`, and its usage counts the routing model's tokens of
+the request, with no output tokens, since the answers hold no text. The model list says
+that the routing model answers `text` and `decisions` in `architecture.output_modalities`;
+its `input_modalities` and `context_length` are those of chats, and
+`decision_context_length`, a field of slopfarm's own, is the most tokens that a decision
+may take: 100,000, or less if no decision model takes as many.
 
 ```toml
 [decision_bench]

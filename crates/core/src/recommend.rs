@@ -16,8 +16,9 @@
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
-//! Chats take at most 350,000 tokens of input, decisions as many as their models take, and
-//! requests go only to models that take their images, audio and files. Answers name the
+//! Chats take at most 350,000 tokens of input, decisions at most 100,000 and only as many
+//! as their models take, and requests go only to models that take their images, audio and
+//! files. Answers name the
 //! model the same whichever provider answers, and count against the budgets of the routing
 //! model and of the client what they cost; a free model's at its list price.
 
@@ -67,9 +68,12 @@ impl RoutingModel {
     }
 }
 
-/// The most tokens of input a request may take; models must be known to take at least as
-/// many.
-const MAX_INPUT_TOKENS: u64 = 350_000;
+/// The most tokens of input a chat may take; chat models must be known to take at least
+/// as many.
+const MAX_CHAT_TOKENS: u64 = 350_000;
+/// The most tokens of input a decision may take, which goes only to the decision models
+/// known to take its tokens.
+const MAX_DECISION_TOKENS: u64 = 100_000;
 /// What few models give, or what means something else at each model, such as biases of
 /// tokens by their IDs: routing models take none of it.
 const RARE: [Feature; 6] = [
@@ -126,7 +130,7 @@ pub struct Candidate {
     pub endpoint: Feature,
     /// The most tokens of input that it gets: a chat model the 350,000 of every chat model,
     /// so that a conversation can go on with any of them; a decision model as many as it
-    /// takes.
+    /// takes, up to the 100,000 of a decision.
     pub context: u64,
     /// The effort its best setting runs at, or its rating's, sent unless the consumer asks
     /// for one; `None` for the model's default, which sends none.
@@ -327,7 +331,7 @@ fn catalog(
             // A model whose context neither its list nor the configuration states may take
             // less, and the provider's error would reach the consumer. One that takes no
             // chats is none either.
-            if offer.context.is_none_or(|context| context < MAX_INPUT_TOKENS)
+            if offer.context.is_none_or(|context| context < MAX_CHAT_TOKENS)
                 || offer.lacks.contains(&Feature::ChatCompletions)
             {
                 continue;
@@ -384,7 +388,7 @@ impl Seller {
             provider: self.provider.clone(),
             model: offer.model.clone(),
             endpoint: Feature::ChatCompletions,
-            context: MAX_INPUT_TOKENS,
+            context: MAX_CHAT_TOKENS,
             effort,
             efforts: offer.efforts.clone(),
             pricing,
@@ -432,7 +436,7 @@ fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Can
             provider: provider.clone(),
             model: offer.model.clone(),
             endpoint: Feature::Decisions,
-            context: offer.context?,
+            context: offer.context?.min(MAX_DECISION_TOKENS),
             effort: None,
             efforts: None,
             pricing: *pricing,
@@ -769,13 +773,18 @@ impl Recommender {
     }
 
     /// Its entry in the model list of a client with a budget or without, with what a chat
-    /// takes: the tokens, and the media that some of the client's chat candidates take; and
-    /// what it answers, as OpenRouter's list names it: `text` for chats, `decisions`.
+    /// takes: the tokens, and the media that some of the client's chat candidates take; the
+    /// most tokens that its decision models take, in a field of slopfarm's own; and what it
+    /// answers, as OpenRouter's list names it: `text` for chats, `decisions`.
     pub(crate) fn listed(&self, budgeted: bool) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
-        model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
+        model.extra.insert("context_length".into(), MAX_CHAT_TOKENS.into());
         let (_, catalog) = self.catalog();
         let candidates: Vec<_> = catalog.candidates(budgeted).collect();
+        let decisions = candidates.iter().filter(|c| c.endpoint == Feature::Decisions);
+        if let Some(most) = decisions.map(|c| c.context).max() {
+            model.extra.insert("decision_context_length".into(), most.into());
+        }
         let chats = candidates.iter().filter(|c| c.endpoint == Feature::ChatCompletions);
         advertise(&mut model, &chats.map(|c| self.capabilities(c)).collect::<Vec<_>>());
         let answers = (ENDPOINTS.into_iter())
@@ -827,7 +836,7 @@ impl Recommender {
                 Feature::Decisions => {
                     format!("takes decisions, scores at least {floor} at DecisionBench and states its context")
                 }
-                _ => format!("has a score of at least {floor} and takes {MAX_INPUT_TOKENS} tokens"),
+                _ => format!("has a score of at least {floor} and takes {MAX_CHAT_TOKENS} tokens"),
             };
             let message = format!("no model for {name} {which}.{left_out} {errors}");
             return Err(
@@ -1966,8 +1975,9 @@ mod tests {
                 )
             })
             .collect();
-        // Joey scores less than the floor, and Span's context is unknown. A free one counts
-        // at the least price of the same model; one without is free only.
+        // Joey scores less than the floor, and Span's context is unknown. A model gets at
+        // most the 100,000 tokens of a decision. A free one counts at the least price of the
+        // same model; one without is free only.
         let target = |model: &str| model.to_owned();
         assert_eq!(
             seen,
@@ -1976,14 +1986,14 @@ mod tests {
                     target("router/perplexity/pplx-decider-v1.3:free"),
                     "Decider V1.3",
                     79.6,
-                    262_144,
+                    100_000,
                     Some(0.01)
                 ),
                 (
                     target("router/perplexity/pplx-decider-v1.3"),
                     "Decider V1.3",
                     79.6,
-                    262_144,
+                    100_000,
                     None
                 ),
                 (
@@ -1997,7 +2007,7 @@ mod tests {
                     target("other/perplexity/pplx-decider-v1.3"),
                     "Decider V1.3",
                     79.6,
-                    131_072,
+                    100_000,
                     None
                 ),
             ]

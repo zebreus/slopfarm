@@ -427,7 +427,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     a { href: "https://www.decisionbench.lol/", "DecisionBench" }
                     " ("
                     a { href: "https://creativecommons.org/licenses/by/4.0/", "CC BY 4.0" }
-                    ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. A pick among them goes by score and cost as for chats; most decision models list no price of cached input, which then is that of input. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
+                    ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states. A decision takes at most 100,000 tokens of input, and goes only to the models that take its tokens, its images and its audio. A pick among them goes by score and cost as for chats; most decision models list no price of cached input, which then is that of input. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
                 }
                 "Candidates worked out {built}."
             }

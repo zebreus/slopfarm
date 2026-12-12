@@ -239,8 +239,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # 4.0): every decision model of OpenRouter takes its seven benchmarks, for an overall
 # score from 0 to 100. With them, the routing model takes decisions: it sends each to one
 # of the decision models that DecisionBench scores at least `score_floor`, by their names
-# at OpenRouter, of those whose context the model list or the configuration states, and
-# picks as for chats, by score and cost. The list is fetched at most every hour; the
+# at OpenRouter, of those whose context the model list or the configuration states and
+# takes the decision, and picks as for chats, by score and cost. A decision takes at most
+# 100,000 tokens. The list is fetched at most every hour; the
 # database keeps it as fetched last.
 # [decision_bench]
 # url = "https://www.decisionbench.lol/leaderboard.json"  # default

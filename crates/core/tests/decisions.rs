@@ -38,7 +38,8 @@ fn openrouter(seen: Seen) -> Router {
                 "architecture": {"input_modalities": input, "output_modalities": ["decisions"]}})
             };
             data.extend([
-                decider(DECIDER, "0", 8_192, &["text", "image"]),
+                // It takes more tokens than the routing model gives a decision.
+                decider(DECIDER, "0", 262_144, &["text", "image"]),
                 decider(PAID, "0.00000002", 4_096, &["text"]),
                 // No routing model knows how many tokens it takes.
                 decider("liquid/d1.2", "0.00000002", 0, &["text", "image"]),
@@ -236,17 +237,20 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
         (Feature::Decisions, 60.0)
     );
 
-    // About 5,000 tokens fit the free model alone, 10,000 none.
+    // About 5,000 tokens fit the free model alone, and over 100,000 the routing model,
+    // although the free model takes them.
     let response = setup.decide(RECOMMENDED, "word ".repeat(5_000)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(setup.sent()[1], DECIDER);
-    let response = setup.decide(RECOMMENDED, "word ".repeat(10_000)).await;
+    let response = setup.decide(RECOMMENDED, "word ".repeat(100_000)).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error = &json(response).await["error"];
     assert_eq!(
         (&error["code"], &error["param"]),
         (&json!("context_length_exceeded"), &json!("state"))
     );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.ends_with("takes at most 100000"), "{message}");
     let audio = json!([{"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}]);
     let response = setup.decide(RECOMMENDED, audio).await;
     let error = &json(response).await["error"];
@@ -263,7 +267,8 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
     assert_eq!(chat.status(), StatusCode::OK);
     assert_eq!(setup.sent()[3], "lab/chat");
 
-    // The model list says that it answers both, and takes the media of chats.
+    // The model list says that it answers both, and takes the media and tokens of chats,
+    // and the tokens of decisions in a field of its own.
     let models = setup.models(None).await;
     let listed = models.iter().find(|m| m["id"] == RECOMMENDED).unwrap();
     assert_eq!(
@@ -271,6 +276,10 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
         json!(["text", "decisions"])
     );
     assert_eq!(listed["architecture"]["input_modalities"], json!(["text"]));
+    assert_eq!(
+        (&listed["context_length"], &listed["decision_context_length"]),
+        (&json!(350_000), &json!(100_000))
+    );
 }
 
 #[tokio::test]
@@ -319,6 +328,7 @@ async fn without_decisionbench_the_routing_model_takes_no_decisions() {
     let models = setup.models(None).await;
     let listed = models.iter().find(|m| m["id"] == RECOMMENDED).unwrap();
     assert_eq!(listed["architecture"]["output_modalities"], json!(["text"]));
+    assert_eq!(listed.get("decision_context_length"), None);
     let pools = setup.router(RECOMMENDED).status().pools;
     let endpoints: Vec<_> = pools.iter().map(|p| p.endpoint).collect();
     assert_eq!(endpoints, [Feature::ChatCompletions]);

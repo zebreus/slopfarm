@@ -151,7 +151,13 @@ as it came.
 
 The routing model picks among the decision models that DecisionBench scores at least a
 floor and whose context their list or the configuration states (see the README).
-OpenRouter lists a context of 0 for some, which counts as unknown. DecisionBench names
+OpenRouter lists a context of 0 for some, which counts as unknown. TypeSafe's model list
+names no context: its [models page](https://docs.typesafe.ai/models.md) alone states
+64k tokens a request and 32k a question, so Jev's context goes in the configuration, and
+slopfarm counts a decision against the request's limit alone. TypeSafe calls a request
+that is too long `max_tokens_exceeded` without showing the body
+([errors](https://docs.typesafe.ai/api/errors.md)); slopfarm does not take it for an
+input too long, as other providers use the words for output. DecisionBench names
 the models by OpenRouter's IDs; TypeSafe names Jev `jev-1.14.0` and `jev-latest`, which
 match none of them. Seen live at OpenRouter on 2026-12-12:
 
