@@ -39,8 +39,6 @@ const PHOTOS: &[(&str, &[u8])] = &[
     ("field.webp", include_bytes!("farm/field.webp")),
     // https://unsplash.com/photos/okh4GVtiJDU by Skön Communication
     ("crate.webp", include_bytes!("farm/crate.webp")),
-    // https://unsplash.com/photos/_8bnn1GqX70 by Eiliv Aceron
-    ("milk.webp", include_bytes!("farm/milk.webp")),
     // https://unsplash.com/photos/0RmLXMMEJKo by Empreinte
     ("tomatoes.webp", include_bytes!("farm/tomatoes.webp")),
     // https://unsplash.com/photos/s0gtfR62Tic by Ashy Anderson

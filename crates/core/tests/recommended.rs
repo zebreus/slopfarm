@@ -1,6 +1,5 @@
-//! The routing models `slopfarm/recommended-option` and
-//! `slopfarm/dangerously-skip-refusals`, against a mock Artificial Analysis, two mock
-//! OpenCode Go accounts, a mock OpenRouter and mock providers of the plain dialect.
+//! The routing model `slopfarm/recommended-option`, against a mock Artificial Analysis,
+//! two mock OpenCode Go accounts, a mock OpenRouter and mock providers of the plain dialect.
 
 mod common;
 
@@ -22,7 +21,6 @@ use common::{
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
 
 const RECOMMENDED: &str = "slopfarm/recommended-option";
-const SKIP_REFUSALS: &str = "slopfarm/dangerously-skip-refusals";
 /// The recommended option on a budget of 100 USD a day.
 const BUDGET: &str = "[budgets.downstream]\n\"slopfarm/recommended-option\" = { \"1d\" = 100 }";
 
@@ -136,46 +134,14 @@ fn plain_provider(name: &'static str, models: &[&str], seen: Seen, lists: Arc<At
         .route("/v1/chat/completions", post(chat))
 }
 
-/// A gateway with both routing models and with `more` settings: Go's account for the
-/// recommended option; for the other, a provider on a plan with Ablitron's models, both
-/// rated like GLM-5.3, whose list states no contexts, and the configuration Pro's alone;
-/// and one paid by use in neither, whose model list fetches are counted.
-async fn routing_models(more: &str) -> (Setup<Seen>, Arc<AtomicUsize>) {
+/// A gateway with Go's account in the routing model, and `more` settings of the account
+/// or after it.
+async fn go_only(more: &str) -> Setup<Seen> {
     let seen = Seen::default();
-    let lists = Arc::new(AtomicUsize::new(0));
-    let mut benchmarks = kimi_only();
-    let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
-    benchmarks.as_array_mut().unwrap().push(glm);
-    let (dir, aa) = artificial_analysis(benchmarks).await;
+    let (dir, aa) = artificial_analysis(kimi_only()).await;
     let go = go("go-1", false, 50, seen.clone()).await;
-    let models = ["ablitron-pro", "ablitron-core"];
-    let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
-    let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
-    let config = format!(
-        r#"{aa}
-        [artificial_analysis.ratings]
-        "ablitron-pro" = {{ like = "glm-5.3", points = -4, effort = "high" }}
-        "ablitron-core" = {{ like = "glm-5.3", points = -8 }}
-        "ablitron-max" = {{ like = "glm-6", points = 0 }}
-        "muse-spark-9" = {{ points = -5 }}
-        [providers.go-1]
-        base_url = "{go}"
-        dialect = "opencode"
-        [providers.ablitron]
-        base_url = "{ablitron}"
-        plan = true
-        routing_models = ["{SKIP_REFUSALS}"]
-        [providers.ablitron.models."ablitron-pro"]
-        context = 1_000_000
-        [providers.paid]
-        base_url = "{paid}"
-        routing_models = []
-        [prices]
-        "ablitron/*" = {{ input = 3.9, output = 6.5 }}
-        {more}
-        "#
-    );
-    (Setup::new(seen, dir, &config).await, lists)
+    let config = format!("{aa}[providers.go-1]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n{more}");
+    Setup::new(seen, dir, &config).await
 }
 
 /// A gateway in front of the mocks, with the Go accounts in `used_up` used up,
@@ -537,7 +503,7 @@ async fn a_client_budget_lists_the_input_of_what_it_can_count() {
          [clients.guest]\nkey_file = \"$DIR/guest\"\n[clients.me]\nkey_file = \"$DIR/me\"\n\
          [budgets.clients]\nguest = {{ \"1d\" = 1 }}"
     );
-    let (setup, _) = routing_models(&more).await;
+    let setup = go_only(&more).await;
     let input = async |client: &str| {
         let list = setup.models(Some(&setup.key(client))).await;
         let listed = list.iter().find(|m| m["id"] == RECOMMENDED);
@@ -779,8 +745,8 @@ async fn at_start_the_model_lists_stored_last_count() {
     assert!(failed.1[0].starts_with("go-1: "), "{:?}", failed.1);
 }
 
-/// A provider's model list is fetched once for all that need it: both routing models and
-/// the list of models.
+/// A provider's model list is fetched once for all that need it: the routing model and the
+/// list of models.
 #[tokio::test]
 async fn a_model_list_is_fetched_once_for_all() {
     let seen = Seen::default();
@@ -791,7 +757,6 @@ async fn a_model_list_is_fetched_once_for_all() {
         r#"{aa}
         [providers.paid]
         base_url = "{paid}"
-        routing_models = ["{RECOMMENDED}", "{SKIP_REFUSALS}"]
         "#
     );
     let setup = Setup::new(seen, dir, &config).await;
@@ -1020,7 +985,7 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(json(response).await["model"], "small-model", "28 is over 25");
     let router = setup.router(RECOMMENDED);
-    assert_eq!((router.floor(), router.preference()), (Some(25.0), Some(45.0)));
+    assert_eq!((router.floor(), router.preference()), (25.0, Some(45.0)));
 }
 
 #[tokio::test]
@@ -1035,55 +1000,84 @@ async fn the_model_list_has_it() {
     assert!(input.as_array().unwrap().contains(&"image".into()), "{input}");
     let model = json(get("/v1/models/slopfarm/recommended-option").await).await;
     assert_eq!(model["owned_by"], "slopfarm");
-
-    // No provider names the other routing model: it does not exist.
-    assert!(!setup.model_ids(None).await.contains(&SKIP_REFUSALS.to_owned()));
-    let response = get("/v1/models/slopfarm/dangerously-skip-refusals").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let mut skip = ask("one", None);
-    skip["model"] = SKIP_REFUSALS.into();
-    let response = setup.post(None, &skip).await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let message = json(response).await["error"]["message"].as_str().unwrap().to_owned();
-    assert!(message.contains("routing_models"), "{message}");
 }
 
+/// Without a provider that names it, the routing model does not exist; a name below
+/// `slopfarm/` that is no routing model is unknown.
 #[tokio::test]
-async fn each_routing_model_picks_among_the_providers_that_name_it() {
-    let (setup, lists) = routing_models("").await;
-    let mut skip = ask("one", None);
-    skip["model"] = SKIP_REFUSALS.into();
-    let mut costs = Vec::new();
-    for (request, model) in [(ask("one", None), "kimi-k3-1-pro"), (skip, "ablitron-pro")] {
+async fn a_routing_model_that_no_provider_names_does_not_exist() {
+    let setup = go_only("routing_models = []").await;
+    assert!(!setup.model_ids(None).await.contains(&RECOMMENDED.to_owned()));
+    for (model, says) in [(RECOMMENDED, "routing_models"), ("slopfarm/typo", "unknown model")] {
+        let path = format!("/v1/models/{model}");
+        let response = setup.call(Method::GET, &path, None, Body::empty()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let mut request = ask("one", None);
+        request["model"] = model.into();
         let response = setup.post(None, &request).await;
-        let answer = json(response).await;
-        assert_eq!(answer["model"], model, "{answer}");
-        costs.push(answer["usage"]["cost"].as_f64().unwrap());
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let message = json(response).await["error"]["message"].as_str().unwrap().to_owned();
+        assert!(message.contains(says), "{message}");
     }
-    // Ablitron Pro scores like GLM-5.3 at max, 32, less 4: under the floor of 29, but the
-    // other routing model takes any score. It runs at its rating's effort. Ablitron Core
-    // would score too, but nobody states its context.
-    assert_eq!(
-        got(&setup.mock),
-        [
-            ("go-1", "kimi-k3.1-pro".into(), json!("max")),
-            ("ablitron", "ablitron-pro".into(), json!("high"))
-        ]
+}
+
+/// The routing model picks among the models of the providers that name it: here Ablitron's,
+/// on a plan and rated like GLM-5.3, whose list states no contexts and the configuration
+/// Pro's alone; not Kimi of a provider paid by use in no routing model, whose model list
+/// fetches are counted.
+#[tokio::test]
+async fn the_routing_model_picks_among_the_providers_that_name_it() {
+    let seen = Seen::default();
+    let lists = Arc::new(AtomicUsize::new(0));
+    let mut benchmarks = kimi_only();
+    let glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
+    benchmarks.as_array_mut().unwrap().push(glm);
+    let (dir, aa) = artificial_analysis(benchmarks).await;
+    let models = ["ablitron-pro", "ablitron-core"];
+    let ablitron = serve(plain_provider("ablitron", &models, seen.clone(), Arc::default())).await;
+    let paid = serve(plain_provider("paid", &["kimi-k3.1-pro"], seen.clone(), lists.clone())).await;
+    let config = format!(
+        r#"{aa}
+        [artificial_analysis.ratings]
+        "ablitron-pro" = {{ like = "glm-5.3", points = -2, effort = "high" }}
+        "ablitron-core" = {{ like = "glm-5.3", points = -3 }}
+        "ablitron-max" = {{ like = "glm-6", points = 0 }}
+        "muse-spark-9" = {{ points = -5 }}
+        [providers.ablitron]
+        base_url = "{ablitron}"
+        plan = true
+        [providers.ablitron.models."ablitron-pro"]
+        context = 1_000_000
+        [providers.paid]
+        base_url = "{paid}"
+        routing_models = []
+        [prices]
+        "ablitron/*" = {{ input = 3.9, output = 6.5 }}
+        "#
     );
+    let setup = Setup::new(seen, dir, &config).await;
+    let answer = json(setup.post(None, &ask("one", None)).await).await;
+    assert_eq!(answer["model"], "ablitron-pro", "{answer}");
+    // Ablitron Pro scores like GLM-5.3 at max, 32, less 2: over the floor of 29. It runs
+    // at its rating's effort. Ablitron Core scores 29, the floor, but nobody states its context.
+    assert_eq!(got(&setup.mock), [("ablitron", "ablitron-pro".into(), json!("high"))]);
     // Its answer counts at its own list price, not GLM-5.3's: 1,000 tokens in at 3.9 USD
     // a million and 100 out at 6.5.
-    assert!((costs[1] - 0.00455).abs() < 1e-12, "{costs:?}");
-    let status = setup.router(SKIP_REFUSALS).status();
+    let cost = answer["usage"]["cost"].as_f64().unwrap();
+    assert!((cost - 0.00455).abs() < 1e-12, "{cost}");
+    let status = setup.router(RECOMMENDED).status();
     let rated: Vec<_> = (status.candidates.iter())
         .map(|c| {
             (
                 c.candidate.target(),
                 c.candidate.benchmark.as_str(),
                 c.candidate.intelligence,
+                c.prompts,
             )
         })
         .collect();
-    assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -4", 28.0)]);
+    // It lists the prompt that its candidate likely has cached.
+    assert_eq!(rated, [("ablitron/ablitron-pro".into(), "GLM-5.3 (Max) -2", 30.0, 1)]);
     // The model list names the context that the configuration gives.
     let list = setup.models(None).await;
     let context = |id: &str| {
@@ -1102,26 +1096,13 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
             "muse-spark-9 is rated, but Artificial Analysis does not list it"
         ]
     );
-
-    // Each lists the prompts that its own candidates likely have cached.
-    for (name, target) in [
-        (RECOMMENDED, "go-1/kimi-k3.1-pro"),
-        (SKIP_REFUSALS, "ablitron/ablitron-pro"),
-    ] {
-        let status = setup.router(name).status();
-        let kept: Vec<_> = (status.candidates.iter())
-            .filter(|c| c.prompts > 0)
-            .map(|c| (c.candidate.target(), c.prompts))
-            .collect();
-        assert_eq!(kept, [(target.to_owned(), 1)], "{name}");
-    }
     assert_eq!(
         lists.load(Ordering::Relaxed),
         1,
         "the list of a provider in no routing model is fetched at start only"
     );
     let ids = setup.model_ids(None).await;
-    assert!(ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&SKIP_REFUSALS.to_owned()));
+    assert!(ids.contains(&RECOMMENDED.to_owned()));
     assert!(ids.contains(&"paid/kimi-k3.1-pro".to_owned()), "still there by name");
 }
 
@@ -1129,7 +1110,7 @@ async fn each_routing_model_picks_among_the_providers_that_name_it() {
 /// internal client also every `internal/` name.
 #[tokio::test]
 async fn clients_use_the_routing_models_unless_granted_more() {
-    let (setup, _) = routing_models(
+    let setup = go_only(
         "[aliases]\nfast = \"go-1/minimax-m4\"\n\
          [clients.agent]\nkey_file = \"$DIR/agent\"\n\
          [clients.me]\nkey_file = \"$DIR/me\"\ninternal = true\n\
@@ -1148,22 +1129,16 @@ async fn clients_use_the_routing_models_unless_granted_more() {
     };
     let direct = "internal/go-1/minimax-m4";
     for (client, models) in [
-        ("agent", [true, true, false, false, false]),
-        ("me", [true, true, false, false, true]),
-        ("narrow", [true, false, true, false, false]),
+        ("agent", [true, false, false, false]),
+        ("me", [true, false, false, true]),
+        ("narrow", [true, true, false, false]),
     ] {
-        for (model, expected) in [RECOMMENDED, SKIP_REFUSALS, "fast", "go-1/minimax-m4", direct]
-            .iter()
-            .zip(models)
-        {
+        for (model, expected) in [RECOMMENDED, "fast", "go-1/minimax-m4", direct].iter().zip(models) {
             assert_eq!(allowed(client, model).await, expected, "{client} {model}");
         }
     }
 
-    assert_eq!(
-        setup.model_ids(Some(&setup.key("agent"))).await,
-        [SKIP_REFUSALS, RECOMMENDED]
-    );
+    assert_eq!(setup.model_ids(Some(&setup.key("agent"))).await, [RECOMMENDED]);
     assert_eq!(setup.model_ids(Some(&setup.key("narrow"))).await, ["fast", RECOMMENDED]);
     let ids = setup.model_ids(Some(&setup.key("me"))).await;
     assert!(ids.contains(&direct.to_owned()), "{ids:?}");

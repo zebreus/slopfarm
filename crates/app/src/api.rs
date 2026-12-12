@@ -160,8 +160,8 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
-    /// The Intelligence Index that its models score at least; `None` for any score.
-    pub floor: Option<f64>,
+    /// The Intelligence Index that its models score at least.
+    pub floor: f64,
     /// A score that the routing models prefer, if set.
     pub preference: Option<f64>,
     /// Seconds since the candidates were worked out.

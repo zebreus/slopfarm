@@ -399,7 +399,6 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
     let (candidates, more) = use_more(view.candidates);
-    let over = view.floor.map_or(String::new(), |floor| format!(" at least {floor}"));
     let near = (view.preference).map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });
@@ -409,7 +408,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             p { class: "muted",
                 "A routing model. It routes to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores{over} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
+                " scores at least {view.floor} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
                 "On a plan, routing counts that times the plan's pace (Pace): of each window that limits the model, the share of its time that is left over the share of its allowance that is left, from 0.1 to 10; the longest window in full, the shorter ones to the power of 0.1. A model counts that pace to a power that grows with its price of uncached input, from 0.3 at 0.1 USD per million tokens to 1.3 at 1.50 USD, so that an allowance left unused goes to the plan's better, dearer models, and one that runs out is saved on its cheap ones. "
                 "A request that no model has a start of cached gets a pick: one at random of the models that can answer. "

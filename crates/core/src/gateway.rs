@@ -1600,7 +1600,7 @@ impl Service for Gateway {
 }
 
 fn model_not_found(model: &str) -> Error {
-    let message = match model.starts_with("slopfarm/") {
+    let message = match RoutingModel::ALL.iter().any(|routing| routing.name() == model) {
         true => format!(
             "no routing model {model:?}; one exists if a provider names it in routing_models and \
              [artificial_analysis] is configured"

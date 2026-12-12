@@ -47,11 +47,10 @@ files changed, and asks once per set of changes to fit them into the project.
   targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
   how many tokens a request takes, the unit routing measures in (`tokens.rs`),
   the benchmarks of Artificial Analysis, models.dev's list of every provider's models and
-  prices, mirrored for later use (`directory.rs`), the routing
-  models `slopfarm/recommended-option` and `slopfarm/dangerously-skip-refusals`
-  (`recommend.rs`), the journal with each request's attempts and, deduplicated and
-  compressed, its bodies (`bodies.rs`), the keys that visitors of the farm donate
-  (`donations.rs`), and for OpenTelemetry the instruments
+  prices, mirrored for later use (`directory.rs`), the routing model
+  `slopfarm/recommended-option` (`recommend.rs`), the journal with each request's
+  attempts and, deduplicated and compressed, its bodies (`bodies.rs`), the keys that
+  visitors of the farm donate (`donations.rs`), and for OpenTelemetry the instruments
   (`metrics.rs`) and each request's spans and measurements in the terms of the GenAI
   semantic conventions (`trace.rs`).
   `app`: command line, server, logging and the OTLP export (`telemetry.rs`), the Dioxus

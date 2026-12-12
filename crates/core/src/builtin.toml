@@ -88,8 +88,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # share of this price. The dashboard compares both with what slopfarm's requests used.
 # plan_price = 55
 # The routing models that may pick the provider's models (see [artificial_analysis]);
-# [] keeps it out of all, such as a provider paid by use that only aliases should reach.
-# routing_models = ["slopfarm/recommended-option"]  # default; or "slopfarm/dangerously-skip-refusals"
+# [] keeps it out, such as a provider paid by use that only aliases should reach.
+# routing_models = ["slopfarm/recommended-option"]  # default
 # What all its models answer that most models refuse, beyond what its dialect and their
 # names say: any of "abliterated" (their refusals were taken out), "nsfw" and "cyber",
 # each as written; a model takes it too, in `models`. When a provider refuses a request,
@@ -98,14 +98,13 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # Ablitron's abliterated models, on a plan that counts usage at list prices: on Starter,
 # 23 USD of it a month for 20 USD. slopfarm skips Ablitron at a used-up window, which
-# keeps most requests off prepaid credit. In both routing models, they answer what
-# the others refuse.
+# keeps most requests off prepaid credit. The routing model tries them first where
+# another model refused.
 # [providers.ablitron]
 # base_url = "https://ablitron.com/v1"
 # api_key_file = "/run/secrets/ablitron"
 # plan = true
 # cost_multiplier = { estimated = 0.87 }
-# routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 # Ablitron Pro takes text only and 1,000,000 tokens, which Ablitron's model list does
 # not say.
 # [providers.ablitron.models."ablitron-pro"]
@@ -214,11 +213,11 @@ base_url = "http://127.0.0.1:11434/v1"
 # needs a Pro key). Its Insights Platform gives free keys. The list is fetched at most
 # every 10 minutes and within the key's daily quota; the database keeps every model ever
 # listed, with values scaled through later changes of the index.
-# With them, routing models send each request to one of the models of the providers that
-# name them in `routing_models`, of those known to take 350,000 tokens and score at their
-# best setting: at least `score_floor` for `slopfarm/recommended-option`, anything for
-# `slopfarm/dangerously-skip-refusals`. With `score_preference`, a model's chance grows
-# from 5 points below that score to 4 times at it and above, a little more near it.
+# With them, the routing model `slopfarm/recommended-option` sends each request to one of
+# the models of the providers that name it in `routing_models`, of those known to take
+# 350,000 tokens and to score at least `score_floor` at their best setting. With
+# `score_preference`, a model's chance grows from 5 points below that score to 4 times at
+# it and above, a little more near it.
 # slopfarm's README says how the models are picked and at which effort they run.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"

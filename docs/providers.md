@@ -640,13 +640,13 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   for 10 minutes, as after a 502; a request for it alone is still tried.
 - Ablitron passes requests on to an inference provider it does not name, and makes no
   claim of zero retention.
-- Configure it into both routing models, on its plan: its models are abliterated, so the
-  routing models try them first where another model refused a request (see
-  [refusals](#refusals)). Rated like GLM-5.3 less 2 points, Pro scores 30, above the
-  recommended option's floor of 29. Artificial Analysis does not list its models, so
-  rate Pro like GLM-5.3; Core, without a rating, is no candidate. Pro counts at GLM-5.3's best setting, `max` on 2026-12-07; Artificial
-  Analysis measured GLM-5.3 only at `max` and `low`. At `max`, Pro reasoned through
-  14,574 of its 16,384 tokens on a puzzle, against 989 at `high`, and used 5% of
+- Configure it on its plan: its models are abliterated, so the recommended option tries
+  them first where another model refused a request (see [refusals](#refusals)). Rated
+  like GLM-5.3 less 2 points, Pro scores 30, above the recommended option's floor of 29.
+  Artificial Analysis does not list its models, so rate Pro like GLM-5.3; Core, without
+  a rating, is no candidate. Pro counts at GLM-5.3's best setting, `max` on 2026-12-07;
+  Artificial Analysis measured GLM-5.3 only at `max` and `low`. At `max`, Pro reasoned
+  through 14,574 of its 16,384 tokens on a puzzle, against 989 at `high`, and used 5% of
   Starter's 5 hours; so it runs at `high` unless the request asks for an effort:
 
   ```toml
@@ -655,7 +655,6 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   api_key_file = "/run/secrets/ablitron"
   plan = true
   cost_multiplier = { estimated = 0.87 }
-  routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 
   [artificial_analysis]
   api_key_file = "/run/secrets/artificial-analysis"

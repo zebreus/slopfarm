@@ -75,9 +75,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   lists it, and sends the donor back to the farm's thanks. Past 100 keys in 24 hours it
   refuses more, so that no one can fill the disk.
 
-A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or a
-routing model, `slopfarm/recommended-option` or `slopfarm/dangerously-skip-refusals`,
-which picks a model for each request (see below).
+A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or the
+routing model `slopfarm/recommended-option`, which picks a model for each request (see
+below).
 Internal clients may also name `internal/<provider>/<model>`, which goes straight to
 the provider, past any alias of the same name; everything else applies as to
 `<provider>/<model>`. Without clients, the API is open and every name works. With
@@ -511,26 +511,22 @@ api_key_file = "/run/secrets/artificial-analysis"
 base_url = "https://artificialanalysis.ai/api/v2"  # default
 ```
 
-With the benchmarks, slopfarm also offers routing models. Each picks among the models of
-the providers that name it in `routing_models`, of those that Artificial Analysis scores
-in its Intelligence Index at their best setting and that take 350,000 tokens of input,
-as their provider's model list or the configuration says (`context`):
-- `slopfarm/recommended-option` takes models that score at least `score_floor`, 29
-  by default. It is the one a provider names if `routing_models` is not set.
-- `slopfarm/dangerously-skip-refusals` takes models of any score. It is for providers of
-  models that answer what others refuse, such as Ablitron's.
+With the benchmarks, slopfarm also offers a routing model, `slopfarm/recommended-option`.
+It picks among the models of the providers that name it in `routing_models`, as every
+provider does by default. Of those, it takes the models that Artificial Analysis scores
+at least `score_floor`, 29 by default, in its Intelligence Index at their best setting,
+and that take 350,000 tokens of input, as their provider's model list or the
+configuration says (`context`). `routing_models = []` keeps a provider out, such as one
+paid by use that only aliases should reach. Without a provider that names it, the
+routing model does not exist.
 
 When a provider refuses a request, by a content filter or a policy, in an error or in its
-answer, a routing model picks again among its abliterated candidates and tries them first,
+answer, the routing model picks again among its abliterated candidates and tries them first,
 then the others; an alias tries its abliterated targets first, in its order. A refusal
 cools no target down. [What a model answers](docs/providers.md#what-a-model-answers)
 says what marks a model `abliterated`, `nsfw` or `cyber`; `nsfw` and `cyber` change no
 routing yet. [Refusals](docs/providers.md#refusals) says how slopfarm tells refusals
 from other errors and finds them in answers.
-
-`routing_models = []` keeps a provider out of both, such as one paid by use that only
-aliases should reach. A routing model that no provider names does not exist. Each has
-its own candidates and budgets; everything else below applies to both.
 
 Routing counts the tokens of a request as Claude Opus 5's tokenizer counts its texts,
 the names of its fields among them, and 1,600 tokens for each image, audio or file part
@@ -716,12 +712,11 @@ Go's candidates count as on a plan without the mark) and what their models answe
 most models refuse.
 
 ```toml
+# Abliterated models: tried first where another model refused.
 [providers.ablitron]
 base_url = "https://ablitron.com/v1"
 api_key_file = "/run/secrets/ablitron"
 plan = true                                 # a subscription, priced at the plan's pace
-# abliterated: tried first where another model refused
-routing_models = ["slopfarm/recommended-option", "slopfarm/dangerously-skip-refusals"]
 ```
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;

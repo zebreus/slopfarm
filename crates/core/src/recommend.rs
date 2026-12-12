@@ -1,8 +1,7 @@
-//! The routing models `slopfarm/recommended-option` and
-//! `slopfarm/dangerously-skip-refusals`. Each picks among the models of the providers
-//! that name it, of those that Artificial Analysis scores at their best setting: at least a
-//! floor, 29 by default, for the recommended option, whatever the score for the other. A
-//! model that Artificial Analysis does not list counts if it is rated like one it lists.
+//! The routing model `slopfarm/recommended-option`. It picks among the models of the
+//! providers that name it, of those that Artificial Analysis scores at least a floor, 29
+//! by default, at their best setting. A model that Artificial Analysis does not list
+//! counts if it is rated like one it lists.
 //! A request goes to the model whose provider has the longest start of it cached, of those
 //! that can answer. Where several have it, or none has any, it gets a pick: one of them at
 //! random. A model's chance falls with how far it is from the best value: what a request
@@ -17,8 +16,7 @@
 //! Requests take at most 350,000 tokens of input, and go only to models that take their
 //! images, audio and files. Answers name the model the same
 //! whichever provider answers, and count against the budgets of the routing model and of
-//! the client what they cost; a free model's at its list price. Each routing model has its
-//! own catalog.
+//! the client what they cost; a free model's at its list price.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -53,18 +51,14 @@ pub enum RoutingModel {
     /// The best models for the money.
     #[serde(rename = "slopfarm/recommended-option")]
     Recommended,
-    /// The models of providers that answer what other models refuse, whatever they score.
-    #[serde(rename = "slopfarm/dangerously-skip-refusals")]
-    SkipRefusals,
 }
 
 impl RoutingModel {
-    pub const ALL: [Self; 2] = [Self::Recommended, Self::SkipRefusals];
+    pub const ALL: [Self; 1] = [Self::Recommended];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Recommended => "slopfarm/recommended-option",
-            Self::SkipRefusals => "slopfarm/dangerously-skip-refusals",
         }
     }
 }
@@ -292,7 +286,7 @@ struct Seller {
 fn catalog(
     benchmarks: &[Benchmark],
     ratings: &BTreeMap<String, Rating>,
-    floor: Option<f64>,
+    floor: f64,
     sellers: &[Seller],
 ) -> Vec<Candidate> {
     let scored = by_model(benchmarks);
@@ -333,7 +327,7 @@ fn catalog(
                     .then(by_cost(b.cost_per_task, a.cost_per_task))
             });
             let points = rating.map_or(0.0, |r| r.points);
-            let over = |score: f64| floor.is_none_or(|floor| score + points >= floor);
+            let over = |score: f64| score + points >= floor;
             if let Some((benchmark, effort)) = best.filter(|(benchmark, _)| benchmark.intelligence.is_some_and(over)) {
                 // A rating's effort runs like a measured one.
                 let rated = rating
@@ -679,13 +673,9 @@ impl Recommender {
         self.0.providers.iter().any(|p| *p.name == *provider)
     }
 
-    /// The score that its models must have at least at their best setting: the configured
-    /// floor for the recommended option; `None` for any score.
-    pub fn floor(&self) -> Option<f64> {
-        match self.0.model {
-            RoutingModel::Recommended => Some(self.0.shared.floor),
-            RoutingModel::SkipRefusals => None,
-        }
+    /// The score that its models must have at least at their best setting.
+    pub fn floor(&self) -> f64 {
+        self.0.shared.floor
     }
 
     /// A score that the routing models prefer, if set.
@@ -751,15 +741,13 @@ impl Recommender {
         let ranked = pick(candidates);
         if ranked.is_empty() {
             let errors = self.errors(&catalog).join("; ");
-            let over = self
-                .floor()
-                .map_or(String::new(), |floor| format!(" of at least {floor}"));
             let left_out = match budgeted {
                 true => " Models whose cost the client's budget cannot count are left out.",
                 false => "",
             };
             let message = format!(
-                "no model for {name} has a score{over} and takes {MAX_INPUT_TOKENS} tokens.{left_out} {errors}"
+                "no model for {name} has a score of at least {} and takes {MAX_INPUT_TOKENS} tokens.{left_out} {errors}",
+                self.floor()
             );
             return Err(
                 Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
@@ -1174,7 +1162,7 @@ mod tests {
                 offer("lab/small", Some((0.1, 0.1)), None, None),
             ],
         );
-        let mut candidates = catalog(&benchmarks, &BTreeMap::new(), Some(40.0), &[go, minimax, router]);
+        let mut candidates = catalog(&benchmarks, &BTreeMap::new(), 40.0, &[go, minimax, router]);
         for candidate in &mut candidates {
             candidate.answer = 1000.0;
         }
@@ -1239,7 +1227,7 @@ mod tests {
                     ..offer("gemini-4-argon", None, Some(&["high"]), None)
                 }],
             );
-            let candidates = catalog(&benchmarks, &BTreeMap::new(), None, &[go]);
+            let candidates = catalog(&benchmarks, &BTreeMap::new(), 0.0, &[go]);
             assert!(candidates.is_empty(), "{context:?}");
         }
     }
@@ -1315,7 +1303,7 @@ mod tests {
                 ],
             ),
         ];
-        let best: Vec<_> = (catalog(&benchmarks, &BTreeMap::new(), Some(40.0), &sellers).into_iter())
+        let best: Vec<_> = (catalog(&benchmarks, &BTreeMap::new(), 40.0, &sellers).into_iter())
             .map(|c| (c.target(), c.effort.map(|e| e.to_string()), c.benchmark))
             .collect();
         let setting = |target: &str, effort: Option<&str>, benchmark: &str| {
@@ -1360,9 +1348,9 @@ mod tests {
             let candidates = catalog(&benchmarks, &BTreeMap::new(), floor, std::slice::from_ref(&seller));
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
         };
-        assert!(targets(Some(40.0)).is_empty(), "32 is under 40");
-        assert_eq!(targets(Some(32.0)), ["p/glm-5.3"], "the floor itself counts");
-        assert_eq!(targets(None), ["p/glm-5.3"], "whatever the score, but not without one");
+        assert!(targets(40.0).is_empty(), "32 is under 40");
+        assert_eq!(targets(32.0), ["p/glm-5.3"], "the floor itself counts");
+        assert_eq!(targets(0.0), ["p/glm-5.3"], "not without a score");
     }
 
     #[test]
@@ -1396,7 +1384,7 @@ mod tests {
             ],
         );
         let sellers = std::slice::from_ref(&seller);
-        let candidates = catalog(&benchmarks, &ratings(-2.0), None, sellers);
+        let candidates = catalog(&benchmarks, &ratings(-2.0), 0.0, sellers);
         let [pro, kimi] = candidates.as_slice() else {
             panic!("only models scored themselves or through a rating: {candidates:?}")
         };
@@ -1413,7 +1401,7 @@ mod tests {
         let mut high = ratings(-2.0);
         high.get_mut("ablitron-pro").unwrap().effort = Some(ReasoningEffort::High);
         assert_eq!(
-            (catalog(&benchmarks, &high, None, sellers).into_iter())
+            (catalog(&benchmarks, &high, 0.0, sellers).into_iter())
                 .map(|c| (c.effort, c.intelligence))
                 .next(),
             Some((Some(ReasoningEffort::High), 30.0)),
@@ -1427,7 +1415,7 @@ mod tests {
 
         // The points count against the floor: 32 + 9 is over 40.
         let targets = |points| {
-            let candidates = catalog(&benchmarks, &ratings(points), Some(40.0), sellers);
+            let candidates = catalog(&benchmarks, &ratings(points), 40.0, sellers);
             candidates.iter().map(Candidate::target).collect::<Vec<_>>()
         };
         assert_eq!(targets(-2.0), ["ablitron/kimi-k3.1-pro"]);
@@ -1436,7 +1424,7 @@ mod tests {
         let mut seller = seller;
         seller.offers[0].0.efforts = Some(vec![ReasoningEffort::Low, ReasoningEffort::Medium]);
         assert_eq!(
-            catalog(&benchmarks, &high, None, std::slice::from_ref(&seller))[0].effort,
+            catalog(&benchmarks, &high, 0.0, std::slice::from_ref(&seller))[0].effort,
             Some(ReasoningEffort::Medium),
             "a rating's effort runs at the nearest that the provider takes"
         );
@@ -1488,7 +1476,7 @@ mod tests {
             )
         };
         assert_eq!(
-            rated(&ratings, Some(30.0)),
+            rated(&ratings, 30.0),
             [
                 setting("go/muse-spark-1.3-contributor", Some(ReasoningEffort::Xhigh), None),
                 // A free model still counts at its own list price.
@@ -1499,10 +1487,10 @@ mod tests {
                 ),
             ]
         );
-        assert!(rated(&ratings, Some(35.0)).is_empty(), "32 is not over 35");
+        assert!(rated(&ratings, 35.0).is_empty(), "32 is not over 35");
 
         // Without a rating in the configuration, the built-in one counts.
-        let builtin = rated(&BTreeMap::new(), None);
+        let builtin = rated(&BTreeMap::new(), 30.0);
         assert_eq!((builtin[0].1.as_str(), builtin[0].2), ("Muse Spark 1.3 (Max) -6", 31.0));
     }
 
