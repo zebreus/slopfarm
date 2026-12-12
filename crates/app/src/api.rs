@@ -160,10 +160,6 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
-    /// The Intelligence Index that its models score at least.
-    pub floor: f64,
-    /// A score that the routing models prefer, if set.
-    pub preference: Option<f64>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
     /// Why the benchmarks, how long answers are or providers' lists could not be read,
@@ -171,7 +167,8 @@ pub struct RecommendedView {
     pub errors: Vec<String>,
     /// Its requests of the last 24 hours, by the `<provider>/<model>` that answered.
     pub usage: Vec<ModelRow>,
-    /// The candidates of each endpoint that it serves: chats, then decisions.
+    /// The candidates of each endpoint that it serves: chats, then decisions with
+    /// DecisionBench.
     pub pools: Vec<PoolView>,
 }
 
@@ -179,6 +176,11 @@ pub struct RecommendedView {
 pub struct PoolView {
     /// The endpoint as a feature, `chat_completions` or `decisions`.
     pub endpoint: String,
+    /// The score that its candidates have at least at their benchmark: Artificial
+    /// Analysis's Intelligence Index for chats, DecisionBench's score for decisions.
+    pub floor: f64,
+    /// A score that routing prefers, if set.
+    pub preference: Option<f64>,
     /// The input tokens of its latest request, which the order of the candidates is for.
     pub tokens: u64,
     /// In the order that a request with that input tries them after the pick.
@@ -193,9 +195,11 @@ pub struct CandidateRow {
     /// The effort its best setting runs at, which requests without one get; `default` for
     /// the model's default.
     pub effort: String,
-    /// Artificial Analysis's name of the model and its best setting.
+    /// The benchmark's name of the model: Artificial Analysis's with its best setting, or
+    /// DecisionBench's.
     pub benchmark: String,
-    pub intelligence: f64,
+    /// Its score there, with a rating's points.
+    pub score: f64,
     /// What it answers that most models refuse, such as `abliterated`.
     pub uncensored: Vec<String>,
     /// `free`, `plan` or `by use`.

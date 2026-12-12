@@ -16,6 +16,7 @@ mod cache;
 mod config;
 mod cooldown;
 mod cost;
+mod decisionbench;
 mod directory;
 mod donations;
 mod emulate;
@@ -38,8 +39,8 @@ pub use benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 pub use bodies::{BodyCount, BodyUsage, Place};
 pub use budget::{BudgetStatus, BudgetWindow, Spending};
 pub use config::{
-    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, ModelsDev,
-    Provider, Source, Targets, standard_paths,
+    ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, DecisionBench,
+    ModelsDev, Provider, Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
 pub use cost::{FetchedPrices, ListedPrice, Pricing, ProviderPrices, Quote, Tier};

@@ -96,7 +96,7 @@ impl Directory {
     /// The list that the database keeps, fetched from `url`, else from models.dev, when it
     /// is due.
     pub(crate) async fn new(url: Option<&str>, store: Store) -> Self {
-        let list = cache(store.lists::<Providers>(TABLE).await.remove(SOURCE), OFTEN);
+        let list = cache(store.lists(TABLE, |name| name == SOURCE).await.remove(SOURCE), OFTEN);
         Self(Arc::new(Source {
             url: url.unwrap_or(URL).to_owned(),
             web: Web::default(),

@@ -46,7 +46,8 @@ files changed, and asks once per set of changes to fit them into the project.
   (`quota.rs`) and lists (`lists.rs`), what it fetches and keeps, one way (`cache.rs`), cooldowns of
   targets that failed, what the providers' prompt caches likely hold (`prefixes.rs`),
   how many tokens a request takes, the unit routing measures in (`tokens.rs`),
-  the benchmarks of Artificial Analysis, models.dev's list of every provider's models and
+  the benchmarks of Artificial Analysis, DecisionBench's scores of decision models
+  (`decisionbench.rs`), models.dev's list of every provider's models and
   prices, mirrored for later use (`directory.rs`), the routing model
   `slopfarm/recommended-option`, with candidates of their own for each endpoint it serves,
   chats and decisions (`recommend.rs`), the journal with each request's

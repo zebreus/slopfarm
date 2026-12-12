@@ -546,14 +546,14 @@ impl State {
         let usage = self.store.targets(model.name(), day).await?;
         Ok(RecommendedView {
             name: model.name().into(),
-            floor: recommender.floor(),
-            preference: recommender.preference(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
             pools: (status.pools.into_iter())
                 .map(|pool| PoolView {
                     endpoint: pool.endpoint.to_string(),
+                    floor: pool.floor,
+                    preference: pool.preference,
                     tokens: pool.tokens,
                     candidates: pool.candidates.into_iter().map(|c| candidate_row(c, now)).collect(),
                 })
@@ -570,7 +570,7 @@ fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
         input: c.input.into_iter().map(Into::into).collect(),
         effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
         benchmark: c.candidate.benchmark,
-        intelligence: c.candidate.intelligence,
+        score: c.candidate.score,
         uncensored: c.candidate.uncensored.iter().map(ToString::to_string).collect(),
         tier: match c.candidate.pricing.tier() {
             Tier::Free => "free",

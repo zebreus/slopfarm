@@ -1,16 +1,17 @@
 //! The routing model `slopfarm/recommended-option`. It picks among the models of the
-//! providers that name it, for each endpoint from candidates of its own. Chats go to the
-//! models that Artificial Analysis scores at least a floor, 29 by default, at their best
-//! setting; a model that Artificial Analysis does not list counts if it is rated like one
-//! it lists. Decisions go to the decision models whose context is known, which no
-//! benchmark scores, so that they count alike, by what a decision costs on them.
+//! providers that name it, for each endpoint from candidates of its own, which a benchmark
+//! of the endpoint scores at least a floor. Chats go to the models that Artificial
+//! Analysis scores at least 29 by default at their best setting; a model that Artificial
+//! Analysis does not list counts if it is rated like one it lists. Decisions go to the
+//! decision models whose context is known that DecisionBench scores at least 60 by
+//! default, if it is configured.
 //! A request goes to the model whose provider has the longest start of it cached, of those
 //! that can answer. Where several have it, or none has any, it gets a pick: one of them at
 //! random. A model's chance falls with how far it is from the best value: what a request
 //! is expected to cost on it, as [`cost`](crate::cost) works it out, with 5 points of
 //! score worth twice the cost. The chance falls again with how far the model is from its
-//! provider's frontier of score and cost, and grows towards a preferred score if one is
-//! set.
+//! provider's frontier of score and cost, and for chats grows towards a preferred score
+//! if one is set.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
@@ -39,6 +40,7 @@ use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::cost::{Prices, Pricing, Quote, Tier};
+use crate::decisionbench::{DecisionBench, DecisionBenchStatus, DecisionScore};
 use crate::emulate::retain_serving;
 use crate::gateway::{Provider, Routed, Serve, Target, advertise, input};
 use crate::journal::Store;
@@ -137,16 +139,21 @@ pub struct Candidate {
     /// How many tokens the model's answers took on average over the last 7 days, at any
     /// provider; every model's average if it has none, and 0 while there are none.
     pub answer: f64,
-    pub intelligence: f64,
-    /// Artificial Analysis's name of the model and its best setting, such as
-    /// `Gemini 4 Argon (High)`; for a rated model, with the rating's points, such as
-    /// `GLM-5.3 (Max) -2` for one rated like GLM-5.3.
+    /// Its score at the benchmark of its endpoint: a chat model's Intelligence Index of
+    /// Artificial Analysis, with a rating's points; a decision model's score at
+    /// DecisionBench.
+    pub score: f64,
+    /// The benchmark's name of the model: Artificial Analysis's with its best setting,
+    /// such as `Gemini 4 Argon (High)`, and for a rated model with the rating's points,
+    /// such as `GLM-5.3 (Max) -2` for one rated like GLM-5.3; DecisionBench's, such as
+    /// `Decider V1.3`.
     pub benchmark: String,
     /// The model's name at every provider, spelled like Artificial Analysis's slugs, such
     /// as `kimi-k3-1-pro`.
     pub name: String,
     /// For a free model, the list price that its answers count at against the budgets of
-    /// the routing model and of the client: Artificial Analysis's. Other models count what
+    /// the routing model and of the client: Artificial Analysis's for a chat model, the
+    /// least that a provider asks for the same decision model. Other models count what
     /// their answers cost.
     pub price: Option<Price>,
     /// What the model lacks beyond what its provider lacks, and what routing models take
@@ -389,7 +396,7 @@ impl Seller {
             efforts: offer.efforts.clone(),
             pricing,
             answer: 0.0,
-            intelligence: benchmark.intelligence.unwrap_or_default() + points,
+            score: benchmark.intelligence.unwrap_or_default() + points,
             benchmark: match rating {
                 Some(_) => format!("{} {points:+}", benchmark.name),
                 None => benchmark.name.clone(),
@@ -402,11 +409,14 @@ impl Seller {
     }
 }
 
-/// The providers' decision models whose context is known: those that take decisions and
-/// no chats. No benchmark scores them, so that they count alike, at a score of 0. A free
-/// one counts against budgets at a list price, as other free models do: the least that a
-/// provider asks for the same model, by its name at every provider.
-fn deciders(sellers: &[Seller]) -> Vec<Candidate> {
+/// The providers' decision models, those that take decisions and no chats, that
+/// DecisionBench scores at least `floor` and whose context is known: by their name at
+/// every provider, as DecisionBench names them by OpenRouter's IDs. A free one counts
+/// against budgets at a list price, as other free models do: the least that a provider
+/// asks for the same model.
+fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Candidate> {
+    // Of the scores of one name, the best.
+    let scored: HashMap<String, &DecisionScore> = (scores.iter().rev()).map(|s| (key(&s.slug), s)).collect();
     let decides =
         |offer: &Offer| offer.lacks.contains(&Feature::ChatCompletions) && !offer.lacks.contains(&Feature::Decisions);
     let offers: Vec<_> = (sellers.iter())
@@ -424,6 +434,7 @@ fn deciders(sellers: &[Seller]) -> Vec<Candidate> {
     }
     let candidate = |(provider, offer, pricing): (&Arc<str>, &Offer, &Pricing)| {
         let name = key(&offer.model);
+        let scored = scored.get(&name).filter(|s| s.score >= floor)?;
         Some(Candidate {
             provider: provider.clone(),
             model: offer.model.clone(),
@@ -434,8 +445,8 @@ fn deciders(sellers: &[Seller]) -> Vec<Candidate> {
             pricing: *pricing,
             // Its answers take a few tokens, which count as none, as they do for budgets.
             answer: 0.0,
-            intelligence: 0.0,
-            benchmark: String::new(),
+            score: scored.score,
+            benchmark: scored.label.clone(),
             price: listed.get(&name).copied().filter(|_| pricing.tier() == Tier::Free),
             name,
             lacks: offer.lacks.clone(),
@@ -499,7 +510,7 @@ fn order<'a>(
 ) -> Vec<Standing<'a>> {
     let better = |a: &Standing, b: &Standing| {
         (by_cost(a.quote.paced(), b.quote.paced()))
-            .then(b.candidate.intelligence.total_cmp(&a.candidate.intelligence))
+            .then(b.candidate.score.total_cmp(&a.candidate.score))
             .then_with(|| a.candidate.target().cmp(&b.candidate.target()))
     };
     let mut ordered: Vec<_> = (candidates.into_iter())
@@ -559,7 +570,7 @@ fn chances(ordered: &[Standing], preference: Option<f64>) -> Vec<f64> {
     };
     // Doublings of cost; costs are all 0 or none is.
     let log = |cost: f64| if cost > 0.0 { cost.log2() } else { 0.0 };
-    let value = |c: &Candidate, cost: f64| log(cost) - c.intelligence / POINTS;
+    let value = |c: &Candidate, cost: f64| log(cost) - c.score / POINTS;
     let best = (group.iter())
         .filter_map(|s| Some(value(s.candidate, cost(s)?)))
         .reduce(f64::min);
@@ -568,7 +579,7 @@ fn chances(ordered: &[Standing], preference: Option<f64>) -> Vec<f64> {
         let (Some(own), Some(best)) = (cost(s), best) else {
             // Without a price, it has a chance only if no model has one.
             return if best.is_none() {
-                preferred(c.intelligence, preference)
+                preferred(c.score, preference)
             } else {
                 0.0
             };
@@ -576,16 +587,15 @@ fn chances(ordered: &[Standing], preference: Option<f64>) -> Vec<f64> {
         let peers = || {
             (group.iter())
                 .filter(|o| o.candidate.provider == c.provider)
-                .filter_map(|o| Some((o.candidate.intelligence, cost(o)?)))
+                .filter_map(|o| Some((o.candidate.score, cost(o)?)))
         };
-        let frontier_cost =
-            (peers().filter(|(score, _)| *score >= c.intelligence)).fold(own, |low, (_, cost)| low.min(cost));
+        let frontier_cost = (peers().filter(|(score, _)| *score >= c.score)).fold(own, |low, (_, cost)| low.min(cost));
         let frontier_score =
-            (peers().filter(|(_, cost)| *cost <= own)).fold(c.intelligence, |high, (score, _)| high.max(score));
+            (peers().filter(|(_, cost)| *cost <= own)).fold(c.score, |high, (score, _)| high.max(score));
         falloff(value(c, own) - best)
             * falloff(log(own) - log(frontier_cost))
-            * falloff((frontier_score - c.intelligence) / POINTS)
-            * preferred(c.intelligence, preference)
+            * falloff((frontier_score - c.score) / POINTS)
+            * preferred(c.score, preference)
     };
     let weights: Vec<f64> = (ordered.iter())
         .map(|s| if s.usable() { weight(s) } else { 0.0 })
@@ -639,10 +649,13 @@ pub(crate) struct Shared {
     pub(crate) benchmarks: Benchmarks,
     /// Ratings of models, by model name.
     pub(crate) ratings: BTreeMap<String, Rating>,
-    /// The score that the recommended option's models must have at least.
+    /// The score that the recommended option's chat models must have at least.
     pub(crate) floor: f64,
-    /// A score that the routing models prefer, if set.
+    /// A score that the routing models prefer for chats, if set.
     pub(crate) preference: Option<f64>,
+    /// DecisionBench's scores of decision models, if it is configured, with the score that
+    /// the recommended option's decision models must have at least.
+    pub(crate) decisions: Option<(DecisionBench, f64)>,
     pub(crate) quotas: Arc<Quotas>,
     /// The model list of each provider.
     pub(crate) models: Arc<Lists<Vec<Model>>>,
@@ -690,7 +703,7 @@ pub struct RecommendedStatus {
     /// Why the benchmarks, how long answers are or providers' lists could not be read,
     /// and the ratings that name no benchmark.
     pub errors: Vec<String>,
-    /// The candidates of each endpoint of [`ENDPOINTS`], in that order.
+    /// The candidates of each endpoint that it serves, in the order of [`ENDPOINTS`].
     pub pools: Vec<Pool>,
 }
 
@@ -698,6 +711,9 @@ pub struct RecommendedStatus {
 #[derive(Debug, Clone)]
 pub struct Pool {
     pub endpoint: Feature,
+    /// The score that its candidates have at least, and one that routing prefers, if set.
+    pub floor: f64,
+    pub preference: Option<f64>,
     /// The input tokens of the latest request to it, which the order is for.
     pub tokens: u64,
     /// Every candidate in the order that a request with that input tries them after the
@@ -745,14 +761,22 @@ impl Recommender {
         self.0.providers.iter().any(|p| *p.name == *provider)
     }
 
-    /// The score that its models must have at least at their best setting.
-    pub fn floor(&self) -> f64 {
-        self.0.shared.floor
+    /// The score that its candidates for an endpoint must have at least; `None` for an
+    /// endpoint that it does not serve, such as decisions without DecisionBench.
+    fn floor(&self, endpoint: Feature) -> Option<f64> {
+        match endpoint {
+            Feature::ChatCompletions => Some(self.0.shared.floor),
+            Feature::Decisions => self.0.shared.decisions.as_ref().map(|(_, floor)| *floor),
+            _ => None,
+        }
     }
 
-    /// A score that the routing models prefer, if set.
-    pub fn preference(&self) -> Option<f64> {
-        self.0.shared.preference
+    /// A score that routing prefers for an endpoint, if set: for chats alone.
+    fn preference(&self, endpoint: Feature) -> Option<f64> {
+        self.0
+            .shared
+            .preference
+            .filter(|_| endpoint == Feature::ChatCompletions)
     }
 
     /// Its entry in the model list of a client with a budget or without, with what a chat
@@ -796,9 +820,9 @@ impl Recommender {
                 .with_code("unsupported_feature")
                 .with_param(feature)
         };
-        if !ENDPOINTS.contains(&E::ENDPOINT) {
+        let Some(floor) = self.floor(E::ENDPOINT) else {
             return Err(unsupported(E::ENDPOINT));
-        }
+        };
         let (_, catalog) = self.catalog();
         let mut candidates: Vec<_> = (catalog.candidates(budgeted))
             .filter(|c| c.endpoint == E::ENDPOINT)
@@ -810,11 +834,10 @@ impl Recommender {
                 false => "",
             };
             let which = match E::ENDPOINT {
-                Feature::Decisions => "takes decisions and states its context".to_owned(),
-                _ => format!(
-                    "has a score of at least {} and takes {MAX_INPUT_TOKENS} tokens",
-                    self.floor()
-                ),
+                Feature::Decisions => {
+                    format!("takes decisions, scores at least {floor} at DecisionBench and states its context")
+                }
+                _ => format!("has a score of at least {floor} and takes {MAX_INPUT_TOKENS} tokens"),
             };
             let message = format!("no model for {name} {which}.{left_out} {errors}");
             return Err(
@@ -846,7 +869,7 @@ impl Recommender {
                 |c| self.usability(c, now),
                 |c| self.quote(c, tokens, now),
                 |c| self.0.shared.prefixes.cached(&c.target(), starts, now),
-                self.preference(),
+                self.preference(E::ENDPOINT),
                 getrandom::u64().unwrap_or_default(),
             )
         };
@@ -878,14 +901,15 @@ impl Recommender {
         let now = SystemTime::now();
         let latest = lock(&self.0.latest).clone();
         let (prompts, written) = (self.0.shared.prefixes.prompts(now), self.0.shared.blobs.written());
-        let pool = |endpoint| {
+        let pool = |endpoint, floor| {
             let tokens = latest.get(&endpoint).copied().unwrap_or_default();
             let ordered = order(
                 catalog.candidates.iter().filter(|c| c.endpoint == endpoint),
                 |c| self.usability(c, now),
                 |c| self.quote(c, tokens, now),
             );
-            let chances = chances(&ordered, self.preference());
+            let preference = self.preference(endpoint);
+            let chances = chances(&ordered, preference);
             let candidates = (ordered.into_iter().zip(chances)).map(
                 |(
                     Standing {
@@ -907,6 +931,8 @@ impl Recommender {
             );
             Pool {
                 endpoint,
+                floor,
+                preference,
                 tokens,
                 candidates: candidates.collect(),
             }
@@ -914,7 +940,9 @@ impl Recommender {
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
-            pools: ENDPOINTS.into_iter().map(pool).collect(),
+            pools: (ENDPOINTS.into_iter())
+                .filter_map(|endpoint| Some(pool(endpoint, self.floor(endpoint)?)))
+                .collect(),
         }
     }
 
@@ -996,30 +1024,44 @@ impl Recommender {
             prices,
             models,
             benchmarks,
+            decisions,
             ..
         } = &self.0.shared;
         let lists = join_all(self.0.providers.iter().map(|p| async move {
             let ((), models) = tokio::join!(prices.fetched().ready(p), models.wait(p));
             models.value.map(|(_, list)| list)
         }));
-        let (lists, benchmarks) = tokio::join!(lists, benchmarks.status());
-        let next = match lists.iter().all(Option::is_some) && benchmarks.fetched.is_some() {
+        let decisions = async {
+            match decisions {
+                Some((bench, floor)) => Some((bench.status().await, *floor)),
+                None => None,
+            }
+        };
+        let (lists, benchmarks, decisions) = tokio::join!(lists, benchmarks.status(), decisions);
+        let scored = benchmarks.fetched.is_some() && decisions.as_ref().is_none_or(|(d, _)| d.fetched.is_some());
+        let next = match lists.iter().all(Option::is_some) && scored {
             true => CURRENT,
             false => RETRY,
         };
         let lists = lists.into_iter().map(Option::unwrap_or_default).collect();
         Fetch {
-            value: Ok(Arc::new(self.assemble(lists, benchmarks).await)),
+            value: Ok(Arc::new(self.assemble(lists, benchmarks, decisions).await)),
             next,
         }
     }
 
-    /// Works out the candidates from the benchmarks and each provider's model list, in the
-    /// order of the providers.
-    async fn assemble(&self, models: Vec<Arc<Vec<Model>>>, benchmarks: BenchmarkStatus) -> Catalog {
+    /// Works out the candidates from the benchmarks, with DecisionBench's scores and floor
+    /// if it is configured, and each provider's model list, in the order of the providers.
+    async fn assemble(
+        &self,
+        models: Vec<Arc<Vec<Model>>>,
+        benchmarks: BenchmarkStatus,
+        decisions: Option<(DecisionBenchStatus, f64)>,
+    ) -> Catalog {
         let Shared {
             prices,
             ratings,
+            floor,
             budgets,
             store,
             ..
@@ -1052,8 +1094,10 @@ impl Recommender {
                 }
             })
             .collect();
-        let mut candidates = catalog(&benchmarks.models, ratings, self.floor(), &sellers);
-        candidates.extend(deciders(&sellers));
+        let mut candidates = catalog(&benchmarks.models, ratings, *floor, &sellers);
+        if let Some((scores, floor)) = &decisions {
+            candidates.extend(deciders(&scores.models, *floor, &sellers));
+        }
         // Nor is one whose cost the routing model's budget cannot count; a client's budget
         // counts the same, so routing leaves those out for a client with one.
         candidates.retain(|c| !budgeted || c.countable());
@@ -1077,6 +1121,11 @@ impl Recommender {
         Catalog {
             candidates,
             errors: (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
+                .chain(
+                    decisions
+                        .and_then(|(scores, _)| scores.error)
+                        .map(|e| format!("DecisionBench: {e}")),
+                )
                 .chain(unrated)
                 .chain(errors)
                 .collect(),
@@ -1504,7 +1553,7 @@ mod tests {
             panic!("only models scored themselves or through a rating: {candidates:?}")
         };
         assert_eq!(
-            (pro.benchmark.as_str(), pro.intelligence, &pro.effort, pro.name.as_str()),
+            (pro.benchmark.as_str(), pro.score, &pro.effort, pro.name.as_str()),
             ("GLM-5.3 (Max) -2", 30.0, &Some(ReasoningEffort::Max), "ablitron-pro")
         );
         assert_eq!(
@@ -1517,13 +1566,13 @@ mod tests {
         high.get_mut("ablitron-pro").unwrap().effort = Some(ReasoningEffort::High);
         assert_eq!(
             (catalog(&benchmarks, &high, 0.0, sellers).into_iter())
-                .map(|c| (c.effort, c.intelligence))
+                .map(|c| (c.effort, c.score))
                 .next(),
             Some((Some(ReasoningEffort::High), 30.0)),
             "a rating's effort runs at the score of the best setting"
         );
         assert_eq!(
-            (kimi.benchmark.as_str(), kimi.intelligence),
+            (kimi.benchmark.as_str(), kimi.score),
             ("Kimi K3.1 Pro", 47.0),
             "a model's own scores count before a rating"
         );
@@ -1578,7 +1627,7 @@ mod tests {
         );
         let rated = |ratings: &BTreeMap<String, Rating>, floor| {
             (catalog(&benchmarks, ratings, floor, std::slice::from_ref(&seller)).into_iter())
-                .map(|c| (c.target(), c.benchmark, c.intelligence, c.effort, c.price))
+                .map(|c| (c.target(), c.benchmark, c.score, c.effort, c.price))
                 .collect::<Vec<_>>()
         };
         let setting = |target: &str, effort, price| {
@@ -1877,7 +1926,7 @@ mod tests {
     }
 
     #[test]
-    fn decision_models_whose_context_is_known_take_decisions() {
+    fn decision_models_that_decisionbench_scores_take_decisions() {
         // As OpenRouter listed them on 2026-12-12, in USD per million tokens.
         let decides = |model: &str, input: f64, context: Option<u64>| Offer {
             context,
@@ -1892,8 +1941,10 @@ mod tests {
                 offer("lab/chat", Some((1.0, 2.0)), None, None),
                 decides("perplexity/pplx-decider-v1.3:free", 0.0, Some(262_144)),
                 decides("perplexity/pplx-decider-v1.3", 0.02, Some(262_144)),
+                decides("liquid/d1.3-ultra:free", 0.0, Some(32_768)),
+                decides("baseten/joey-1", 0.01, Some(32_768)),
                 decides("antdigital/lingdt-decision-fast-1.0:free", 0.0, Some(32_768)),
-                decides("respan/span-01", 0.02, None),
+                decides("respan/span-02", 0.02, None),
             ],
         );
         let other = seller(
@@ -1902,41 +1953,68 @@ mod tests {
             1.0,
             vec![decides("perplexity/pplx-decider-v1.3", 0.01, Some(131_072))],
         );
-        let candidates = deciders(&[router, other]);
+        // As DecisionBench scored them on 2026-12-11; it scores no model without every result,
+        // such as Ant's.
+        let scored = |slug: &str, label: &str, score: f64| DecisionScore {
+            slug: slug.into(),
+            label: label.into(),
+            score,
+        };
+        let scores = [
+            scored("liquid/d1.3-ultra", "d1.3-ultra", 87.6),
+            scored("perplexity/pplx-decider-v1.3", "Decider V1.3", 79.6),
+            scored("respan/span-02", "Span 02", 60.0),
+            scored("baseten/joey-1", "Joey 1", 27.7),
+        ];
+        let candidates = deciders(&scores, 60.0, &[router, other]);
         let seen: Vec<_> = (candidates.iter())
-            .map(|c| (c.target(), c.name.as_str(), c.context, c.price.map(|p| p.input)))
+            .map(|c| {
+                (
+                    c.target(),
+                    c.benchmark.as_str(),
+                    c.score,
+                    c.context,
+                    c.price.map(|p| p.input),
+                )
+            })
             .collect();
-        // A free one counts at the least price of the same model; one without is free only.
+        // Joey scores less than the floor, and Span's context is unknown. A free one counts
+        // at the least price of the same model; one without is free only.
         let target = |model: &str| model.to_owned();
         assert_eq!(
             seen,
             [
                 (
                     target("router/perplexity/pplx-decider-v1.3:free"),
-                    "pplx-decider-v1-3",
+                    "Decider V1.3",
+                    79.6,
                     262_144,
                     Some(0.01)
                 ),
                 (
                     target("router/perplexity/pplx-decider-v1.3"),
-                    "pplx-decider-v1-3",
+                    "Decider V1.3",
+                    79.6,
                     262_144,
                     None
                 ),
                 (
-                    target("router/antdigital/lingdt-decision-fast-1.0:free"),
-                    "lingdt-decision-fast-1-0",
+                    target("router/liquid/d1.3-ultra:free"),
+                    "d1.3-ultra",
+                    87.6,
                     32_768,
                     None
                 ),
                 (
                     target("other/perplexity/pplx-decider-v1.3"),
-                    "pplx-decider-v1-3",
+                    "Decider V1.3",
+                    79.6,
                     131_072,
                     None
                 ),
             ]
         );
+        assert_eq!(candidates[0].name, "pplx-decider-v1-3");
         assert!((candidates.iter()).all(|c| c.endpoint == Feature::Decisions && !c.cached()));
         assert!(!candidates[2].countable(), "no budget can count it");
     }

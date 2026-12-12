@@ -396,7 +396,10 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let failed = view.usage.iter().map(|u| u.errors).sum::<u64>();
     let cost = view.usage.iter().map(|u| u.cost).sum::<f64>();
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
-    let near = (view.preference).map_or(String::new(), |score| {
+    let pool = |endpoint: &str| view.pools.iter().find(|pool| pool.endpoint == endpoint);
+    let (floor, preference) = pool("chat_completions").map_or((0.0, None), |pool| (pool.floor, pool.preference));
+    let decisions = pool("decisions").map(|pool| pool.floor);
+    let near = preference.map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });
     rsx! {
@@ -405,7 +408,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             p { class: "muted",
                 "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
-                " scores at least {view.floor} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
+                " scores at least {floor} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
                 "On a plan, routing counts that times the plan's pace (Pace): of each window that limits the model, the share of its time that is left over the share of its allowance that is left, from 0.1 to 10; the longest window in full, the shorter ones to the power of 0.1. A model counts that pace to a power that grows with its price of uncached input, from 0.3 at 0.1 USD per million tokens to 1.3 at 1.50 USD, so that an allowance left unused goes to the plan's better, dearer models, and one that runs out is saved on its cheap ones. "
                 "A request that no model has a start of cached gets a pick: one at random of the models that can answer. "
@@ -419,7 +422,13 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
-                "Decisions go to the decision models of those providers, which take decisions and no chats, of those whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. No benchmark scores them, so that they count alike: a pick among them goes by what the decision is expected to cost, its input at the price of input, since nothing routes decisions by their cache. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
+                if let Some(floor) = decisions {
+                    "Decisions go to the decision models of those providers, which take decisions and no chats, of those that "
+                    a { href: "https://www.decisionbench.lol/", "DecisionBench" }
+                    " ("
+                    a { href: "https://creativecommons.org/licenses/by/4.0/", "CC BY 4.0" }
+                    ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. A pick among them goes by score and cost as for chats, a decision's input at the price of input, since nothing routes decisions by their cache. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
+                }
                 "Candidates worked out {built}."
             }
             for error in view.errors {
@@ -440,9 +449,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
 #[component]
 fn Candidates(pool: PoolView) -> Element {
     let chats = pool.endpoint != "decisions";
-    let (title, latest, input) = match chats {
-        true => ("Chats", "chat", "cached input"),
-        false => ("Decisions", "decision", "input"),
+    let (title, latest, input, score) = match chats {
+        true => ("Chats", "chat", "cached input", "Index"),
+        false => ("Decisions", "decision", "input", "Score"),
     };
     let usable = pool.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = pool.candidates.len();
@@ -458,9 +467,10 @@ fn Candidates(pool: PoolView) -> Element {
                         th { "Input" }
                         if chats {
                             th { "Effort" }
-                            th { "Benchmark" }
-                            th { class: "num", "Index" }
-                        } else {
+                        }
+                        th { "Benchmark" }
+                        th { class: "num", "{score}" }
+                        if !chats {
                             th { class: "num", title: "tokens of input, as its model list or the configuration says", "Context" }
                         }
                         th { "Paid" }
@@ -488,9 +498,10 @@ fn Candidates(pool: PoolView) -> Element {
                             td { {c.input.join(", ")} }
                             if chats {
                                 td { "{c.effort}" }
-                                td { "{c.benchmark}" }
-                                td { class: "num", "{c.intelligence:.1}" }
-                            } else {
+                            }
+                            td { "{c.benchmark}" }
+                            td { class: "num", "{c.score:.1}" }
+                            if !chats {
                                 td { class: "num", {count(c.context)} }
                             }
                             td { "{c.tier}" }

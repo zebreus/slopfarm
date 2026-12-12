@@ -182,6 +182,25 @@ Open weights: Cloudflare's Clef and Clef-flash (Apache 2.0, on Hugging Face as
 License, [models](https://docs.liquid.ai/lfm/models/decision-models.md)) and Nace's
 `nace-ai/drex-v1.5` (Open RAIL-M, [card](https://huggingface.co/nace-ai/drex-v1.5)).
 
+### Quality, by independent benchmarks
+
+- [DecisionBench](https://www.decisionbench.lol/) runs every decision model of OpenRouter
+  through the same seven frozen benchmarks: sudoku, rule following, consistency, weighing
+  risk, fairness, finance and long documents. It publishes the scores free as JSON
+  ([`leaderboard.json`](https://www.decisionbench.lol/leaderboard.json), CC BY 4.0), by
+  OpenRouter's IDs, and looks for new models daily. On 2026-12-11 it scored 38 models in
+  full, from 14.3 to 88: Bison 1 88, d1.3-ultra 87.6, Decider v1.3 79.6, Jev 1.14 66.6,
+  `parallel/decisions-fast` 59.3, `baseten/joey-1` 27.7. The overall score is relative:
+  on each benchmark, the best model scores 100 and the worst 0. slopfarm's routing model
+  goes by it.
+- Artificial Analysis's
+  [Decision Index](https://artificialanalysis.ai/evaluations/artificial-analysis-decision-index)
+  v2.1 scores 30 decision models on their hosts, and some language models, on six
+  evaluations, with calibration as a Brier score and the cost of a task. Its API serves
+  it at `GET /api/v2/language/decision` to Pro keys only: a free key got 403 "Decision
+  Index leaderboard requires a Pro subscription" on 2026-12-12, and its free lists hold no
+  decision models.
+
 ### Speed, by the vendors' own measurements
 
 | Model | Latency | Measured by |

@@ -1,8 +1,9 @@
 //! Decisions in System One's shape behind the gateway: they go only to decision models and
 //! chats only to the others, without a request to the provider that would fail; they pass
 //! through as the provider answered, with secrets hidden from it, and count against
-//! budgets as chats do. The routing model picks among the decision models that take a
-//! decision, and one that declined every question refused it.
+//! budgets as chats do. With DecisionBench, the routing model picks among the decision
+//! models that it scores at least a floor and that take a decision, and one that declined
+//! every question refused it.
 
 mod common;
 
@@ -12,6 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
+use slopfarm_upstream::Feature;
 
 use common::{Seen, Setup, artificial_analysis, benchmark, completion, json, secrets, serve};
 
@@ -40,6 +42,10 @@ fn openrouter(seen: Seen) -> Router {
                 decider(PAID, "0.00000002", 4_096, &["text"]),
                 // No routing model knows how many tokens it takes.
                 decider("liquid/d1.2", "0.00000002", 0, &["text", "image"]),
+                // DecisionBench scores it less than the floor.
+                decider("baseten/joey-1", "0.00000001", 32_768, &["text"]),
+                // DecisionBench does not score it.
+                decider("lab/unscored", "0.00000001", 32_768, &["text"]),
             ]);
         }
         axum::Json(json!({"data": data}))
@@ -70,17 +76,42 @@ fn openrouter(seen: Seen) -> Router {
         .route("/v1/chat/completions", post(chat))
 }
 
+/// DecisionBench's leaderboard, as on 2026-12-11; it scores one model on some benchmarks
+/// only. The configuration that names it, with the floor.
+async fn decision_bench(floor: f64) -> String {
+    let model = |slug: &str, label: &str, score: f64, rank: Option<u32>| {
+        json!({"slug": slug, "label": label, "vendor": "Lab", "score": score,
+            "rankAllVersions": rank})
+    };
+    let board = json!({"models": [
+        model("perplexity/pplx-decider-v1.3", "Decider V1.3", 79.6, Some(5)),
+        model("liquid/d1.2", "d1.2", 70.1, Some(16)),
+        model("baseten/joey-1", "Joey 1", 27.7, Some(37)),
+        model("lab/unscored", "Unscored", 90.0, None),
+    ]});
+    let leaderboard = move || async move { axum::Json(board) };
+    let base = serve(Router::new().route("/leaderboard.json", get(leaderboard))).await;
+    let url = format!("{}/leaderboard.json", base.trim_end_matches("/v1"));
+    format!("[decision_bench]\nurl = \"{url}\"\nscore_floor = {floor}\n")
+}
+
 /// The gateway in front of the mock as OpenRouter, and as OpenAI, whose decisions take
 /// another shape; with the routing model, for which Artificial Analysis scores the chat
-/// model, and an alias that tries the free decision model first.
-async fn gateway() -> Setup<Seen> {
+/// model and DecisionBench, with a floor if one is given, the decision models; and an
+/// alias that tries the free decision model first.
+async fn gateway(floor: Option<f64>) -> Setup<Seen> {
     let seen = Seen::default();
     let base = serve(openrouter(seen.clone())).await;
     let (dir, aa) = artificial_analysis(json!([benchmark("Chat", "chat", 40.0, 1.0, (1.0, 2.0))])).await;
+    let decisions = match floor {
+        Some(floor) => decision_bench(floor).await,
+        None => String::new(),
+    };
     let config = format!(
         r#"
         hide_secrets = true
         {aa}
+        {decisions}
         [providers.router]
         base_url = "{base}"
         dialect = "openrouter"
@@ -116,7 +147,7 @@ impl Setup<Seen> {
 
 #[tokio::test]
 async fn decisions_pass_through_with_secrets_hidden_and_count_against_budgets() {
-    let setup = gateway().await;
+    let setup = gateway(Some(60.0)).await;
     let [aws, ..] = secrets();
     let state = format!("deploy with {aws}");
     let response = setup.decide(&format!("router/{DECIDER}"), state.as_str()).await;
@@ -148,7 +179,7 @@ async fn decisions_pass_through_with_secrets_hidden_and_count_against_budgets() 
 
 #[tokio::test]
 async fn decisions_go_only_to_decision_models_and_chats_to_the_others() {
-    let setup = gateway().await;
+    let setup = gateway(Some(60.0)).await;
     let refused = async |response: Response| {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let error = json(response).await;
@@ -168,7 +199,7 @@ async fn decisions_go_only_to_decision_models_and_chats_to_the_others() {
 
 #[tokio::test]
 async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision() {
-    let setup = gateway().await;
+    let setup = gateway(Some(60.0)).await;
     let image =
         json!(["Is this code?", {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]);
     let response = setup.decide(RECOMMENDED, image).await;
@@ -187,10 +218,20 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
         ),
         (Some(decisions.tokens), Some(0))
     );
-    // A model whose context is unknown is no candidate.
-    let targets: Vec<_> = decisions.candidates.iter().map(|c| c.candidate.target()).collect();
-    assert_eq!(targets.len(), 2, "{targets:?}");
-    assert!(!targets.contains(&"router/liquid/d1.2".to_owned()));
+    // A model whose context is unknown is no candidate, nor one that DecisionBench scores
+    // less than the floor or not at all.
+    let mut seen: Vec<_> = (decisions.candidates.iter())
+        .map(|c| (c.candidate.target(), c.candidate.benchmark.as_str(), c.candidate.score))
+        .collect();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        seen,
+        [
+            (format!("router/{PAID}"), "Decider V1.3", 79.6),
+            (format!("router/{DECIDER}"), "Decider V1.3", 79.6),
+        ]
+    );
+    assert_eq!((decisions.endpoint, decisions.floor), (Feature::Decisions, 60.0));
 
     // About 5,000 tokens fit the free model alone, 10,000 none.
     let response = setup.decide(RECOMMENDED, "word ".repeat(5_000)).await;
@@ -231,7 +272,7 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
 
 #[tokio::test]
 async fn a_decision_whose_every_question_was_declined_goes_to_the_next_model() {
-    let setup = gateway().await;
+    let setup = gateway(Some(60.0)).await;
     let response = setup.decide("decide", "decline").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["answers"]["code"]["noul"], 0.97);
@@ -245,4 +286,37 @@ async fn a_decision_whose_every_question_was_declined_goes_to_the_next_model() {
     // What the refusal cost, 0.002 USD, counts against the budget of 0.001.
     let refused = setup.decide(&format!("router/{DECIDER}"), "hi").await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn without_decision_models_at_the_floor_no_decision_is_answered() {
+    let setup = gateway(Some(80.0)).await;
+    let response = setup.decide(RECOMMENDED, "fn main() {}").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = &json(response).await["error"];
+    assert_eq!(error["code"], "no_model_available");
+    let message = error["message"].as_str().unwrap();
+    let expected = "no model for slopfarm/recommended-option takes decisions, scores at least 80 at \
+        DecisionBench and states its context.";
+    assert!(message.starts_with(expected), "{message}");
+    assert!(setup.sent().is_empty(), "nothing reached the provider");
+}
+
+#[tokio::test]
+async fn without_decisionbench_the_routing_model_takes_no_decisions() {
+    let setup = gateway(None).await;
+    let response = setup.decide(RECOMMENDED, "fn main() {}").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = &json(response).await["error"];
+    assert_eq!(
+        (&error["code"], &error["param"]),
+        (&json!("unsupported_feature"), &json!("decisions"))
+    );
+    assert!(setup.sent().is_empty(), "nothing reached the provider");
+    let models = setup.models(None).await;
+    let listed = models.iter().find(|m| m["id"] == RECOMMENDED).unwrap();
+    assert_eq!(listed["architecture"]["output_modalities"], json!(["text"]));
+    let pools = setup.router(RECOMMENDED).status().pools;
+    let endpoints: Vec<_> = pools.iter().map(|p| p.endpoint).collect();
+    assert_eq!(endpoints, [Feature::ChatCompletions]);
 }

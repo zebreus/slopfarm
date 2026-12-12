@@ -149,9 +149,11 @@ with `{"type": "refusal"}`. A decision whose every question was declined is a re
 the next target gets it, and nothing cools down. One that answered any question passes
 as it came.
 
-The routing model picks among the decision models whose context their list or the
-configuration states (see the README). OpenRouter lists a context of 0 for some, which
-counts as unknown. Seen live at OpenRouter on 2026-12-12:
+The routing model picks among the decision models that DecisionBench scores at least a
+floor and whose context their list or the configuration states (see the README).
+OpenRouter lists a context of 0 for some, which counts as unknown. DecisionBench names
+the models by OpenRouter's IDs; TypeSafe names Jev `jev-1.14.0` and `jev-latest`, which
+match none of them. Seen live at OpenRouter on 2026-12-12:
 
 - Decision models charge nothing for output, and 0 to 0.24 USD per million tokens of
   input. `perplexity/pplx-decider-flash-v1.2` cost 0.00000129 USD for 129 tokens, and
@@ -161,7 +163,9 @@ counts as unknown. Seen live at OpenRouter on 2026-12-12:
   `annotations`.
 - Answers differ widely. Asked whether a short Python function is code, Perplexity's
   models said 0.98 to 0.998, `parallel/decisions-fast` 0.69, `baseten/joey-1` 0.45 and
-  `antdigital/lingdt-decision-fast-1.0:free` 0.28.
+  `antdigital/lingdt-decision-fast-1.0:free` 0.28. DecisionBench ranks them alike:
+  Perplexity's v1.3 79.6 and Flash v1.3 61.3, `parallel/decisions-fast` 59.3,
+  `baseten/joey-1` 27.7, and Ant's model on some benchmarks only.
 - A key that may use only some models got answers from others at `/systemone`, such as
   `liquid/d1.2` for a key that may use only Perplexity's v1.2 models.
 - A `choice` question takes its options as a record in `criteria`; a list gets 400

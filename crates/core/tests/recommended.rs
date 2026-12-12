@@ -12,6 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use slopfarm_upstream::Feature;
 
 use common::{
     Setup, age_model_lists, artificial_analysis, benchmark, chunks, eventually, json, serve, serve_images, text,
@@ -966,12 +967,6 @@ async fn without_models_at_the_floor_nothing_answers() {
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(json(response).await["error"]["code"], "no_model_available");
-    // Nor does a decision without decision models.
-    let decision = json!({"model": RECOMMENDED, "state": "hi", "questions": {"greets": {"type": "noul"}}});
-    let response = (setup.call(Method::POST, "/v1/systemone", None, Body::from(decision.to_string()))).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let error = json(response).await;
-    assert_eq!(error["error"]["code"], "no_model_available", "{error}");
     assert!(got(&setup.mock).is_empty());
     // Such a refusal is journaled without a provider.
     let records = setup.records().await;
@@ -992,8 +987,10 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let setup = Setup::new(seen, dir, &config).await;
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(json(response).await["model"], "small-model", "28 is over 25");
-    let router = setup.router(RECOMMENDED);
-    assert_eq!((router.floor(), router.preference()), (25.0, Some(45.0)));
+    // It serves chats alone, without DecisionBench.
+    let pools = setup.router(RECOMMENDED).status().pools;
+    let chats: Vec<_> = pools.iter().map(|p| (p.endpoint, p.floor, p.preference)).collect();
+    assert_eq!(chats, [(Feature::ChatCompletions, 25.0, Some(45.0))]);
 }
 
 #[tokio::test]
@@ -1079,7 +1076,7 @@ async fn the_routing_model_picks_among_the_providers_that_name_it() {
             (
                 c.candidate.target(),
                 c.candidate.benchmark.as_str(),
-                c.candidate.intelligence,
+                c.candidate.score,
                 c.prompts,
             )
         })

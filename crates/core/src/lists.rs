@@ -48,7 +48,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         providers: impl Iterator<Item = &'a Arc<Provider>>,
         store: Store,
     ) -> Self {
-        let mut stored = store.lists::<T>(table).await;
+        let mut stored = store.lists(table, |_| true).await;
         let lists = providers
             .map(|provider| (provider.name.clone(), cache(stored.remove(&*provider.name), CURRENT)))
             .collect();
@@ -147,21 +147,32 @@ pub(crate) async fn keep<T: Serialize>(store: &Store, table: &str, name: &str, f
 }
 
 /// The tables of the lists: `model_lists` and `price_lists` by provider, `directories` by
-/// source.
+/// source, each source's list of a kind of its own.
 impl Store {
-    /// The lists in `table` by provider or source, as stored last, with when each was
-    /// fetched; none if they cannot be read.
-    pub(crate) async fn lists<T: DeserializeOwned>(&self, table: &str) -> HashMap<String, (SystemTime, T)> {
+    /// The lists in `table` of the providers or sources that `wanted` names, as stored
+    /// last, with when each was fetched; none if they cannot be read.
+    pub(crate) async fn lists<T: DeserializeOwned>(
+        &self,
+        table: &str,
+        wanted: impl Fn(&str) -> bool,
+    ) -> HashMap<String, (SystemTime, T)> {
         let list = |row: &Row| {
+            let name: String = row.get(0)?;
+            if !wanted(&name) {
+                return Ok(None);
+            }
             let list = serde_json::from_str(&row.get::<String>(2)?)
                 .map_err(|e| turso::Error::Error(format!("a list stored in {table} is not valid: {e}")))?;
-            Ok((row.get(0)?, (time(row.get(1)?), list)))
+            Ok(Some((name, (time(row.get(1)?), list))))
         };
         let sql = format!("SELECT * FROM {table}");
         let lists = async { all(&self.connect()?, &sql, (), list).await };
-        lists.await.map(HashMap::from_iter).unwrap_or_else(|error| {
-            tracing::warn!(%error, table, "cannot read the stored lists");
-            HashMap::new()
-        })
+        lists
+            .await
+            .map(|lists| lists.into_iter().flatten().collect())
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, table, "cannot read the stored lists");
+                HashMap::new()
+            })
     }
 }

@@ -129,10 +129,6 @@ base_url = "http://127.0.0.1:11434/v1"
 # base_url = "https://api.typesafe.ai/v1"
 # api_key_file = "/run/secrets/typesafe"
 # lacks = ["chat_completions", "text_completions"]
-# The routing model picks among the decision models whose context the model list or the
-# configuration states. Jev takes 64,000 tokens at TypeSafe.
-# [providers.typesafe.models."jev-latest"]
-# context = 64_000
 
 # Providers that search the web and serve no models: Exa, Tavily and Firecrawl, detected
 # from base_url. slopfarm searches with them for requests with `web_search_options`, the
@@ -238,6 +234,17 @@ base_url = "http://127.0.0.1:11434/v1"
 # [artificial_analysis.ratings]
 # "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
 # "muse-spark-1.3" = { points = 0 }  # its own score, not slopfarm's -6
+
+# Scores of decision models from DecisionBench (https://www.decisionbench.lol/, CC BY
+# 4.0): every decision model of OpenRouter takes its seven benchmarks, for an overall
+# score from 0 to 100. With them, the routing model takes decisions: it sends each to one
+# of the decision models that DecisionBench scores at least `score_floor`, by their names
+# at OpenRouter, of those whose context the model list or the configuration states, and
+# picks as for chats, by score and cost. The list is fetched at most every hour; the
+# database keeps it as fetched last.
+# [decision_bench]
+# url = "https://www.decisionbench.lol/leaderboard.json"  # default
+# score_floor = 60  # default: 60
 
 # models.dev's list of every provider's models with their prices (https://models.dev/),
 # mirrored for later use, such as to tell which providers serve a model and at what list

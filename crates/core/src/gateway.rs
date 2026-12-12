@@ -23,6 +23,7 @@ use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
 use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
 use crate::cost::{FetchedPrices, Prices, Pricing};
+use crate::decisionbench::DecisionBench;
 use crate::directory::Directory;
 use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoning};
 use crate::hiding::{Hidden, Revealed, Secrets};
@@ -308,6 +309,13 @@ impl Gateway {
                 ratings: aa.ratings.clone(),
                 floor: aa.score_floor,
                 preference: aa.score_preference,
+                decisions: match &config.decision_bench {
+                    Some(bench) => Some((
+                        DecisionBench::new(bench.url.as_deref(), store.clone()).await,
+                        bench.score_floor,
+                    )),
+                    None => None,
+                },
                 quotas: quotas.clone(),
                 models: models.clone(),
                 budgets: budgets.clone(),

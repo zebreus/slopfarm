@@ -44,8 +44,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   providers' limits, cooldowns, secret hiding and the journal apply as to chats; the
   usage is `input_tokens` and `output_tokens`, as System One spells it. A decision whose
   every question the model declined is a refusal: the next target gets it, and where none
-  is left, the consumer gets `400` with `code: "content_policy_violation"`. The routing
-  model picks a decision model for each decision.
+  is left, the consumer gets `400` with `code: "content_policy_violation"`. With the
+  scores of DecisionBench, the routing model picks a decision model for each decision.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
   models of every provider that the client may use. slopfarm fetches each provider's
   list at start, unless the database kept it, and waits up to 10 seconds for it; then
@@ -525,11 +525,21 @@ configuration says (`context`). `routing_models = []` keeps a provider out, such
 paid by use that only aliases should reach. Without a provider that names it, the
 routing model does not exist.
 
-Decisions at `/v1/systemone` go to the decision models of those providers instead: the
-models that take decisions and no chats, of those whose context their provider's model
-list or the configuration states. No benchmark scores them, so that they count alike:
-a pick among them goes by what the decision is expected to cost, its input at the price
-of input, since nothing routes decisions by what the providers' caches hold. Their
+With the scores of [DecisionBench](https://www.decisionbench.lol/) under
+`[decision_bench]`, the routing model takes decisions at `/v1/systemone` too. They go to
+the decision models of those providers: the models that take decisions and no chats, of
+those that DecisionBench scores at least `score_floor`, 60 by default, and whose context
+their provider's model list or the configuration states. DecisionBench gives every
+decision model of OpenRouter the same seven benchmarks, such as following written rules,
+weighing risk and reading long documents, and each model an overall score from 0 to 100:
+on each benchmark the best model scores 100 and the worst 0. Its data is under CC BY 4.0.
+It names the models by OpenRouter's IDs; a model counts by its name without the vendor,
+as for Artificial Analysis, so that `perplexity/pplx-decider-v1.3:free` has the score of
+`perplexity/pplx-decider-v1.3`. A model that it scores on some benchmarks only counts as
+unscored. slopfarm fetches the list at most every hour, and the database keeps it as
+fetched last. A pick among the decision models goes by score and cost as for chats, with
+5 points worth twice the cost and no preferred score; a decision's input counts at the
+price of input, since nothing routes decisions by what the providers' caches hold. Their
 answers count as none, since they hold a few tokens and decision models charge none for
 them at OpenRouter. A free one counts against budgets at the least price that a
 provider asks for the same model, such as `perplexity/pplx-decider-v1.3:free` at that
@@ -540,6 +550,12 @@ goes to the next. The answer names the model the same at every provider, such as
 no output tokens, since the answers hold no text. The model list says that the routing
 model answers `text` and `decisions` in `architecture.output_modalities`; its
 `input_modalities` and `context_length` are those of chats.
+
+```toml
+[decision_bench]
+url = "https://www.decisionbench.lol/leaderboard.json"  # default
+score_floor = 60                                        # default
+```
 
 When a provider refuses a request, by a content filter or a policy, in an error or in its
 answer, the routing model picks again among its abliterated candidates and tries them first,
@@ -675,8 +691,8 @@ that can be made to call one. Without one, the request gets `400` with `code:
 "unsupported_feature"` and the feature in `param`, such as `images`. Routing models take
 nothing that few models give, or that means something else at each model: requests with
 `logprobs`, `logit_bias`, `store`, `moderation` or audio answers, with
-`web_search_options` where no provider searches the web, and text completions at
-`/v1/completions`, get the same `400`.
+`web_search_options` where no provider searches the web, text completions at
+`/v1/completions`, and decisions without DecisionBench, get the same `400`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -729,8 +745,8 @@ answers are, what the request is expected to cost and on a plan the pace it coun
 chance that a pick gets it, whether it can answer now, how many prompts it likely has
 cached that no later one went on from, and how many blobs of encrypted reasoning it wrote;
 and marks what each answers that most models refuse. The decision models have a table of
-their own, in the order for the latest decision: the input and tokens each takes, its
-prices of input and output, what the decision is expected to cost, the chance that a
+their own, in the order for the latest decision: the input each takes, DecisionBench's
+name and score of it, the tokens it takes, its prices of input and output, what the decision is expected to cost, the chance that a
 pick gets it and whether it can answer now. The Providers card shows the routing
 models of each provider, and marks those with `plan = true` or a `plan_price` (OpenCode
 Go's candidates count as on a plan without the mark) and what their models answer that
