@@ -28,7 +28,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 15] = [
+const MIGRATIONS: [&str; 16] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -44,11 +44,12 @@ const MIGRATIONS: [&str; 15] = [
     include_str!("migrations/13_forget_quoted_passwords.sql"),
     include_str!("migrations/14_forget_secrets.sql"),
     include_str!("migrations/15_blobs.sql"),
+    include_str!("migrations/16_error_codes.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
     prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens, ttft_ms, duration_ms, attempts, response_id, cost, charged, throttled, \
-    cache_write_tokens, search_provider, search_cost";
+    cache_write_tokens, search_provider, search_cost, code";
 
 /// The requests that failed: those whose consumer went away count as left, not failed.
 const FAILED: &str = "status >= 400 AND status <> 499";
@@ -81,6 +82,8 @@ pub struct Record {
     /// provider failed in the middle of a stream, 504 if it stalled.
     pub status: u16,
     pub error: Option<String>,
+    /// The error's code, such as `content_policy_violation`, where it names one.
+    pub code: Option<String>,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     /// The prompt tokens read from the provider's prompt cache, and those written to it.
@@ -123,6 +126,7 @@ impl Record {
             stream: false,
             status: 0,
             error: None,
+            code: None,
             prompt_tokens: None,
             completion_tokens: None,
             cached_tokens: None,
@@ -149,9 +153,10 @@ pub struct Attempt {
     pub model: String,
     /// The effort that the routing model sent, if it picked the target.
     pub effort: Option<String>,
-    /// As for the record: the HTTP status of the answer, and the error.
+    /// As for the record: the HTTP status of the answer, the error and its code.
     pub status: u16,
     pub error: Option<String>,
+    pub code: Option<String>,
     pub duration: Duration,
     /// What its answers cost, those the consumer did not get included, and what they count
     /// against the budgets of the model as requested and of the client.
@@ -334,7 +339,7 @@ impl Store {
     /// The latest records with their IDs, newest first.
     pub async fn recent(&self, limit: u32) -> Result<Vec<(i64, Record)>, turso::Error> {
         let sql = format!("SELECT {COLUMNS}, id FROM requests ORDER BY id DESC LIMIT ?1");
-        all(&self.connect()?, &sql, (limit,), |row| Ok((row.get(23)?, record(row)?))).await
+        all(&self.connect()?, &sql, (limit,), |row| Ok((row.get(24)?, record(row)?))).await
     }
 
     /// The requests that a target took since then, oldest first: those it answered and
@@ -364,7 +369,7 @@ impl Store {
 
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
-        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged FROM attempts \
+        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code FROM attempts \
                    WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
             Ok(Attempt {
@@ -376,6 +381,7 @@ impl Store {
                 duration: duration(row.get(5)?),
                 cost: row.get(6)?,
                 charged: row.get(7)?,
+                code: row.get(8)?,
                 exchanges: Vec::new(),
                 blobs: Vec::new(),
             })
@@ -518,7 +524,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
     let tx = conn.unchecked_transaction().await?;
     let mut insert = tx
         .prepare(&format!(
-            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+            "INSERT INTO requests ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)"
         ))
         .await?;
     for (r, trail) in batch {
@@ -547,6 +553,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
             stored(r.cache_write_tokens).into(),
             r.search_provider.as_deref().into(),
             r.search_cost.into(),
+            r.code.as_deref().into(),
         ];
         insert.execute(values).await?;
         let request = tx.last_insert_rowid();
@@ -562,10 +569,11 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 (attempt.duration.as_millis() as i64).into(),
                 attempt.cost.into(),
                 attempt.charged.into(),
+                attempt.code.as_deref().into(),
             ];
             tx.execute(
-                "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
+                 code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 values,
             )
             .await?;
@@ -610,6 +618,7 @@ fn record(row: &Row) -> Result<Record, turso::Error> {
         throttled: row.get(19)?,
         search_provider: row.get::<Option<String>>(21)?.map(Into::into),
         search_cost: row.get(22)?,
+        code: row.get(23)?,
     })
 }
 
@@ -862,6 +871,7 @@ mod tests {
             effort: None,
             status: 200,
             error: None,
+            code: None,
             duration,
             cost: None,
             charged: None,
@@ -944,6 +954,7 @@ mod tests {
                 effort: None,
                 status: 200,
                 error: None,
+                code: None,
                 duration: Duration::ZERO,
                 cost: None,
                 charged: None,
@@ -1030,6 +1041,40 @@ mod tests {
 
     /// The requests whose prompts a target took, and so likely cached: those it answered,
     /// and streams that began, also where the consumer went away or the stream broke.
+    /// A failure keeps the code of its error, the request's and each attempt's.
+    #[tokio::test]
+    async fn failures_keep_the_codes_of_their_errors() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let code = Some("content_policy_violation".to_owned());
+        let refused = Record {
+            status: 400,
+            code: code.clone(),
+            ..record(SystemTime::now(), "m")
+        };
+        let attempt = Attempt {
+            provider: "p".into(),
+            model: "m".into(),
+            effort: None,
+            status: 400,
+            error: Some("I can't help with that.".into()),
+            code: code.clone(),
+            duration: Duration::ZERO,
+            cost: None,
+            charged: None,
+            exchanges: Vec::new(),
+            blobs: Vec::new(),
+        };
+        let trail = Trail {
+            attempts: vec![attempt],
+            ..Trail::default()
+        };
+        insert(&store.connect().unwrap(), &[(refused, trail)]).await.unwrap();
+        let (id, read) = store.recent(1).await.unwrap().remove(0);
+        assert_eq!(read.code, code);
+        assert_eq!(store.attempts(id).await.unwrap()[0].code, code);
+    }
+
     #[tokio::test]
     async fn the_requests_that_a_target_took_are_read_back() {
         let dir = crate::temp_dir();

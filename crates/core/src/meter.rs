@@ -106,6 +106,7 @@ impl Ticket {
             effort: effort.map(ToString::to_string),
             status: 0,
             error: None,
+            code: None,
             duration: Duration::ZERO,
             cost: None,
             charged: None,
@@ -154,7 +155,7 @@ impl Ticket {
             return;
         };
         attempt.duration = started.elapsed();
-        (attempt.status, attempt.error) = outcome(result);
+        (attempt.status, attempt.error, attempt.code) = outcome(result);
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
@@ -305,7 +306,7 @@ impl Ticket {
         self.close(result);
         let Some(mut record) = self.record.take() else { return };
         record.duration = self.started.elapsed();
-        (record.status, record.error) = outcome(result);
+        (record.status, record.error, record.code) = outcome(result);
         if let Some(last) = self.trail.attempts.last() {
             (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
         }
@@ -403,11 +404,18 @@ fn sum(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     a.into_iter().chain(b).reduce(|a, b| a + b)
 }
 
-/// The status and error that a result counts as.
-fn outcome(result: Result<(), &Error>) -> (u16, Option<String>) {
+/// The status, the error and its code that a result counts as.
+fn outcome(result: Result<(), &Error>) -> (u16, Option<String>, Option<String>) {
     match result {
-        Ok(()) => (200, None),
-        Err(error) => (error.status.as_u16(), Some(error.body.message.clone())),
+        Ok(()) => (200, None, None),
+        Err(error) => {
+            let code = (error.body.code.as_ref()).and_then(serde_json::Value::as_str);
+            (
+                error.status.as_u16(),
+                Some(error.body.message.clone()),
+                code.map(Into::into),
+            )
+        }
     }
 }
 

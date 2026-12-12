@@ -195,6 +195,10 @@ async fn after_a_refusal_the_abliterated_targets_come_first() {
         setup.limits.cooldowns().is_empty(),
         "a refusal says nothing of the target"
     );
+    // The journal keeps the refusal's code, which the dashboard names.
+    let codes: Vec<_> = (setup.records().await.into_iter()).map(|r| r.code).collect();
+    let refused = Some("content_policy_violation".to_owned());
+    assert_eq!(codes, [None, None, None, refused, None]);
 }
 
 #[tokio::test]

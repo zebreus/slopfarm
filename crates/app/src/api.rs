@@ -380,6 +380,8 @@ pub struct RequestRow {
     pub stream: bool,
     pub status: u16,
     pub error: Option<String>,
+    /// The error's code, such as `content_policy_violation`, where it names one.
+    pub code: Option<String>,
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub ttft_ms: Option<u64>,
@@ -413,6 +415,7 @@ pub struct AttemptRow {
     pub effort: Option<String>,
     pub status: u16,
     pub error: Option<String>,
+    pub code: Option<String>,
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,

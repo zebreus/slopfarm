@@ -55,7 +55,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   own. Clients see no other limits of providers, and no patterns of budgets.
 - `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
   `password` in the state directory, which slopfarm creates with a random password; any
-  user name will do. The data and code that the dashboard loads ask for it too.
+  user name will do. The data and code that the dashboard loads ask for it too. Lists
+  that grow, such as the secrets, the benchmarks, the candidates of a routing model and
+  the requests, show their first 10 rows until a click shows all.
 - `GET /`: a farm page in German, a bit of satire about organically harvested tokens, with
   its photos below `/farm/`. It shows no data. At its bottom, visitors can donate API
   keys, for inference, web search or anything else, each with the URL where it works and
@@ -577,7 +579,8 @@ resets. The longest window counts in full. The shorter ones, which limit bursts,
 nudge: their pace to the power of 0.1, from 0.79 to 1.26. OpenCode Go and Ablitron say
 only when their 5 hours, week and month reset, so each began as long before as it lasts,
 a month by the calendar. Budgets count what answers cost, never the pace. The dashboard
-shows each plan's pace with its limits, and OpenTelemetry as `slopfarm_plan_pace_ratio`.
+shows each plan's pace with its provider and its limits, and OpenTelemetry as
+`slopfarm_plan_pace_ratio`.
 That is the pace of all the plan's windows; a model that fewer of them limit counts at
 the pace of those, such as MiniMax-M4 at that of the week.
 
@@ -699,8 +702,8 @@ chance that a pick gets it,
 whether it can answer now, how many prompts it likely has cached that no later one went
 on from, and how many blobs of encrypted reasoning it wrote; and marks what each answers that most models refuse. The Providers card
 shows the routing models of each provider, marks those with `plan = true` or a
-`plan_price` (OpenCode Go's candidates count as on a plan without the mark), and what
-their models answer that most models refuse.
+`plan_price` (OpenCode Go's candidates count as on a plan without the mark), shows the
+pace of each plan, and what their models answer that most models refuse.
 
 ```toml
 [providers.ablitron]
@@ -748,7 +751,7 @@ proxies keep the connection open.
 Log lines, including one line per request, go to the systemd journal when slopfarm runs
 as a service, and to stdout otherwise. In addition, each request leaves a record in a
 [turso](https://github.com/tursodatabase/turso) database: client, model, provider,
-status, tokens, the prompt tokens read from and written to the provider's prompt cache,
+status, the error with its code, tokens, the prompt tokens read from and written to the provider's prompt cache,
 time to first token, duration, attempts, the provider's completion ID, the cost as it
 counts against budgets, multiplier included, whether the answer was throttled, and the
 provider that searched the web for the request, with what the search cost if the
@@ -756,10 +759,14 @@ provider says. Requests refused before they reach a provider are recorded too, w
 a provider: an unknown or forbidden model, a used-up budget, a feature that the model
 lacks. Each
 provider that a request went to leaves an attempt: the target, the effort that the
-routing model sent, if any, the status, the error, the duration, the cost, which counts
+routing model sent, if any, the status, the error with its code, the duration, the cost, which counts
 against the target's budgets, what it counts against the budgets of the model requested
 and of the client, and the blobs of encrypted reasoning that the consumer got from it,
-with the reasoning tokens they hold. The dashboard reads this database. For each model as
+with the reasoning tokens they hold. The dashboard reads this database. It names the
+reason of each request's and attempt's status in a word or two where the error's code or
+the status says it, such as `refusal`, `context exceeded` or `timeout`, with the status,
+the code and the error on hover; a request that succeeded only after an attempt failed
+shows yellow, not green. For each model as
 requested, it totals the last 24 hours: the requests, those that failed, the shares of
 new input, cache reads, cache writes and output in the tokens, and the cost. A consumer
 that went away does not count as a failure. The medians of the time to the first token

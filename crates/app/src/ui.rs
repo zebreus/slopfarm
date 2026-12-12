@@ -83,6 +83,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         donations,
     } = dashboard;
     let image_networks = setup.image_networks.join(", ");
+    let paces: Vec<_> = (limits.iter())
+        .filter_map(|l| Some((l.provider.clone(), l.pace?)))
+        .collect();
     rsx! {
         header { class: "top",
             div { class: "wrap bar",
@@ -109,7 +112,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !cooling.is_empty() {
                 Cooling { cooling }
             }
-            Providers { setup: setup.clone() }
+            Providers { setup: setup.clone(), paces }
             Prices { prices: setup.prices.clone(), fetched, directory, providers: setup.providers.clone() }
             Secrets { on: setup.hide_secrets, hidden }
             Donations { donations }
@@ -398,6 +401,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
     let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
     let total = view.candidates.len();
+    let (candidates, more) = use_more(view.candidates);
     let over = view.floor.map_or(String::new(), |floor| format!(" at least {floor}"));
     let near = (view.preference).map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
@@ -435,7 +439,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 table {
                     thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" } } }
                     tbody {
-                        for c in view.candidates {
+                        for c in candidates {
                             tr { key: "{c.target}",
                                 td { code { "{c.target}" } Uncensored { tags: c.uncensored } }
                                 td { {c.input.join(", ")} }
@@ -467,6 +471,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     }
                 }
             }
+            {more}
         }
     }
 }
@@ -478,6 +483,7 @@ fn Benchmarks(view: BenchmarksView) -> Element {
     let fetched = view.age.map_or("not fetched yet".into(), |seconds| {
         format!("fetched {} ago", age(seconds))
     });
+    let (top, more) = use_more(view.top);
     rsx! {
         section { class: "card",
             h2 { "Benchmarks" }
@@ -494,7 +500,7 @@ fn Benchmarks(view: BenchmarksView) -> Element {
                 table {
                     thead { tr { th { "Model" } th { class: "num", "Index" } th { class: "num", "Cost per task" } th { class: "num", "Time per task" } } }
                     tbody {
-                        for b in view.top {
+                        for b in top {
                             tr { key: "{b.name}{b.creator}",
                                 td {
                                     "{b.name}"
@@ -511,6 +517,7 @@ fn Benchmarks(view: BenchmarksView) -> Element {
                     }
                 }
             }
+            {more}
         }
     }
 }
@@ -518,6 +525,7 @@ fn Benchmarks(view: BenchmarksView) -> Element {
 /// The targets that failed recently, which cool down for a while.
 #[component]
 fn Cooling(cooling: Vec<CoolingRow>) -> Element {
+    let (cooling, more) = use_more(cooling);
     rsx! {
         section { class: "card",
             h2 { "Cooling down" }
@@ -537,6 +545,7 @@ fn Cooling(cooling: Vec<CoolingRow>) -> Element {
                     }
                 }
             }
+            {more}
         }
     }
 }
@@ -636,6 +645,8 @@ fn Prices(
 /// The secrets that providers saw only as placeholders, newest first.
 #[component]
 fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
+    let total = hidden.len() as u64;
+    let (hidden, more) = use_more(hidden);
     rsx! {
         section { class: "card",
             h2 { "Secrets" }
@@ -644,7 +655,7 @@ fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
             } else if hidden.is_empty() {
                 p { class: "muted", "No secret has reached slopfarm yet. Providers would see placeholders of the same format." }
             } else {
-                p { {plural(hidden.len() as u64, "secret")} " reached providers only as placeholders." }
+                p { {plural(total, "secret")} " reached providers only as placeholders." }
                 div { class: "scroll",
                     table {
                         thead { tr { th { "Secret" } th { "Placeholder" } th { "Kind" } th { "First hidden" } } }
@@ -660,6 +671,7 @@ fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
                         }
                     }
                 }
+                {more}
             }
         }
     }
@@ -667,13 +679,15 @@ fn Secrets(on: bool, hidden: Vec<SecretRow>) -> Element {
 
 #[component]
 fn Donations(donations: Vec<DonationRow>) -> Element {
+    let total = donations.len() as u64;
+    let (donations, more) = use_more(donations);
     rsx! {
         section { class: "card",
             h2 { "Donations" }
             if donations.is_empty() {
                 p { class: "muted", "No key has been donated yet. Visitors can donate keys at the bottom of the farm." }
             } else {
-                p { {plural(donations.len() as u64, "key")} " donated at the bottom of the farm, newest first." }
+                p { {plural(total, "key")} " donated at the bottom of the farm, newest first." }
                 div { class: "scroll",
                     table {
                         thead { tr { th { "Key" } th { "URL" } th { "Notes" } th { "Donated" } } }
@@ -689,6 +703,7 @@ fn Donations(donations: Vec<DonationRow>) -> Element {
                         }
                     }
                 }
+                {more}
             }
         }
     }
@@ -704,14 +719,15 @@ fn Uncensored(tags: Vec<String>) -> Element {
     }
 }
 
+/// The providers, with the pace of each plan, by provider.
 #[component]
-fn Providers(setup: Setup) -> Element {
+fn Providers(setup: Setup, paces: Vec<(String, f64)>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Providers" }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } } }
+                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass; routing counts the plan's prices times it", "Pace" } } }
                     tbody {
                         for ProviderRow { name, base_url, has_key, dialect, lacks, uncensored, models, plan, routing_models, searches, serves_models, .. } in setup.providers {
                             tr { key: "{name}",
@@ -742,6 +758,9 @@ fn Providers(setup: Setup) -> Element {
                                 td { if has_key { "file" } else { "none" } }
                                 td { class: "muted",
                                     if routing_models.is_empty() { "none" } else { {routing_models.join(", ")} }
+                                }
+                                td { class: "num",
+                                    {paces.iter().find(|(provider, _)| *provider == name).map_or("–".into(), |(_, pace)| format!("×{pace:.2}"))}
                                 }
                             }
                         }
@@ -826,6 +845,7 @@ fn Models(models: Vec<ModelRow>) -> Element {
 /// answered and what they cost; with `counted`, also what they counted against budgets.
 #[component]
 fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] counted: bool) -> Element {
+    let (rows, more) = use_more(rows);
     rsx! {
         div { class: "scroll",
             table {
@@ -852,6 +872,7 @@ fn ModelTable(rows: Vec<ModelRow>, label: String, #[props(default)] counted: boo
                 }
             }
         }
+        {more}
     }
 }
 
@@ -883,6 +904,7 @@ fn ModelLine(m: ModelRow, counted: bool) -> Element {
 fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, body_limit_mb: u64) -> Element {
     // The request whose attempts and bodies are open.
     let open = use_signal(|| None::<i64>);
+    let (recent, more) = use_more(recent);
     let ratio = bodies.size as f64 / bodies.stored.max(1) as f64;
     rsx! {
         section { class: "card",
@@ -924,6 +946,7 @@ fn Requests(recent: Vec<RequestRow>, bodies: BodiesView, keep_days_body: u64, bo
                         }
                     }
                 }
+                {more}
             }
         }
     }
@@ -952,7 +975,7 @@ fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
                     span { class: "chip", title: "{searched(provider, r.search_cost)}", "search" }
                 }
             }
-            td { Status { status: r.status, error: r.error.clone() } }
+            td { Status { status: r.status, code: r.code.clone(), error: r.error.clone(), retried: r.attempts > 1 } }
             td { class: "num", "{tokens(r.prompt_tokens)} / {tokens(r.completion_tokens)}" }
             td { class: "num", {r.ttft_ms.map_or("–".into(), millis)} }
             td { class: "num", "{millis(r.duration_ms)}" }
@@ -997,7 +1020,7 @@ fn Trail(r: RequestRow) -> Element {
                     td { class: "muted", "consumer" }
                     td { code { "{r.model}" } }
                     td {}
-                    td { Status { status: r.status, error: r.error.clone() } }
+                    td { Status { status: r.status, code: r.code.clone(), error: r.error.clone(), retried: r.attempts > 1 } }
                     td { class: "num", "{millis(r.duration_ms)}" }
                     td { class: "num", {r.cost.map_or("–".into(), usd)} }
                     td { class: "num", {r.charged.map_or("–".into(), usd)} }
@@ -1008,7 +1031,7 @@ fn Trail(r: RequestRow) -> Element {
                         td { class: "muted", "attempt {n}" }
                         td { code { "{a.provider}/{a.model}" } }
                         td { {a.effort.unwrap_or_default()} }
-                        td { Status { status: a.status, error: a.error } }
+                        td { Status { status: a.status, code: a.code, error: a.error } }
                         td { class: "num", "{millis(a.duration_ms)}" }
                         td { class: "num", {a.cost.map_or("–".into(), usd)} }
                         td { class: "num", {a.charged.map_or("–".into(), usd)} }
@@ -1047,15 +1070,69 @@ fn Bodies(bodies: Vec<BodyRow>, chosen: Signal<Option<BodyRow>>) -> Element {
     }
 }
 
-/// An HTTP status, with the error on hover.
+/// An HTTP status as the reason it gives, with the status, the code and the error on
+/// hover; yellow where it succeeded only after an attempt failed.
 #[component]
-fn Status(status: u16, error: Option<String>) -> Element {
-    let (class, label) = match status {
-        200..=299 => ("ok", status.to_string()),
-        499 => ("gone", "left".to_string()),
-        status => ("bad", status.to_string()),
+fn Status(status: u16, code: Option<String>, error: Option<String>, #[props(default)] retried: bool) -> Element {
+    let class = match status {
+        200..=299 if retried => "warn",
+        200..=299 => "ok",
+        499 => "gone",
+        _ => "bad",
     };
-    rsx! { span { class: "status {class}", title: error.unwrap_or_default(), "{label}" } }
+    let said = reason(status, code.as_deref());
+    let title = [Some(status.to_string()), code, error]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    rsx! { span { class: "status {class}", title, "{said}" } }
+}
+
+/// What a status and its error's code say, in a word or two; the status itself where they
+/// say no more than that something failed.
+fn reason(status: u16, code: Option<&str>) -> String {
+    let said = match (status, code) {
+        (200..=299, _) => "ok",
+        (499, _) => "left",
+        (_, Some("content_policy_violation")) => "refusal",
+        (_, Some("context_length_exceeded")) => "context exceeded",
+        (_, Some("budget_exceeded")) => "over budget",
+        (_, Some("quota_exceeded")) => "over quota",
+        (_, Some("unsupported_feature")) => "unsupported",
+        (_, Some("no_model_available")) => "no model",
+        (_, Some("model_not_found")) => "unknown model",
+        (_, Some("web_search_unavailable")) => "no search",
+        (_, Some("invalid_image_url")) => "bad image",
+        (400, _) => "bad request",
+        (403, _) => "forbidden",
+        (429, _) => "rate limited",
+        (502, _) => "provider error",
+        (504, _) => "timeout",
+        _ => return status.to_string(),
+    };
+    said.into()
+}
+
+/// How many rows of a list that grows show until a click shows all.
+const FIRST: usize = 10;
+
+/// The rows of a list that grows to show, the first ones until a click shows all, and the
+/// button that shows all or the first ones again.
+fn use_more<T>(mut rows: Vec<T>) -> (Vec<T>, Element) {
+    let mut all = use_signal(|| false);
+    let total = rows.len();
+    if !all() {
+        rows.truncate(FIRST);
+    }
+    let more = rsx! {
+        if total > FIRST {
+            button { class: "more", onclick: move |_| all.toggle(),
+                if all() { "show fewer" } else { "show {total - FIRST} more" }
+            }
+        }
+    };
+    (rows, more)
 }
 
 fn count(n: u64) -> String {
@@ -1121,6 +1198,7 @@ fn off_by(seen: f64, expected: f64) -> Element {
 /// Prices in USD per million tokens, each with a chip if it is published.
 #[component]
 fn PriceTable(rows: Vec<PriceRow>, chips: bool) -> Element {
+    let (rows, more) = use_more(rows);
     rsx! {
         div { class: "scroll",
             table {
@@ -1140,6 +1218,7 @@ fn PriceTable(rows: Vec<PriceRow>, chips: bool) -> Element {
                 }
             }
         }
+        {more}
     }
 }
 
@@ -1186,7 +1265,7 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{price, share, usd, wrong};
+    use super::{price, reason, share, usd, wrong};
 
     #[test]
     fn shares_are_whole_percents() {
@@ -1225,6 +1304,25 @@ mod tests {
     fn prices_drop_trailing_zeros() {
         for (amount, text) in [(0.075, "0.075"), (2.0, "2"), (0.18000000000000002, "0.18"), (0.0, "0")] {
             assert_eq!(price(amount), text, "{amount}");
+        }
+    }
+
+    #[test]
+    fn statuses_say_their_reasons() {
+        let cases = [
+            (200, None, "ok"),
+            (499, None, "left"),
+            (400, Some("content_policy_violation"), "refusal"),
+            (400, Some("context_length_exceeded"), "context exceeded"),
+            (400, Some("invalid_value"), "bad request"),
+            (429, Some("budget_exceeded"), "over budget"),
+            (429, None, "rate limited"),
+            (502, None, "provider error"),
+            (504, None, "timeout"),
+            (500, None, "500"),
+        ];
+        for (status, code, said) in cases {
+            assert_eq!(reason(status, code), said, "{status} {code:?}");
         }
     }
 
