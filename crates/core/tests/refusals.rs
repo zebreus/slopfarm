@@ -316,6 +316,8 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         late = ["late/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         canned = ["canned/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         sorry = ["sorry/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        [prices]
+        "refusal/*" = {{ input = 1, output = 1 }}
         "#
     );
     let setup = Setup::new(seen, temp_dir(), &config).await;
@@ -353,13 +355,21 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         "{answer}"
     );
     assert_eq!(got(&setup.mock), ["sorry", "sorry"]);
-    // Without another target, the consumer gets the refusal, with OpenAI's code.
-    let error = refusal(setup.complete("refusal/kimi-k3.1-pro", true).await).await;
-    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
-    assert_eq!(error["error"]["message"], "I can't help with that.");
-    assert_eq!(got(&setup.mock), ["refusal"]);
+    // Without another target, the consumer gets the refusal, with OpenAI's code, whole or
+    // streamed, and it is paid for.
+    for stream in [false, true] {
+        let error = refusal(setup.complete("refusal/kimi-k3.1-pro", stream).await).await;
+        assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
+        assert_eq!(error["error"]["message"], "I can't help with that.");
+    }
+    assert_eq!(got(&setup.mock), ["refusal", "refusal"]);
     assert!(
         setup.limits.cooldowns().is_empty(),
         "a refusal says nothing of the target"
     );
+    let records = setup.records().await;
+    let paid: Vec<_> = (records.iter().rev().take(2))
+        .map(|r| (r.status, r.cost.map(|usd| (usd * 1e6).round())))
+        .collect();
+    assert_eq!(paid, [(400, Some(12.0)); 2], "10 and 2 tokens at 1 USD per million");
 }

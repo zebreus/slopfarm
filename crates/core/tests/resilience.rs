@@ -84,19 +84,6 @@ impl Mock {
             )
                 .into_response(),
             ("whole", _) => common::completion(model, "Hi", usage),
-            ("refuse", false) => axum::Json(json!({
-                "id": id, "object": "chat.completion", "created": 1, "model": model, "usage": usage,
-                "choices": [{"index": 0, "finish_reason": "stop",
-                             "message": {"role": "assistant", "content": null, "refusal": "I can't help with that."}}]
-            }))
-            .into_response(),
-            ("refuse", true) => sse(vec![
-                delta(&id, 0, json!({"role": "assistant", "refusal": ""})),
-                delta(&id, 0, json!({"refusal": "I can't "})),
-                delta(&id, 0, json!({"refusal": "help with that."})),
-                json!({"id": id, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
-                json!({"id": id, "choices": [], "usage": usage}),
-            ]),
             ("tools", true) => sse(vec![
                 delta(
                     &id,
@@ -184,7 +171,7 @@ impl Mock {
             )
             .route(
                 "/v1/models",
-                get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "ok", "object": "model", "owned_by": "mock"}, {"id": "refuse", "object": "model"}]})) }),
+                get(|| async { axum::Json(json!({"object": "list", "data": [{"id": "ok", "object": "model", "owned_by": "mock"}, {"id": "invalid", "object": "model"}]})) }),
             )
     }
 }
@@ -203,26 +190,6 @@ async fn setup(extra: &str) -> Setup<Mock> {
          picky = [\"mock/invalid\", \"mock/ok\"]\n{extra}"
     );
     Setup::new(mock, dir, &config).await
-}
-
-#[tokio::test]
-async fn refusals_in_answers_fail_as_refusals_and_are_paid_for() {
-    let setup = setup("[prices]\n\"mock/*\" = { input = 1, output = 1 }").await;
-    let response = setup.chat(None, "mock/refuse", false).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let error = json(response).await;
-    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
-    assert_eq!(error["error"]["message"], "I can't help with that.");
-    // A stream that begins with a refusal fails before the consumer gets any of it.
-    let response = setup.chat(None, "mock/refuse", true).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(json(response).await["error"]["message"], "I can't help with that.");
-
-    let records = setup.records().await;
-    let seen: Vec<_> = (records.iter())
-        .map(|r| (r.status, r.cost.map(|usd| (usd * 1e6).round())))
-        .collect();
-    assert_eq!(seen, [(400, Some(12.0)); 2], "5 and 7 tokens at 1 USD per million");
 }
 
 #[tokio::test]
@@ -386,7 +353,7 @@ async fn rotated_provider_keys_are_picked_up() {
 #[tokio::test]
 async fn client_keys_are_created_rotated_restricted_and_expire() {
     let setup = setup(
-        "[clients.alice]\nkey_file = \"$DIR/keys/alice\"\nmodels = [\"fast\", \"mock/refuse*\"]\n\
+        "[clients.alice]\nkey_file = \"$DIR/keys/alice\"\nmodels = [\"fast\", \"mock/invalid*\"]\n\
          [clients.bob]\nkey_file = \"$DIR/keys/bob\"\nmodels = [\"fast\"]\n\
          [clients.carol]\nkey_file = \"$DIR/keys/carol\"\nexpires = 2000-01-01",
     )
@@ -408,14 +375,14 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
 
     assert_eq!(setup.chat(Some(&alice), "fast", false).await.status(), StatusCode::OK);
     assert_eq!(
-        setup.chat(Some(&alice), "mock/refuse", false).await.status(),
+        setup.chat(Some(&alice), "mock/invalid", false).await.status(),
         StatusCode::BAD_REQUEST,
-        "alice may ask, and the model refuses"
+        "alice may ask, and her request is wrong"
     );
     let response = setup.chat(Some(&alice), "mock/ok", false).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(json(response).await["error"]["type"], "permission_error");
-    assert_eq!(setup.model_ids(Some(&alice)).await, ["fast", "mock/refuse"]);
+    assert_eq!(setup.model_ids(Some(&alice)).await, ["fast", "mock/invalid"]);
 
     // Rotation: the old key stops working within a second, the new one works.
     std::fs::write(setup.dir.join("keys/bob"), "sf-rotated").unwrap();
