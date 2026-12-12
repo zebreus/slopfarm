@@ -154,11 +154,12 @@ where slopfarm knows when one can again. Without a provider that searches, web s
 goes only to models that search on their own.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
-private keys and passwords of over 200 kinds: AWS, Azure, Google, Anthropic, OpenAI,
-OpenRouter, GitHub, GitLab, Slack, Stripe, Hugging Face, Vault, Databricks, Grafana,
-Sentry, npm, PyPI, JWTs, PEM private keys, passwords in URLs, `.env` files and shell
-variables, `.netrc`, `curl -u`, `mysql -p`, `--password` and `--token` flags, JSON or
-YAML settings, headers such as `X-API-Key`, bearer tokens and more. The
+private keys and passwords of over 200 kinds: AWS, Azure, Google (also its OAuth codes
+and tokens), Anthropic, OpenAI, OpenRouter, GitHub, GitLab, Slack, Stripe, Hugging Face,
+Vault, Databricks, Grafana, Sentry, npm, PyPI, JWTs, PEM private keys, passwords and
+OAuth authorization codes in URLs, `.env` files and shell variables, `.netrc`,
+`curl -u`, `mysql -p`, `--password` and `--token` flags, JSON or YAML settings, headers
+such as `X-API-Key`, bearer tokens and more. The
 list is [crates/core/src/secrets.toml](crates/core/src/secrets.toml), which includes the
 rules of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT license). JSON text, such
 as the arguments of a tool call, is read with its escapes undone, so the secrets of a

@@ -1121,6 +1121,9 @@ mod tests {
                 "sntrys_eyJpYXQiO",
             ),
             ("google_api_key", p("AI", "za") + &fill(B64URL, 35, 14), "AIza"),
+            ("google_oauth_code", p("4/", "0A") + &fill(B64URL, 70, 160), "4/0A"),
+            ("google_access_token", p("ya", "29.") + &fill(B64URL, 150, 161), "ya29."),
+            ("google_refresh_token", p("1//", "0") + &fill(B64URL, 100, 162), "1//0"),
             ("huggingface", p("h", "f_") + &fill(LETTERS, 34, 15), "hf_"),
             ("groq", p("gs", "k_") + &fill(B62, 52, 16), "gsk_"),
             (
@@ -1141,6 +1144,11 @@ mod tests {
                 "url_password",
                 p("postgres://admin:", "s3cretPassw0rd@db.example.com/app"),
                 "postgres://admin:",
+            ),
+            (
+                "url_code",
+                p("https://example.com/callback?co", "de=") + &fill(HEX, 20, 163),
+                "https://example.com/callback?code=",
             ),
             ("env", p("DATABASE_PASS", "WORD=hunter2hunter2"), "DATABASE_PASSWORD="),
             (
@@ -1668,6 +1676,11 @@ mod tests {
             "use codeva-placeholder2bcdefghijklmnop for now",
             "{\"api_key\": \"your-api-key-here\"}",
             "f\"postgres://{user}:{password}@{host}/db\"",
+            // Parameters named `code` that hold no secret.
+            "https://example.com/search?code=python&lang=en",
+            "https://example.com/?code=my-readable-promo-code",
+            "https://example.com/?code=1234567890123456",
+            "https://github.com/search?q=hiding&type=code",
             // Names and words where a password could be.
             "{\"password\": \"new_password\"}",
             "password_field: \"user_password\"\npassword = \"password1\"\npassword = \"password\"\n",
@@ -1686,6 +1699,39 @@ mod tests {
         .filter(|text| secrets.hide_value(&mut json!(text), &mut Hidden::default()))
         .collect::<Vec<_>>();
         assert!(hidden.is_empty(), "{hidden:#?}");
+    }
+
+    /// A sign-in that redirects with a code, such as Google's, keeps every parameter but
+    /// the code.
+    #[tokio::test]
+    async fn oauth_codes_in_urls_are_hidden_and_the_rest_stays() {
+        let secrets = secrets().await;
+        let google = format!(
+            "http://localhost:1/?state={}&iss=https://accounts.google.com&code=4/0A{}&scope=\
+             https://www.googleapis.com/auth/gmail.readonly%20https://www.googleapis.com/auth/drive",
+            fill(B62, 30, 164),
+            fill(B64URL, 70, 165)
+        );
+        let encoded = format!("callback?code=4%2F0A{}&state=abc", fill(B64URL, 70, 166));
+        let github = format!("https://example.com/callback?code={}&state=xyz", fill(HEX, 20, 167));
+        for (url, kind, before) in [
+            (google, "google_oauth_code", "code=4/0A"),
+            (encoded, "google_oauth_code", "code=4%2F0A"),
+            (github, "url_code", "code="),
+        ] {
+            assert_eq!(kinds(&secrets, &url), [kind], "{url}");
+            let mut value = json!(url);
+            secrets.hide_value(&mut value, &mut Hidden::default());
+            let hidden = value.as_str().unwrap();
+            let start = url.find(before).unwrap() + before.len();
+            let end = start + url[start..].find('&').unwrap();
+            assert_eq!(
+                (&hidden[..start], &hidden[end..]),
+                (&url[..start], &url[end..]),
+                "{hidden}"
+            );
+            assert_ne!(hidden[start..end], url[start..end], "{hidden}");
+        }
     }
 
     #[tokio::test]
