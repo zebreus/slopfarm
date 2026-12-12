@@ -92,11 +92,11 @@ struct KindSpec {
 /// placeholders, are in ordinary words and names.
 const LEAST: usize = 8;
 
-/// A word of a name, in one case or camelCase, maybe with a number: `module`, `API`,
-/// `hashedPassword` or `v2`.
-const WORD: &str = "(?:[a-z]+|[A-Z]+|[a-z]*(?:[A-Z][a-z]+)+)[0-9]{0,4}";
-static WHOLE_WORD: LazyLock<Regex> = LazyLock::new(|| compile(&format!("^{WORD}$")));
-static LEADING_WORD: LazyLock<Regex> = LazyLock::new(|| compile(&format!("^{WORD}[_./:-]+")));
+/// A word of a name, in one case or camelCase in any script, maybe with a number:
+/// `module`, `API`, `hashedPassword`, `Kennwörter` or `v2`.
+const WORD: &str = r"(?:\p{Ll}+|\p{Lu}+|\p{Ll}*(?:\p{Lu}\p{Ll}+)+)[0-9]{0,4}";
+static WHOLE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{WORD}$")).expect("valid"));
+static LEADING_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{WORD}[_./:-]+")).expect("valid"));
 
 /// How many characters of a secret are outside its words, which name it rather than hide
 /// anything, such as `T19VSG` in `module__T19VSG__variable`.
@@ -512,13 +512,12 @@ impl Secrets {
     }
 
     /// Whether a value may be a secret, whatever kind finds it: one of at least 8
-    /// characters outside its words, with a letter, that is no word and on no list of
-    /// values that are none.
+    /// characters outside its words, with a letter, and on no list of values that are
+    /// none.
     fn may_be_secret(&self, secret: &str) -> bool {
         let lower = secret.to_ascii_lowercase();
         random(secret) >= LEAST
             && secret.chars().any(char::is_alphabetic)
-            && !word(secret)
             && !self.allowlist.iter().any(|r| r.is_match(secret.as_bytes()))
             && !self.stopwords.iter().any(|stopword| lower.contains(stopword.as_str()))
     }
@@ -618,14 +617,6 @@ fn derive(key: &hmac::Key, kind: &Kind, secret: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Whether a value is a word: letters in one case, or capitalized, such as `password`,
-/// `Sunshine` or `CHANGEME`. As a password it is weak, and hiding it would change the word
-/// wherever it appears, as in the descriptions of tools.
-fn word(value: &str) -> bool {
-    let rest = || value.chars().skip(1);
-    value.chars().all(char::is_alphabetic) && (rest().all(char::is_lowercase) || rest().all(char::is_uppercase))
 }
 
 /// The Shannon entropy of a text, in bits per character.
@@ -2007,6 +1998,7 @@ mod tests {
             "postgres://postgres:Postgres@db/app",
             "curl -u admin:CHANGEME https://example.com",
             "machine example.com login me password sunshine\n",
+            "machine example.com login me password Kennwörter\n",
         ] {
             let mut hidden = Hidden::default();
             assert!(!secrets.hide_value(&mut json!(text), &mut hidden), "{text}");
