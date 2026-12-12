@@ -47,14 +47,22 @@ fn delta(id: &str, index: u32, delta: Value) -> Value {
 }
 
 impl Mock {
-    async fn chat(self, headers: HeaderMap, body: Value) -> Response {
+    /// The answer to a request without the key that the provider takes now.
+    fn rejects(&self, headers: &HeaderMap) -> Option<Response> {
         let key = self.key.lock().unwrap().clone();
-        if headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {key}")) {
-            return (
+        let sent = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+        (sent != Some(&format!("Bearer {key}"))).then(|| {
+            (
                 StatusCode::UNAUTHORIZED,
                 axum::Json(json!({"error": {"message": "invalid key"}})),
             )
-                .into_response();
+                .into_response()
+        })
+    }
+
+    async fn chat(self, headers: HeaderMap, body: Value) -> Response {
+        if let Some(rejected) = self.rejects(&headers) {
+            return rejected;
         }
         let model = body["model"].as_str().unwrap_or_default().to_owned();
         let stream = body["stream"] == true;
@@ -175,9 +183,15 @@ impl Mock {
             ))
             .route(
                 "/v1/chat/completions/{*rest}",
-                any(move |method: Method, uri: Uri| {
-                    stored.stored.lock().unwrap().push(format!("{method} {uri}"));
-                    async move { axum::Json(json!({"id": uri.path().rsplit('/').next(), "object": "chat.completion"})) }
+                any(move |method: Method, uri: Uri, headers: HeaderMap| {
+                    let rejected = stored.rejects(&headers);
+                    if rejected.is_none() {
+                        stored.stored.lock().unwrap().push(format!("{method} {uri}"));
+                    }
+                    let id = uri.path().rsplit('/').next().map(str::to_owned);
+                    async move {
+                        rejected.unwrap_or_else(|| axum::Json(json!({"id": id, "object": "chat.completion"})).into_response())
+                    }
                 }),
             )
             .route(
@@ -362,8 +376,16 @@ async fn rotated_provider_keys_are_picked_up() {
     let (streamed, whole) = tokio::join!(setup.chat(None, "mock/ok", true), setup.chat(None, "mock/ok", false));
     assert_eq!((streamed.status(), whole.status()), (StatusCode::OK, StatusCode::OK));
 
-    // A key the provider revoked without a new one in the file.
+    // So does the first read of a stored completion after the next change.
+    let id = json(whole).await["id"].as_str().unwrap().to_owned();
     *setup.mock.key.lock().unwrap() = "k3".into();
+    std::fs::write(setup.dir.join("upstream.key"), "k3\n").unwrap();
+    let path = format!("/v1/chat/completions/{id}");
+    let response = setup.call(Method::GET, &path, None, Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::OK, "{}", text(response).await);
+
+    // A key the provider revoked without a new one in the file.
+    *setup.mock.key.lock().unwrap() = "k4".into();
     let response = setup.chat(None, "mock/ok", false).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert!(

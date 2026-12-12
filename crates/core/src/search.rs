@@ -88,14 +88,10 @@ impl Searcher {
                 again.extend(window.resets_at);
                 continue;
             }
-            let mut used = provider.client.get();
-            let result = loop {
-                let result = used.search(search).await;
-                match result {
-                    Err(error) if provider.rekey(&mut used, &error) => {}
-                    result => break result.map_err(upstream_error),
-                }
-            };
+            let result = provider
+                .keyed(|client| async move { client.search(search).await })
+                .await;
+            let result = result.map_err(upstream_error);
             let now = SystemTime::now();
             self.cooldowns
                 .note(&target(&provider), result.as_ref().map(|_| ()), now);

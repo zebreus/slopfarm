@@ -114,10 +114,25 @@ impl Provider {
         capabilities
     }
 
+    /// Does `work` with the provider's client, again with a new key where the provider
+    /// rejects the one it had.
+    pub(crate) async fn keyed<T, F>(&self, work: impl Fn(Arc<Client>) -> F) -> Result<T, slopfarm_upstream::Error>
+    where
+        F: Future<Output = Result<T, slopfarm_upstream::Error>>,
+    {
+        let mut used = self.client.get();
+        loop {
+            match work(Arc::clone(&used)).await {
+                Err(error) if self.rekey(&mut used, &error) => {}
+                result => return result,
+            }
+        }
+    }
+
     /// Whether to send again after `error`: where the provider rejected the key of `used`
     /// and the key file has another one now, also one that another request read, which
     /// `used` then takes.
-    pub(crate) fn rekey(&self, used: &mut Arc<Client>, error: &slopfarm_upstream::Error) -> bool {
+    fn rekey(&self, used: &mut Arc<Client>, error: &slopfarm_upstream::Error) -> bool {
         let rejected = matches!(
             error,
             slopfarm_upstream::Error::Api {
@@ -1431,10 +1446,12 @@ impl Service for Gateway {
             Some(secrets) => secrets.hide_body(request.body),
             None => request.body,
         };
+        let path = &path_and_query;
         let answer = provider
-            .client
-            .get()
-            .stored(request.method, &path_and_query, body)
+            .keyed(|client| {
+                let (method, body) = (request.method.clone(), body.clone());
+                async move { client.stored(method, path, body).await }
+            })
             .await
             .map_err(upstream_error)?;
         Ok(match &self.secrets {
