@@ -108,7 +108,8 @@ fn random(secret: &str) -> usize {
 }
 
 /// The words that start a secret, each with the separators after it, such as `online_`, up
-/// to a third of it. Its placeholder keeps them, as a key's prefix.
+/// to a third of it. The placeholder of a secret spelled by its shape keeps them, as a
+/// key's prefix; a key of an alphabet is random from its first character.
 fn prefix(secret: &[u8]) -> usize {
     let mut end = 0;
     while let Some(word) = LEADING_WORD.find(&secret[end..]) {
@@ -454,7 +455,7 @@ impl Secrets {
                     .filter_map(|&group| captures.get(group))
                     .map(|m| m.range())
                     .collect();
-                if let Some(first) = pieces.first_mut() {
+                if let (Shape, Some(first)) = (kind.spelling, pieces.first_mut()) {
                     first.start += prefix(&read.bytes[first.clone()]);
                 }
                 (Some(kind), pieces, captures.get_match().range())
@@ -1084,6 +1085,48 @@ mod tests {
                 "xoxb-",
             ),
             ("stripe", p("sk_", "live_") + &fill(B62, 24, 13), "sk_live_"),
+            (
+                "slack-user-token",
+                p("xo", "xe-") + "1234567890-1234567890-1234567890-" + &fill(B62, 30, 141),
+                "xoxe-",
+            ),
+            (
+                "facebook-page-access-token",
+                p("EA", "AM") + &fill(B62, 100, 142),
+                "EAAM",
+            ),
+            (
+                "dropbox-long-lived-api-token",
+                p("dropbox", "_token = ") + &fill(B62, 11, 143) + "AAAAAAAAAA" + &fill(B62, 43, 144),
+                "dropbox_token = ",
+            ),
+            (
+                "authress-service-client-access-key",
+                p("sc", "_")
+                    + &fill(B62, 12, 145)
+                    + "."
+                    + &fill(B62, 5, 146)
+                    + ".acc_"
+                    + &fill(B62, 16, 147)
+                    + "."
+                    + &fill(B64, 40, 148),
+                "sc_",
+            ),
+            (
+                "mailchimp-api-key",
+                p("mailchimp", "_key = ") + &fill(HEX, 32, 149) + "-us21",
+                "mailchimp_key = ",
+            ),
+            (
+                "sentry-org-token",
+                p("sntrys_", "eyJpYXQiO")
+                    + &fill(B62, 20, 150)
+                    + "LCJyZWdpb25fdXJs"
+                    + &fill(B62, 20, 151)
+                    + "_"
+                    + &fill(B62, 43, 152),
+                "sntrys_eyJpYXQiO",
+            ),
             ("google_api_key", p("AI", "za") + &fill(B64URL, 35, 14), "AIza"),
             ("huggingface", p("h", "f_") + &fill(LETTERS, 34, 15), "hf_"),
             ("groq", p("gs", "k_") + &fill(B62, 52, 16), "gsk_"),
@@ -1998,6 +2041,25 @@ mod tests {
         // A word with a long number is no name, as in a password seen live.
         let mut sent = json!("{\"password\": \"Qwertzuiopa1725149\"}");
         assert!(secrets.hide_value(&mut sent, &mut Hidden::default()));
+        // A key of an alphabet is random from its first character, also where it begins
+        // like a word.
+        let mut sent = json!(format!(
+            "sk-proj-abc-{}T3BlbkFJ{}",
+            fill(B64URL, 20, 136),
+            fill(B64URL, 20, 137)
+        ));
+        assert!(secrets.hide_value(&mut sent, &mut Hidden::default()));
+        assert!(!sent.as_str().unwrap().starts_with("sk-proj-abc-"), "{sent}");
+    }
+
+    /// An old Vault token of letters alone is none, as gitleaks says.
+    #[tokio::test]
+    async fn a_vault_token_has_a_digit() {
+        let secrets = secrets().await;
+        for (token, hidden) in [("ABCdefGHIjklMNOpqrSTUvwx", false), ("ABCdefGHIjklMNOpqrSTUvw1", true)] {
+            let mut sent = json!(format!("Use s.{token} now"));
+            assert_eq!(secrets.hide_value(&mut sent, &mut Hidden::default()), hidden, "{sent}");
+        }
     }
 
     /// A NuGet password ends at its quote, also before more settings on its line.

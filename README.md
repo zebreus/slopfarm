@@ -192,7 +192,8 @@ slopfarm replaces each secret by a placeholder of the same format. The part that
 identifies the kind, such as `ghp_`, `AKIA` or `sk-ant-api03-`, stays, and so does a
 marker inside it, such as `T3BlbkFJ` in OpenAI keys. The words that start a secret stay
 too, up to a third of it, such as `online_` in `online_<random>` or `Mc_` in a
-password: they may be a prefix that a program checks. The rest comes from the secret
+password: they may be a prefix that a program checks. A key whose kind names an alphabet
+keeps none, since it is random from its first character. The rest comes from the secret
 through HMAC-SHA256, so a secret gets the same placeholder in every request and
 context, and prompt caching keeps working. That includes JSON text, which spells a line
 break, quote or backslash with an escape, as for a PEM private key in the arguments of
