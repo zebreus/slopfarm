@@ -698,12 +698,12 @@ speed, what the requests cost and what they counted against its budgets, and eve
 candidate in the order for a request with the input of the latest: the effort and
 benchmark of its best setting, its prices of cached input and output, how long its
 answers are, what the request is expected to cost and on a plan the pace it counts at, the
-chance that a pick gets it,
-whether it can answer now, how many prompts it likely has cached that no later one went
-on from, and how many blobs of encrypted reasoning it wrote; and marks what each answers that most models refuse. The Providers card
-shows the routing models of each provider, marks those with `plan = true` or a
-`plan_price` (OpenCode Go's candidates count as on a plan without the mark), shows the
-pace of each plan, and what their models answer that most models refuse.
+chance that a pick gets it, whether it can answer now, how many prompts it likely has
+cached that no later one went on from, and how many blobs of encrypted reasoning it wrote;
+and marks what each answers that most models refuse. The Providers card shows the routing
+models of each provider, and marks those with `plan = true` or a `plan_price` (OpenCode
+Go's candidates count as on a plan without the mark) and what their models answer that
+most models refuse.
 
 ```toml
 [providers.ablitron]

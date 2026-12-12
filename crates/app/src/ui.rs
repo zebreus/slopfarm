@@ -83,9 +83,6 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         donations,
     } = dashboard;
     let image_networks = setup.image_networks.join(", ");
-    let paces: Vec<_> = (limits.iter())
-        .filter_map(|l| Some((l.provider.clone(), l.pace?)))
-        .collect();
     rsx! {
         header { class: "top",
             div { class: "wrap bar",
@@ -112,7 +109,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             if !cooling.is_empty() {
                 Cooling { cooling }
             }
-            Providers { setup: setup.clone(), paces }
+            Providers { setup: setup.clone() }
             Prices { prices: setup.prices.clone(), fetched, directory, providers: setup.providers.clone() }
             Secrets { on: setup.hide_secrets, hidden }
             Donations { donations }
@@ -323,11 +320,11 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                             tr { key: "{l.provider}",
                                 td {
                                     code { "{l.provider}" }
+                                    if let Some(pace) = l.pace {
+                                        span { class: "chip", title: "how fast its plan's windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price", "pace ×{pace:.2}" }
+                                    }
                                     if let Some(seconds) = l.age {
                                         div { class: "muted", "{age(seconds)} ago" }
-                                    }
-                                    if let Some(pace) = l.pace {
-                                        div { class: "muted", title: "how fast its plan's windows are used for how fast they pass", "pace ×{pace:.2}" }
                                     }
                                 }
                                 td {
@@ -719,15 +716,15 @@ fn Uncensored(tags: Vec<String>) -> Element {
     }
 }
 
-/// The providers, with the pace of each plan, by provider.
+/// The providers as configured.
 #[component]
-fn Providers(setup: Setup, paces: Vec<(String, f64)>) -> Element {
+fn Providers(setup: Setup) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Providers" }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price", "Pace" } } }
+                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } } }
                     tbody {
                         for ProviderRow { name, base_url, has_key, dialect, lacks, uncensored, models, plan, routing_models, searches, serves_models, .. } in setup.providers {
                             tr { key: "{name}",
@@ -758,9 +755,6 @@ fn Providers(setup: Setup, paces: Vec<(String, f64)>) -> Element {
                                 td { if has_key { "file" } else { "none" } }
                                 td { class: "muted",
                                     if routing_models.is_empty() { "none" } else { {routing_models.join(", ")} }
-                                }
-                                td { class: "num",
-                                    {paces.iter().find(|(provider, _)| *provider == name).map_or("–".into(), |(_, pace)| format!("×{pace:.2}"))}
                                 }
                             }
                         }
