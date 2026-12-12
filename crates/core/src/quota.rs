@@ -96,8 +96,9 @@ pub struct ProviderQuota {
     /// The points of the windows that slopfarm's requests used, by window and model, where
     /// slopfarm sizes the windows.
     pub points: Vec<PlanPoints>,
-    /// The pace of the provider's plan, which routing counts the plan's prices times; `None`
-    /// off a plan and before a fetch succeeded.
+    /// The pace of the provider's plan, which routing counts the plan's prices times, to a
+    /// power that grows with each model's price; `None` off a plan and before a fetch
+    /// succeeded.
     pub pace: Option<f64>,
     /// Why the latest fetch failed, if it did.
     pub error: Option<String>,
@@ -307,8 +308,8 @@ impl Quotas {
                 None if latest.error.is_none() => continue,
                 None => None,
             };
-            // Windows that say what they hold leave each model what its share of the plan,
-            // as the model list states it, allows.
+            // Windows that say what they hold leave each model what its share of the plan
+            // allows.
             let listed = || {
                 self.models
                     .get(provider)

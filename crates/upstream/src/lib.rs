@@ -1,4 +1,6 @@
-//! Client for OpenAI-compatible endpoints, and for the web search of providers that search.
+//! Client for OpenAI-compatible endpoints and for the web search of providers that search;
+//! readers of the usage limits and prices that providers report; and the web client for
+//! everything else slopfarm fetches, such as images, benchmarks and models.dev.
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), slopfarm_upstream::Error> {

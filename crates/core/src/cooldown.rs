@@ -1,8 +1,9 @@
 //! Targets that failed recently. A provider's model that failed in a way the next
 //! request would likely repeat, such as a rate limit, a model that is gone or an
 //! outage, cools down until the provider's `Retry-After`, else for 10 minutes, twice as
-//! long with each failure in a row. Aliases and the routing models skip it meanwhile,
-//! except the one of their targets that cools down soonest, which they try last. Nothing
+//! long with each failure in a row. Aliases, the routing models and web search skip it
+//! meanwhile, except the one of their targets that cools down soonest, which they try
+//! last. Nothing
 //! counts for longer than 3 hours, since things change upstream, and an answer ends the
 //! cooldown. A stream counts when it ends, so one that fails midway cools its
 //! target down too. A timeout cools its target down only when it fails again: it may

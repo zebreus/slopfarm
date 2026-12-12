@@ -1,6 +1,6 @@
 [package]
 name = "slopfarm-upstream"
-description = "Client for OpenAI-compatible endpoints"
+description = "Client for OpenAI-compatible endpoints, their web search, usage limits and prices"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

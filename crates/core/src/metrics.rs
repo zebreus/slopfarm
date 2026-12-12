@@ -135,7 +135,7 @@ impl Metrics {
         .build();
         (meter.f64_observable_gauge("slopfarm.plan.pace").with_unit("1"))
             .with_description(
-                "How fast a plan's windows are used for how fast they pass, as last fetched; routing counts the plan's prices times it.",
+                "How fast a plan's windows are used for how fast they pass, as last fetched; routing counts the plan's prices times it, to a power that grows with each model's price.",
             )
             .with_callback(move |gauge| {
                 for (provider, pace) in quotas.paces() {

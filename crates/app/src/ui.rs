@@ -727,7 +727,7 @@ fn Providers(setup: Setup, paces: Vec<(String, f64)>) -> Element {
             h2 { "Providers" }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass; routing counts the plan's prices times it", "Pace" } } }
+                    thead { tr { th { "Name" } th { "Base URL" } th { "Dialect" } th { "Lacks" } th { "Key" } th { "Routing models" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price", "Pace" } } }
                     tbody {
                         for ProviderRow { name, base_url, has_key, dialect, lacks, uncensored, models, plan, routing_models, searches, serves_models, .. } in setup.providers {
                             tr { key: "{name}",
