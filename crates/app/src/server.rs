@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, Request};
 use axum::http::{StatusCode, header};
@@ -17,7 +17,7 @@ use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, BodyUsage, Config, DatabaseError, Directory, Donation, FetchedPrices, Gateway, Limits,
+    BUILTIN, Benchmarks, BodyCount, Config, DatabaseError, Directory, Donation, FetchedPrices, Gateway, Limits,
     ModelTotals, Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
@@ -252,9 +252,7 @@ pub struct State {
     benchmarks: Option<Benchmarks>,
     routers: Vec<Recommender>,
     setup: Setup,
-    /// The room the kept bodies take, as counted last: the count reads every row of
-    /// them, so it is kept for a minute.
-    bodies: tokio::sync::Mutex<Option<(Instant, BodyUsage)>>,
+    bodies: BodyCount,
 }
 
 impl State {
@@ -323,6 +321,7 @@ impl State {
             body_limit_mb: retention.body_limit / 1_000_000,
         };
         Self {
+            bodies: BodyCount::new(store.clone()),
             store,
             spending: gateway.spending(),
             limits: gateway.limits(),
@@ -331,7 +330,6 @@ impl State {
             benchmarks: gateway.benchmarks(),
             routers,
             setup,
-            bodies: tokio::sync::Mutex::default(),
         }
     }
 
@@ -483,7 +481,7 @@ impl State {
                 })
                 .collect(),
             bodies: {
-                let usage = self.body_usage().await?;
+                let usage = self.bodies.usage().await;
                 BodiesView {
                     requests: usage.requests,
                     size: usage.size,
@@ -521,19 +519,6 @@ impl State {
                 })
                 .collect(),
         })
-    }
-
-    /// The room the kept bodies take, counted at most once a minute.
-    async fn body_usage(&self) -> Result<BodyUsage, DatabaseError> {
-        let mut kept = self.bodies.lock().await;
-        if let Some((at, usage)) = *kept
-            && at.elapsed() < Duration::from_secs(60)
-        {
-            return Ok(usage);
-        }
-        let usage = self.store.body_usage().await?;
-        *kept = Some((Instant::now(), usage));
-        Ok(usage)
     }
 
     /// A body as text; a JSON body pretty-printed.

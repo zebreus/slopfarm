@@ -4,7 +4,8 @@
 //! each turn sends again, makes the same chunks and is stored once. Each chunk is
 //! compressed with zstd.
 
-use std::time::SystemTime;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fastcdc::v2020::FastCDC;
 use ring::digest::{SHA256, digest};
@@ -13,6 +14,7 @@ use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use slopfarm_upstream::Exchange;
 use turso::{Connection, Row};
 
+use crate::cache::{Cache, Fetch};
 use crate::journal::{Store, all, first, millis, time};
 
 /// The sizes of chunks: the least, the average and the most.
@@ -45,6 +47,38 @@ pub struct BodyUsage {
     pub stored: u64,
     /// When the oldest request with kept bodies arrived.
     pub oldest: Option<SystemTime>,
+}
+
+/// How much room the kept bodies take, counted again once the count is a minute old: it
+/// reads every row of them.
+#[derive(Debug)]
+pub struct BodyCount {
+    store: Store,
+    usage: Arc<Cache<BodyUsage>>,
+}
+
+impl BodyCount {
+    pub fn new(store: Store) -> Self {
+        Self {
+            store,
+            usage: Cache::new(None, UNIX_EPOCH),
+        }
+    }
+
+    /// The room as counted last; the first count is waited for, up to 10 seconds.
+    pub async fn usage(&self) -> BodyUsage {
+        let store = self.store.clone();
+        let count = |_| async move {
+            let value = store.body_usage().await.map_err(|e| e.to_string());
+            if let Err(error) = &value {
+                tracing::warn!(%error, "cannot count the kept bodies");
+            }
+            let next = Duration::from_secs(60);
+            Fetch { value, next }
+        };
+        let latest = self.usage.wait(count, Duration::from_secs(10)).await;
+        latest.value.map(|(_, usage)| usage).unwrap_or_default()
+    }
 }
 
 /// Stores both bodies of an exchange.
