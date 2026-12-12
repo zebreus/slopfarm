@@ -109,7 +109,7 @@ impl Directory {
     /// 10 seconds for it while none is known.
     pub async fn status(&self) -> DirectoryStatus {
         let source = &self.0;
-        let latest = (source.list).wait(|_| Arc::clone(source).refresh(), WAIT).await;
+        let latest = (source.list).wait(|| Arc::clone(source).refresh(), WAIT).await;
         let (fetched, providers) = latest.value.unzip();
         let providers = providers.unwrap_or_default();
         let models = || providers.values().flat_map(|provider| provider.models.values());

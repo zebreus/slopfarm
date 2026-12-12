@@ -189,7 +189,7 @@ impl Quotas {
     /// for them while there are none.
     pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
         if let Some(limits) = self.limits.get(&provider.name) {
-            limits.wait(|_| fetch(provider.clone()), WAIT).await;
+            limits.wait(|| fetch(provider.clone()), WAIT).await;
         }
     }
 
@@ -199,7 +199,7 @@ impl Quotas {
     /// limit a model that the provider's list prices at nothing: OpenCode Go serves its
     /// free models past its limits.
     pub(crate) fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
-        let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|_| fetch(provider.clone())).value);
+        let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|| fetch(provider.clone())).value);
         let windows = self.current(&provider.name, latest.and_then(|(_, windows)| windows));
         let windows = windows.unwrap_or_default();
         let free = windows.iter().any(|window| window.holds.is_some()) && self.free(provider, model);
@@ -293,7 +293,7 @@ impl Quotas {
     async fn all(&self) -> Vec<ProviderQuota> {
         let latest = join_all(self.providers.iter().filter_map(|provider| {
             let limits = self.limits.get(&provider.name)?;
-            let fetch = |_| fetch(provider.clone());
+            let fetch = || fetch(provider.clone());
             Some(async move { (provider, limits.wait(fetch, WAIT).await) })
         }))
         .await;

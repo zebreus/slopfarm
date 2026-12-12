@@ -871,7 +871,7 @@ impl Recommender {
     /// The catalog, and when it was built: again in the background once it is 10 minutes
     /// old, or a minute while a provider's model list or the benchmarks are missing.
     fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
-        let latest = self.0.catalog.get(|_| self.clone().build());
+        let latest = self.0.catalog.get(|| self.clone().build());
         let unbuilt = || Catalog {
             errors: vec!["the candidates are not worked out yet".into()],
             ..Catalog::default()
@@ -881,7 +881,7 @@ impl Recommender {
 
     /// Waits up to a minute for the first catalog, as at start.
     pub(crate) async fn ready(&self) {
-        self.0.catalog.wait(|_| self.clone().build(), BUILD).await;
+        self.0.catalog.wait(|| self.clone().build(), BUILD).await;
     }
 
     /// Why the catalog lacks what it could have: what its build could not read, and the

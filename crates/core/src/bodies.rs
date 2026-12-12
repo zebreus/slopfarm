@@ -68,7 +68,7 @@ impl BodyCount {
     /// The room as counted last; the first count is waited for, up to 10 seconds.
     pub async fn usage(&self) -> BodyUsage {
         let store = self.store.clone();
-        let count = |_| async move {
+        let count = || async move {
             let value = store.body_usage().await.map_err(|e| e.to_string());
             if let Err(error) = &value {
                 tracing::warn!(%error, "cannot count the kept bodies");

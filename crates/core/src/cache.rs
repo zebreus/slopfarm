@@ -71,16 +71,15 @@ impl<T: Clone + Send + 'static> Cache<T> {
         lock(&self.state).latest.clone()
     }
 
-    /// The latest value. Starts `fetch` in the background, with the value it renews, when
-    /// a fetch is due and none runs.
-    pub(crate) fn get<F>(self: &Arc<Self>, fetch: impl FnOnce(Option<T>) -> F) -> Latest<T>
+    /// The latest value. Starts `fetch` in the background when a fetch is due and none runs.
+    pub(crate) fn get<F>(self: &Arc<Self>, fetch: impl FnOnce() -> F) -> Latest<T>
     where
         F: Future<Output = Fetch<T>> + Send + 'static,
     {
         let mut state = lock(&self.state);
         if !state.fetching && SystemTime::now() >= state.due {
             (state.fetching, state.outdated) = (true, false);
-            let fetching = fetch(state.latest.value.as_ref().map(|(_, value)| value.clone()));
+            let fetching = fetch();
             let this = Arc::clone(self);
             tokio::spawn(async move {
                 let Fetch { value, next } = fetching.await;
@@ -108,7 +107,7 @@ impl<T: Clone + Send + 'static> Cache<T> {
 
     /// Like [`get`](Self::get), but waits up to `wait` for the running fetch while there
     /// is no value.
-    pub(crate) async fn wait<F>(self: &Arc<Self>, fetch: impl FnOnce(Option<T>) -> F, wait: Duration) -> Latest<T>
+    pub(crate) async fn wait<F>(self: &Arc<Self>, fetch: impl FnOnce() -> F, wait: Duration) -> Latest<T>
     where
         F: Future<Output = Fetch<T>> + Send + 'static,
     {
@@ -142,9 +141,9 @@ mod tests {
     use super::*;
 
     /// A fetch that brings `value` at once, due again in an hour.
-    fn brings(value: Result<u32, &str>) -> impl FnOnce(Option<u32>) -> std::future::Ready<Fetch<u32>> {
+    fn brings(value: Result<u32, &str>) -> impl FnOnce() -> std::future::Ready<Fetch<u32>> {
         let value = value.map_err(str::to_owned);
-        move |_| {
+        move || {
             std::future::ready(Fetch {
                 value,
                 next: Duration::from_secs(3600),
@@ -175,7 +174,7 @@ mod tests {
     async fn outdating_during_a_fetch_fetches_again() {
         let cache = Cache::new(None, UNIX_EPOCH);
         let (release, released) = tokio::sync::oneshot::channel::<()>();
-        cache.get(|_| async move {
+        cache.get(|| async move {
             let _ = released.await;
             Fetch {
                 value: Ok(1),
@@ -197,7 +196,7 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_outlasts_a_caller_that_gives_up() {
         let cache = Cache::new(None, UNIX_EPOCH);
-        let slow = |_| async {
+        let slow = || async {
             tokio::time::sleep(Duration::from_millis(100)).await;
             Fetch {
                 value: Ok(1),

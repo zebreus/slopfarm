@@ -65,7 +65,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         let Some(list) = self.lists.get(&provider.name) else {
             return Latest::default();
         };
-        list.get(|_| self.fetch(provider))
+        list.get(|| self.fetch(provider))
     }
 
     /// Like [`get`](Self::get), but waits up to 10 seconds for the list while there is none.
@@ -73,7 +73,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> Lists<T> {
         let Some(list) = self.lists.get(&provider.name) else {
             return Latest::default();
         };
-        list.wait(|_| self.fetch(provider), WAIT).await
+        list.wait(|| self.fetch(provider), WAIT).await
     }
 
     /// Fetches the provider's list and stores it.
@@ -129,11 +129,19 @@ pub(crate) fn cache<T: Send + Sync + 'static>(kept: Option<(SystemTime, T)>, cur
 /// Stores a fetched list in `table` as `name`'s, in place of the one before; warns where
 /// the fetch or the store failed.
 pub(crate) async fn keep<T: Serialize>(store: &Store, table: &str, name: &str, fetched: &Result<T, String>) {
-    let stored = match fetched {
-        Ok(list) => store.save_list(table, name, SystemTime::now(), list).await,
+    let list = match fetched {
+        Ok(list) => list,
         Err(error) => return tracing::warn!(%error, table, list = name, "cannot fetch the list"),
     };
-    if let Err(error) = stored {
+    let stored = async {
+        let list = serde_json::to_string(list).map_err(|e| turso::Error::Error(e.to_string()))?;
+        let sql = format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)");
+        store
+            .connect()?
+            .execute(&sql, (name, millis(SystemTime::now()), list))
+            .await
+    };
+    if let Err(error) = stored.await {
         tracing::warn!(%error, table, list = name, "cannot store the list");
     }
 }
@@ -155,24 +163,5 @@ impl Store {
             tracing::warn!(%error, table, "cannot read the stored lists");
             HashMap::new()
         })
-    }
-
-    /// Stores the list of a provider or source in `table`, fetched at `fetched`, in place of
-    /// the one before.
-    pub(crate) async fn save_list(
-        &self,
-        table: &str,
-        name: &str,
-        fetched: SystemTime,
-        list: &impl Serialize,
-    ) -> Result<(), turso::Error> {
-        let list = serde_json::to_string(list).map_err(|e| turso::Error::Error(e.to_string()))?;
-        (self.connect()?)
-            .execute(
-                &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3)"),
-                (name, millis(fetched), list),
-            )
-            .await?;
-        Ok(())
     }
 }

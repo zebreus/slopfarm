@@ -111,9 +111,7 @@ impl Benchmarks {
     /// and waits for it while none is known.
     pub async fn status(&self) -> BenchmarkStatus {
         let source = &self.0;
-        let latest = (source.list)
-            .wait(|before| Arc::clone(source).refresh(before), WAIT)
-            .await;
+        let latest = (source.list).wait(|| Arc::clone(source).refresh(), WAIT).await;
         let (fetched, listing) = latest.value.unzip();
         let listing = listing.unwrap_or_default();
         BenchmarkStatus {
@@ -163,8 +161,8 @@ impl Source {
     /// Fetches the list, keeps what changed, and works out the values again. The next
     /// fetch is due as the quota allows, also after one that failed, and the database keeps
     /// when.
-    async fn refresh(self: Arc<Self>, before: Option<Arc<Listing>>) -> Fetch<Arc<Listing>> {
-        let before = before.unwrap_or_default();
+    async fn refresh(self: Arc<Self>) -> Fetch<Arc<Listing>> {
+        let before = self.list.latest().value.map(|(_, listing)| listing).unwrap_or_default();
         let now = SystemTime::now();
         let mut fetched = Fetched::default();
         let listing = async {
