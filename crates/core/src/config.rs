@@ -211,12 +211,12 @@ pub struct Provider {
     /// `cf-aig-authorization` for Cloudflare or `x-portkey-api-key` for Portkey.
     #[serde(default)]
     pub secret_headers: BTreeMap<String, PathBuf>,
-    /// Seconds that a whole answer, or the start of a stream, may take.
-    #[serde(default = "ten_minutes")]
-    pub timeout: u64,
-    /// Seconds that a stream may be silent before it counts as stalled.
-    #[serde(default = "five_minutes")]
-    pub idle_timeout: u64,
+    /// Seconds that a whole answer, or the start of a stream, may take; the client's 10
+    /// minutes if not set.
+    pub timeout: Option<u64>,
+    /// Seconds that a stream may be silent before it counts as stalled; the client's 5
+    /// minutes if not set.
+    pub idle_timeout: Option<u64>,
     /// How the provider speaks the API; detected from the base URL if not set.
     pub dialect: Option<slopfarm_upstream::Dialect>,
     /// Features the provider lacks, beyond what its dialect says.
@@ -530,14 +530,6 @@ fn routing_models() -> Vec<String> {
     vec!["slopfarm/*".into()]
 }
 
-fn ten_minutes() -> u64 {
-    600
-}
-
-fn five_minutes() -> u64 {
-    300
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,7 +566,6 @@ mod tests {
         let config = Config::parse(BUILTIN, Source::Builtin).unwrap();
         assert_eq!(config.listen, "127.0.0.1:8484".parse().unwrap());
         assert_eq!(config.providers["ollama"].base_url, "http://127.0.0.1:11434/v1");
-        assert_eq!(config.providers["ollama"].timeout, 600);
         assert!(config.clients.is_empty());
         assert_eq!(config.retention().records, None);
 

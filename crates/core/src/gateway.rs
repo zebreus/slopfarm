@@ -477,10 +477,14 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
     }
     let mut base = slopfarm_upstream::Client::new(&provider.base_url)
         .map_err(|e| invalid(e.to_string()))?
-        .timeout(Duration::from_secs(provider.timeout))
-        .idle_timeout(Duration::from_secs(provider.idle_timeout))
         .with_dialect(provider.dialect())
         .with_capabilities(provider.capabilities());
+    if let Some(secs) = provider.timeout {
+        base = base.timeout(Duration::from_secs(secs));
+    }
+    if let Some(secs) = provider.idle_timeout {
+        base = base.idle_timeout(Duration::from_secs(secs));
+    }
     for (header, value) in &provider.headers {
         base = base.header(header, value).map_err(|e| invalid(e.to_string()))?;
     }
