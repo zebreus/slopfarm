@@ -210,6 +210,9 @@ pub struct CandidateRow {
     /// How many minutes its prompt cache likely keeps a prompt after the last one that
     /// had it.
     pub cache_minutes: u64,
+    /// How many blobs of encrypted reasoning that slopfarm knows it wrote, which it alone
+    /// gets back.
+    pub blobs: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

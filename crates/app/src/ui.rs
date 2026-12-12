@@ -416,6 +416,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "It falls again with how far the model is from its provider's frontier of score and cost: with how many doublings it costs more than the cheapest of its provider's that scores as high, and with how many points it scores less than the best of its provider's that costs no more.{near} "
                 "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,250 tokens on, for as long after the last prompt that had it as the model's cache likely keeps one (Cache): as the configuration says, else as slopfarm saw live, else 10 minutes; unless the model cannot answer. Where several have that start, the pick is among them. "
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
+                "Encrypted reasoning that a request carries goes back only to the model that wrote it (Blobs), and counts as the reasoning tokens it holds; the others get the request without it. "
                 "A request that a model refuses, by a content filter or a policy, in an error or in its answer, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
                 "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
@@ -432,7 +433,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } } }
+                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" } } }
                     tbody {
                         for c in view.candidates {
                             tr { key: "{c.target}",
@@ -460,6 +461,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                                 }
                                 td { class: "num", "{c.cache_minutes} min" }
                                 td { class: "num", "{c.prompts}" }
+                                td { class: "num", "{c.blobs}" }
                             }
                         }
                     }

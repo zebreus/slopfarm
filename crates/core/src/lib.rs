@@ -9,6 +9,7 @@
 //! line, a [`Record`] in the turso database, metrics and a trace.
 
 mod benchmarks;
+mod blobs;
 mod bodies;
 mod budget;
 mod cache;

@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use slopfarm_types::Value;
 
+use crate::blobs::Blobs;
 use crate::bodies::Place;
 use crate::journal::Store;
 use crate::lock;
@@ -56,17 +57,17 @@ pub(crate) struct Start {
 }
 
 /// The starts of a request's prompt, the shortest first; none without messages.
-pub(crate) fn starts(request: &Value) -> Vec<Start> {
+pub(crate) fn starts(request: &Value, blobs: &Blobs) -> Vec<Start> {
     let Some(messages) = request["messages"].as_array() else {
         return Vec::new();
     };
     let mut hasher = DefaultHasher::new();
     hasher.write(request["tools"].to_string().as_bytes());
-    let mut sum = tokens::count(&request["tools"]);
+    let mut sum = tokens::count(&request["tools"], blobs);
     (messages.iter())
         .map(|message| {
             hasher.write(message.to_string().as_bytes());
-            sum += tokens::count(message);
+            sum += tokens::count(message, blobs);
             Start {
                 hash: hasher.finish(),
                 tokens: sum,
@@ -98,7 +99,7 @@ impl Prefixes {
     /// What the targets likely have cached, with the cache `lives` that the configuration
     /// sets: from the requests that they took within the longest life, as the journal
     /// keeps them; nothing where it keeps no bodies.
-    pub(crate) async fn load(store: &Store, lives: HashMap<String, Duration>, now: SystemTime) -> Self {
+    pub(crate) async fn load(store: &Store, blobs: &Blobs, lives: HashMap<String, Duration>, now: SystemTime) -> Self {
         let prefixes = Self {
             lives,
             ..Self::default()
@@ -118,7 +119,7 @@ impl Prefixes {
             };
             let sent = store.body(sent).await.ok();
             if let Some(sent) = sent.and_then(|body| serde_json::from_slice::<Value>(&body).ok()) {
-                prefixes.note(&target, &starts(&sent), at);
+                prefixes.note(&target, &starts(&sent, blobs), at);
             }
         }
         prefixes
@@ -199,7 +200,10 @@ mod tests {
         let chat = |tools: &Value, messages: &[&str]| {
             let mut all = vec![system.clone()];
             all.extend(messages.iter().map(|m| json!({"role": "user", "content": m})));
-            starts(&json!({"model": "m", "tools": tools, "messages": all, "temperature": 1}))
+            starts(
+                &json!({"model": "m", "tools": tools, "messages": all, "temperature": 1}),
+                &Blobs::default(),
+            )
         };
         let first = chat(&tools, &["Hi"]);
         // The tools take 5 tokens, the system message 2,103 and the question 6 more.
@@ -209,7 +213,7 @@ mod tests {
         let other = chat(&tools, &["Hello"]);
         assert!(other[0] == first[0] && other[1] != first[1], "another question");
         assert_ne!(chat(&Value::Null, &["Hi"])[0], first[0], "other tools");
-        assert!(starts(&json!({"model": "m", "prompt": "Hi"})).is_empty());
+        assert!(starts(&json!({"model": "m", "prompt": "Hi"}), &Blobs::default()).is_empty());
     }
 
     #[test]

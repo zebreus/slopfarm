@@ -14,6 +14,7 @@ use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
 use slopfarm_upstream::{Capabilities, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
 
 use crate::benchmarks::Benchmarks;
+use crate::blobs::Blobs;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
 use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
 use crate::cooldown::Cooldowns;
@@ -57,6 +58,8 @@ pub struct Gateway {
     cooldowns: Arc<Cooldowns>,
     /// What the providers likely have in their prompt caches.
     prefixes: Arc<Prefixes>,
+    /// The blobs of encrypted reasoning that slopfarm delivered.
+    blobs: Arc<Blobs>,
     metrics: Metrics,
     prices: Prices,
     /// The model list of each provider.
@@ -163,6 +166,8 @@ pub(crate) struct Routed {
     /// The list price that a free model's answers count at, for the budgets of the routing
     /// model and of the client; others count what they cost.
     pub(crate) price: Option<Price>,
+    /// The request's tokens as slopfarm counts them, which its answers report as input.
+    pub(crate) tokens: u64,
 }
 
 impl Target {
@@ -276,7 +281,8 @@ impl Gateway {
                 Some((format!("{name}/{model}"), Duration::from_secs(m.cache_minutes? * 60)))
             })
             .collect();
-        let prefixes = Arc::new(Prefixes::load(&store, lives, SystemTime::now()).await);
+        let blobs = Arc::new(Blobs::load(&store).await);
+        let prefixes = Arc::new(Prefixes::load(&store, &blobs, lives, SystemTime::now()).await);
         let metrics = Metrics::new(budgets.clone(), quotas.clone(), cooldowns.clone());
         let shared = match &config.artificial_analysis {
             Some(aa) => Some(Shared {
@@ -290,6 +296,7 @@ impl Gateway {
                 budgets: budgets.clone(),
                 cooldowns: cooldowns.clone(),
                 prefixes: prefixes.clone(),
+                blobs: blobs.clone(),
                 store: store.clone(),
             }),
             None => None,
@@ -327,6 +334,7 @@ impl Gateway {
             quotas,
             cooldowns,
             prefixes,
+            blobs,
             metrics,
             models,
             benchmarks: shared.map(|shared| shared.benchmarks),
@@ -792,7 +800,7 @@ impl<E: Emulate> Generate<E> for Gateway {
         // What the consumer sent, before routing changes it: what a provider has cached of
         // the prompt depends on the request as it came.
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
-        let (starts, tokens) = (prefixes::starts(&sent), tokens::count(&sent));
+        let (starts, tokens) = (prefixes::starts(&sent, &self.blobs), tokens::count(&sent, &self.blobs));
         let sent = (self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes());
         let stream = request.stream_mut().unwrap_or(false);
         let stream_options = request.stream_options_mut().clone();
@@ -801,13 +809,13 @@ impl<E: Emulate> Generate<E> for Gateway {
             self.journal.clone(),
             self.budgets.clone(),
             self.cooldowns.clone(),
+            self.blobs.clone(),
             self.metrics.clone(),
             Record {
                 client: caller.as_ref().map(|c| c.name.clone()),
                 stream,
                 ..Record::new(SystemTime::now(), E::PATH, model.clone())
             },
-            tokens,
             sent,
         );
         let prepared = async {
@@ -1161,6 +1169,14 @@ impl Gateway {
         let choices = request.choices();
         let (mut adapted, mut plan) = emulate::plan(&*request, capabilities, stream)
             .map_err(|feature| unsupported(&format!("the model {}/{}", provider.name, request.model_mut()), feature))?;
+        // A target gets back only the encrypted reasoning that it wrote.
+        let name = format!("{}/{}", provider.name, request.model_mut());
+        if request.chat().is_some_and(|chat| self.blobs.foreign(chat, &name)) {
+            let copy = adapted.get_or_insert_with(|| request.clone());
+            if let Some(chat) = copy.chat() {
+                self.blobs.take_foreign(chat, &name);
+            }
+        }
         let target = match &mut adapted {
             Some(adapted) => adapted,
             None => request,

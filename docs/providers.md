@@ -1377,3 +1377,43 @@ Whatever the provider sends, consumers get the OpenAI shape:
 - **Errors:** read from `{"error": {...}}`, `{"error": "..."}`, bare error objects
   (vLLM, Portkey), lists of them (Gemini), `{"detail": ...}` (FastAPI servers) and
   plain text.
+
+## Encrypted reasoning
+
+Some models answer their reasoning only as a blob in `reasoning_details`:
+`{"type": "reasoning.encrypted", "data": "<base64>", "format": ...}`. Every answer of
+Meta's Muse Spark 1.3 that slopfarm journaled up to December 2026 carried one and
+reported its reasoning tokens: through OpenRouter, without a `format` or with
+`google-vertex-meta-responses-v1`, and through OpenCode Go, with `openai-responses-v1`.
+Consumers got 1,002 of them and sent none back. The [README](../README.md#use) says what
+slopfarm does with them.
+
+Sent back with a later turn, live through slopfarm in December 2026:
+
+| Blob from | Sent to | Result |
+| --- | --- | --- |
+| OpenRouter | OpenRouter's Muse | Read: 213 more prompt tokens for 207 reasoning tokens |
+| OpenCode Go | Go's Muse | Read: 170 more for 164 |
+| One Go account | The other account's Muse | Read: 184 more for 178 |
+| OpenRouter | Go's Muse | 400 "cannot preserve this message field across protocols; stateful assistant history requires matching provider_metadata" |
+| OpenCode Go | OpenRouter's Muse | 400 "reasoning `encrypted_content` was not issued to this caller" |
+| OpenCode Go | Go's DeepSeek | 400 "Responses continuation requires its original connection and model" |
+| OpenRouter | Go's DeepSeek | Ignored |
+| Either | OpenRouter's Nemotron | Ignored: the prompt tokens stay the same |
+
+So only the target that wrote a blob reads it, and bills about the reasoning tokens it
+reported again as input. A 400 counts as the consumer's fault, which no other target
+would fix ([when things go wrong](../README.md#when-things-go-wrong)). The accounts of
+one Go plan read each other's blobs, but slopfarm sends a blob to the account that wrote
+it alone.
+
+A blob's size follows its reasoning tokens. Fitted over the journal's answers, with the
+smallest blob's size as the part that holds none:
+
+| Format | Smallest blob | Characters per token | Error over all tokens |
+| --- | --- | --- | --- |
+| `openai-responses-v1` (Go) | 1,426 | 10.2 | 21% |
+| none (OpenRouter) | 680 | 10.3 | 23% |
+| `google-vertex-meta-responses-v1` (OpenRouter) | 682 | 8.5 | 27% |
+
+The tokenizer would count base64 at about 1.05 characters per token, ten times too many.

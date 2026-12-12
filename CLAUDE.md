@@ -38,7 +38,8 @@ files changed, and asks once per set of changes to fit them into the project.
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   after a refusal to the abliterated models first, emulation of what providers lack, web
-  search for every model (`search.rs`), secret
+  search for every model (`search.rs`), encrypted reasoning, which goes back only to the
+  target that wrote it and counts as the tokens it holds (`blobs.rs`), secret
   hiding, budgets, what requests cost and are expected to cost, with the pace of plans
   (`cost.rs`), and the prices of the models, wherever they come from
   (`cost/prices.rs`), the providers' limits

@@ -11,6 +11,7 @@ use slopfarm_downstream::Error;
 use slopfarm_types::{CompletionTokensDetails, ErrorResponse, PromptTokensDetails, ReasoningEffort, Reported, Usage};
 use slopfarm_upstream::Tape;
 
+use crate::blobs::{self, Blob, Blobs};
 use crate::budget::{self, Budgets, Layer};
 use crate::cooldown::Cooldowns;
 use crate::cost::Pricing;
@@ -38,12 +39,14 @@ pub(crate) struct Ticket {
     pricing: Pricing,
     /// How the routing model shows the answers of the model it went to last.
     routed: Option<Routed>,
-    /// What the consumer sent, in the tokens that slopfarm counts.
-    tokens: u64,
     /// The text of a routing model's answer so far, without its reasoning, and its
     /// reasoning, to count its usage in.
     said: String,
     reasoned: String,
+    /// The blobs of encrypted reasoning that slopfarm delivered.
+    blobs: Arc<Blobs>,
+    /// The blobs of the answer so far: the hash of their data, and their size.
+    written: Vec<(Vec<u8>, usize)>,
     record: Option<Record>,
     trail: Trail,
     /// When the attempt in progress started, and the tape that records it if bodies are
@@ -54,15 +57,14 @@ pub(crate) struct Ticket {
 }
 
 impl Ticket {
-    /// A ticket for a request of `tokens`, as slopfarm counts them; `sent` is what the
-    /// consumer sent, if bodies are kept.
+    /// A ticket for a request; `sent` is what the consumer sent, if bodies are kept.
     pub(crate) fn new(
         journal: Journal,
         budgets: Arc<Budgets>,
         cooldowns: Arc<Cooldowns>,
+        blobs: Arc<Blobs>,
         metrics: Metrics,
         record: Record,
-        tokens: u64,
         sent: Option<Vec<u8>>,
     ) -> Self {
         let mut trail = Trail::default();
@@ -75,9 +77,10 @@ impl Ticket {
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
-            tokens,
             said: String::new(),
             reasoned: String::new(),
+            blobs,
+            written: Vec::new(),
             record: Some(record),
             trail,
             trying: None,
@@ -107,6 +110,7 @@ impl Ticket {
             cost: None,
             charged: None,
             exchanges: Vec::new(),
+            blobs: Vec::new(),
         };
         self.trace.attempt(provider, model);
         self.trail.attempts.push(attempt);
@@ -143,6 +147,7 @@ impl Ticket {
     /// answered until the request ends.
     fn close(&mut self, result: Result<(), &Error>) {
         self.watching = None;
+        let hidden = self.hidden();
         let (Some((started, tape)), Some(attempt), Some(record)) =
             (self.trying.take(), self.trail.attempts.last_mut(), &self.record)
         else {
@@ -153,8 +158,19 @@ impl Ticket {
         if let Some(tape) = tape {
             attempt.exchanges = tape.take();
         }
-        self.trace.close(attempt, record);
         let target = format!("{}/{}", attempt.provider, attempt.model);
+        if result.is_ok() {
+            // The blobs that the consumer got, which only this target reads.
+            attempt.blobs = split(&self.written, hidden);
+            for (hash, tokens) in &attempt.blobs {
+                let blob = Blob {
+                    target: target.clone(),
+                    tokens: *tokens,
+                };
+                self.blobs.note(hash.clone(), blob);
+            }
+        }
+        self.trace.close(attempt, record);
         self.cooldowns.note(&target, result, SystemTime::now());
     }
 
@@ -181,6 +197,9 @@ impl Ticket {
             }
         }
         self.trace.answer(answer);
+        for data in answer.extras().flat_map(blobs::blobs) {
+            self.written.push((blobs::hash(data), data.len()));
+        }
         if let Some(routed) = &self.routed {
             routed.name.clone_into(answer.model_mut());
             let (said, reasoned) = (&mut self.said, &mut self.reasoned);
@@ -196,8 +215,19 @@ impl Ticket {
     /// Shows the usage of a routing model's answer, once the consumer has all of it, in
     /// the tokens that slopfarm counts: the same unit whichever model answered.
     pub(crate) fn shown(&self, usage: &mut Usage) {
-        if self.routed.is_some() {
-            in_own_tokens(usage, self.tokens, &self.reasoned, &self.said);
+        if let Some(routed) = &self.routed {
+            in_own_tokens(usage, routed.tokens, &self.reasoned, &self.said, self.hidden());
+        }
+    }
+
+    /// The reasoning tokens that the blobs of the answer hold: those that the provider
+    /// reported, or about as many as their size.
+    fn hidden(&self) -> u64 {
+        let reported = self.record.as_ref().and_then(|record| record.reasoning_tokens);
+        match reported {
+            _ if self.written.is_empty() => 0,
+            Some(tokens) => tokens,
+            None => self.written.iter().map(|(_, size)| blobs::estimate(*size)).sum(),
         }
     }
 
@@ -331,11 +361,11 @@ impl Drop for Ticket {
 }
 
 /// A usage in the tokens that slopfarm counts: `input` for the request as the consumer
-/// sent it, and the answer's `reasoning` and other `text` counted. Cached tokens and cache
-/// writes keep their share of the input; counts that slopfarm cannot tell, such as of
-/// audio, are left out. The cost stays.
-fn in_own_tokens(usage: &mut Usage, input: u64, reasoning: &str, text: &str) {
-    let reasoning = slopfarm_tokenizer::count(reasoning);
+/// sent it, and the answer's `reasoning` and other `text` counted, with the `hidden`
+/// reasoning tokens of its blobs. Cached tokens and cache writes keep their share of the
+/// input; counts that slopfarm cannot tell, such as of audio, are left out. The cost stays.
+fn in_own_tokens(usage: &mut Usage, input: u64, reasoning: &str, text: &str, hidden: u64) {
+    let reasoning = slopfarm_tokenizer::count(reasoning) + hidden;
     let output = reasoning + slopfarm_tokenizer::count(text);
     let theirs = usage.prompt_tokens.max(1) as f64;
     let share = |part: u64| (part as f64 * input as f64 / theirs).round().min(input as f64) as u64;
@@ -349,6 +379,23 @@ fn in_own_tokens(usage: &mut Usage, input: u64, reasoning: &str, text: &str) {
         ..CompletionTokensDetails::default()
     });
     (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) = (input, output, input + output);
+}
+
+/// The reasoning tokens of an answer, split among its blobs by their size.
+fn split(written: &[(Vec<u8>, usize)], tokens: u64) -> Vec<(Vec<u8>, u64)> {
+    let size = written.iter().map(|(_, size)| *size as u64).sum::<u64>().max(1);
+    let mut left = tokens;
+    (written.iter().enumerate())
+        .map(|(n, (hash, part))| {
+            let share = if n + 1 == written.len() {
+                left
+            } else {
+                tokens * *part as u64 / size
+            };
+            left -= share;
+            (hash.clone(), share)
+        })
+        .collect()
 }
 
 /// The sum of two costs, if either is known.
@@ -461,8 +508,12 @@ mod tests {
             "Let me think about the fox.",
             "The quick brown fox jumps over the lazy dog.",
         );
-        in_own_tokens(&mut usage, 500, reasoning, text);
-        let (reasoned, said) = (slopfarm_tokenizer::count(reasoning), slopfarm_tokenizer::count(text));
+        in_own_tokens(&mut usage, 500, reasoning, text, 40);
+        // The reasoning counts with the 40 tokens of its blobs.
+        let (reasoned, said) = (
+            slopfarm_tokenizer::count(reasoning) + 40,
+            slopfarm_tokenizer::count(text),
+        );
         // The input as the consumer sent it, with the cached share of the provider's count.
         let output = reasoned + said;
         assert_eq!(
@@ -471,5 +522,12 @@ mod tests {
                    "prompt_tokens_details": {"cached_tokens": 200, "cache_write_tokens": 50},
                    "completion_tokens_details": {"reasoning_tokens": reasoned}})
         );
+    }
+
+    #[test]
+    fn blobs_share_the_reasoning_by_size() {
+        let written = [(vec![1], 300), (vec![2], 100)];
+        assert_eq!(split(&written, 207), [(vec![1], 155), (vec![2], 52)]);
+        assert_eq!(split(&[], 207), []);
     }
 }

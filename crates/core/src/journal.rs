@@ -20,6 +20,7 @@ use turso::core::types::FromValue;
 use turso::params::IntoParams;
 use turso::{Connection, Database, Row};
 
+use crate::blobs::Blob;
 use crate::bodies;
 use crate::budget::Layer;
 use crate::secret::private_parent;
@@ -27,7 +28,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -42,6 +43,7 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("migrations/12_forget_ids_of_opencode.sql"),
     include_str!("migrations/13_forget_quoted_passwords.sql"),
     include_str!("migrations/14_forget_secrets.sql"),
+    include_str!("migrations/15_blobs.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -157,6 +159,9 @@ pub struct Attempt {
     pub charged: Option<f64>,
     /// What went over the wire, if bodies are kept.
     pub exchanges: Vec<Exchange>,
+    /// The blobs of encrypted reasoning that the consumer got from it: the SHA-256 hash of
+    /// their data, and the reasoning tokens they hold.
+    pub blobs: Vec<(Vec<u8>, u64)>,
 }
 
 /// What the journal keeps of a request beyond its record.
@@ -342,6 +347,21 @@ impl Store {
         all(&self.connect()?, sql, (millis(since),), taken).await
     }
 
+    /// The blobs of encrypted reasoning that consumers got, by the hash of their data, with
+    /// the targets that wrote them.
+    pub(crate) async fn blobs(&self) -> Result<Vec<(Vec<u8>, Blob)>, turso::Error> {
+        let sql = "SELECT b.hash, a.provider || '/' || a.model, b.tokens FROM blobs b \
+                   JOIN attempts a ON a.request = b.request AND a.n = b.n";
+        let blob = |row: &Row| {
+            let blob = Blob {
+                target: row.get(1)?,
+                tokens: row.get::<i64>(2)? as u64,
+            };
+            Ok((row.get(0)?, blob))
+        };
+        all(&self.connect()?, sql, (), blob).await
+    }
+
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
         let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged FROM attempts \
@@ -357,6 +377,7 @@ impl Store {
                 cost: row.get(6)?,
                 charged: row.get(7)?,
                 exchanges: Vec::new(),
+                blobs: Vec::new(),
             })
         };
         all(&self.connect()?, sql, (request,), attempt).await
@@ -482,11 +503,10 @@ async fn prune(conn: &Connection, retention: Retention) -> Result<(), turso::Err
     bodies::prune(conn, before(retention.bodies), retention.body_limit).await?;
     let Some(keep) = retention.records else { return Ok(()) };
     let before = millis(before(keep));
-    conn.execute(
-        "DELETE FROM attempts WHERE request IN (SELECT id FROM requests WHERE at < ?1)",
-        (before,),
-    )
-    .await?;
+    for table in ["blobs", "attempts"] {
+        let sql = format!("DELETE FROM {table} WHERE request IN (SELECT id FROM requests WHERE at < ?1)");
+        conn.execute(&sql, (before,)).await?;
+    }
     let deleted = conn.execute("DELETE FROM requests WHERE at < ?1", (before,)).await?;
     if deleted > 0 {
         tracing::info!(deleted, "deleted old request records");
@@ -549,6 +569,13 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 values,
             )
             .await?;
+            for (hash, tokens) in &attempt.blobs {
+                tx.execute(
+                    "INSERT OR IGNORE INTO blobs (hash, request, n, tokens) VALUES (?1, ?2, ?3, ?4)",
+                    (hash.clone(), request, n, i64::try_from(*tokens).unwrap_or(i64::MAX)),
+                )
+                .await?;
+            }
             for (exchange, bodies) in (0..).zip(&attempt.exchanges) {
                 bodies::store(&tx, request, n, exchange, bodies).await?;
             }
@@ -839,6 +866,7 @@ mod tests {
             cost: None,
             charged: None,
             exchanges: Vec::new(),
+            blobs: Vec::new(),
         };
         let trail = |attempts: Vec<Attempt>| Trail {
             attempts,
@@ -919,6 +947,7 @@ mod tests {
                 duration: Duration::ZERO,
                 cost: None,
                 charged: None,
+                blobs: vec![(vec![7; 32], 207)],
                 exchanges: vec![Exchange {
                     request: Bytes::from_static(b"{\"to\": \"provider\"}"),
                     response: b"{}".to_vec(),
@@ -958,6 +987,11 @@ mod tests {
             (attempts, String::from_utf8(store.body(place).await.unwrap()).unwrap())
         };
         assert_eq!(kept(ids[0]).await, (1, "{\"from\": \"consumer\"}".into()));
+        let blob = Blob {
+            target: "p/m".into(),
+            tokens: 207,
+        };
+        assert_eq!(store.blobs().await.unwrap(), [(vec![7; 32], blob)]);
 
         // Records go after two and a half days, and their attempts and bodies with them: the
         // configuration keeps bodies no longer than records.
@@ -981,6 +1015,7 @@ mod tests {
             "the attempts and bodies of a pruned record"
         );
         assert_eq!(store.body_usage().await.unwrap().requests, 2);
+        assert_eq!(store.blobs().await.unwrap(), [], "the blob of the first, pruned record");
 
         // Bodies go after a day and a half; the records stay.
         prune(2 * day + day / 2, day + day / 2).await;

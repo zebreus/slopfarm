@@ -181,6 +181,11 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
     fn contents(&self) -> impl Iterator<Item = Option<&str>> {
         std::iter::once(None)
     }
+    /// The fields of each choice's message or delta that this crate does not model, such
+    /// as providers' `reasoning_details`.
+    fn extras(&self) -> impl Iterator<Item = &Extra> {
+        std::iter::empty()
+    }
     /// The tier that processed the request, if the provider tells.
     fn service_tier(&self) -> Option<&ServiceTier> {
         None

@@ -79,6 +79,17 @@ secret hiding, emulation, budgets, the providers' limits, cooldowns and the jour
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
 through unchanged in both directions.
 
+Encrypted reasoning is the exception: blobs in `reasoning_details` with
+`type: "reasoning.encrypted"`, which models such as Meta's Muse answer in place of their
+reasoning. Only the target that wrote a blob reads it; others refuse the request or
+ignore the blob ([encrypted reasoning](docs/providers.md#encrypted-reasoning)). So
+slopfarm notes each blob that it delivers, by the SHA-256 hash of its data, with the
+target that wrote it and the reasoning tokens that the provider reported for it, and
+sends a blob back to that target alone. It leaves out the others, also those it did not
+deliver. A blob counts as the tokens it holds, and one that slopfarm did not deliver as a
+token for every 10 characters, so that a conversation counts the same in every turn,
+wherever it goes. The journal keeps the blobs with their records, for after a restart.
+
 The agents read no input modalities from the model list of a provider of their own, such
 as slopfarm. opencode sends images to every model unless the model's `modalities.input`
 in `opencode.json` leaves out `image`. Hermes sends them to a model only with
@@ -662,7 +673,8 @@ the model as Artificial Analysis does, such as `kimi-k3-1-pro`, and their usage 
 as `cost` what the request counted against the budgets of the routing model, with no
 fields of the provider's own. Their tokens are those that routing counts, the same unit
 whichever model answers: `prompt_tokens` for the request as the consumer sent it,
-`completion_tokens` and `reasoning_tokens` for the text of the answer, and cached tokens
+`completion_tokens` and `reasoning_tokens` for the text of the answer, with the reasoning
+tokens that the provider reported for encrypted reasoning, and cached tokens
 and cache writes at their share of the provider's count. Counts that slopfarm cannot
 tell, such as of audio, are left out; the journal keeps the provider's counts. Those
 budgets, and those of clients, count what requests cost, as upstream budgets do, and a
@@ -683,8 +695,8 @@ candidate in the order for a request with the input of the latest: the effort an
 benchmark of its best setting, its prices of cached input and output, how long its
 answers are, what the request is expected to cost and on a plan the pace it counts at, the
 chance that a pick gets it,
-whether it can answer now, and how many prompts it likely has cached that no later one
-went on from; and marks what each answers that most models refuse. The Providers card
+whether it can answer now, how many prompts it likely has cached that no later one went
+on from, and how many blobs of encrypted reasoning it wrote; and marks what each answers that most models refuse. The Providers card
 shows the routing models of each provider, marks those with `plan = true` or a
 `plan_price` (OpenCode Go's candidates count as on a plan without the mark), and what
 their models answer that most models refuse.
@@ -721,6 +733,7 @@ without a restart; other changes need one.
 | No provider can search the web for a request with `web_search_options` | 503 with `code: "web_search_unavailable"`, naming why each could not, and a `Retry-After` where slopfarm knows when one can again. |
 | A target lacks a feature of the request that slopfarm cannot emulate | An alias or a routing model leaves it out before trying any target; without one left, 400 with `code: "unsupported_feature"` and the feature in `param`. |
 | A provider ignores `"stream": true` | slopfarm turns the whole answer into a one-chunk stream. |
+| A request carries encrypted reasoning that another target wrote, or that slopfarm did not deliver | slopfarm leaves the blob out for that target, which would refuse the request with 400 or ignore it. The target that wrote a blob gets it back. |
 | A consumer disconnects | slopfarm cancels the upstream request and records status 499. |
 | The database falls behind by 4,096 records | Newer records are dropped, each with a warning in the log. |
 | The database cannot be read at start | slopfarm does not start, since budgets and hidden secrets need what it kept. |
@@ -743,15 +756,16 @@ a provider: an unknown or forbidden model, a used-up budget, a feature that the 
 lacks. Each
 provider that a request went to leaves an attempt: the target, the effort that the
 routing model sent, if any, the status, the error, the duration, the cost, which counts
-against the target's budgets, and what it counts against the budgets of the model
-requested and of the client. The dashboard reads this database. For each model as
+against the target's budgets, what it counts against the budgets of the model requested
+and of the client, and the blobs of encrypted reasoning that the consumer got from it,
+with the reasoning tokens they hold. The dashboard reads this database. For each model as
 requested, it totals the last 24 hours: the requests, those that failed, the shares of
 new input, cache reads, cache writes and output in the tokens, and the cost. A consumer
 that went away does not count as a failure. The medians of the time to the first token
 and of the output tokens per second after it count streams that succeeded and were not
 throttled, from the start of the attempt that answered. So neither a wait for a turn nor
 a provider that failed counts. With `keep_days`, slopfarm deletes older records with
-their attempts at start and every hour. Budgets count from the records after a restart,
+their attempts and blobs at start and every hour. Budgets count from the records after a restart,
 twice their longest window back, so slopfarm refuses a shorter `keep_days`.
 
 slopfarm also keeps the bodies on both of its sides for `keep_days_body` days, 7 if not

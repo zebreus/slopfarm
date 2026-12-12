@@ -33,6 +33,7 @@ use slopfarm_types::{Model, ReasoningEffort};
 use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Uncensored};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
+use crate::blobs::Blobs;
 use crate::budget::{Budgets, Layer};
 use crate::cache::{Cache, Fetch};
 use crate::config::Rating;
@@ -590,6 +591,8 @@ pub(crate) struct Shared {
     pub(crate) cooldowns: Arc<Cooldowns>,
     /// What the providers likely have in their prompt caches.
     pub(crate) prefixes: Arc<Prefixes>,
+    /// The blobs of encrypted reasoning that slopfarm delivered.
+    pub(crate) blobs: Arc<Blobs>,
     /// The journal, for how long answers are.
     pub(crate) store: Store,
 }
@@ -649,6 +652,9 @@ pub struct CandidateStatus {
     pub prompts: usize,
     /// How long its prompt cache likely keeps a prompt after the last one that had it.
     pub cache: Duration,
+    /// How many blobs of encrypted reasoning that slopfarm knows it wrote, which it alone
+    /// gets back.
+    pub blobs: usize,
 }
 
 impl Recommender {
@@ -769,6 +775,7 @@ impl Recommender {
                         .or_else(|| c.effort.clone()),
                     name: c.name.clone(),
                     price: c.price,
+                    tokens,
                 }),
             })
             .collect();
@@ -786,7 +793,7 @@ impl Recommender {
             |c| self.quote(c, tokens, now),
         );
         let chances = chances(&ordered, self.preference());
-        let prompts = self.0.shared.prefixes.prompts(now);
+        let (prompts, written) = (self.0.shared.prefixes.prompts(now), self.0.shared.blobs.written());
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
@@ -807,6 +814,7 @@ impl Recommender {
                         chance,
                         prompts: prompts.get(&c.target()).copied().unwrap_or_default(),
                         cache: self.0.shared.prefixes.life(&c.target()),
+                        blobs: written.get(&c.target()).copied().unwrap_or_default(),
                         candidate: c.clone(),
                     },
                 )

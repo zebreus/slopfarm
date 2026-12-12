@@ -9,6 +9,7 @@ use std::sync::{LazyLock, Mutex};
 
 use slopfarm_types::Value;
 
+use crate::blobs::{self, Blobs};
 use crate::lock;
 
 /// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
@@ -25,14 +26,21 @@ const KEPT: usize = 100_000;
 static COUNTS: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
 /// How many tokens a part of a request takes: as many as its texts, the names of its fields
-/// among them, and 1,600 for each image, audio or file part.
-pub(crate) fn count(value: &Value) -> u64 {
+/// among them, 1,600 for each image, audio or file part, and for each blob of encrypted
+/// reasoning the reasoning tokens that it holds.
+pub(crate) fn count(value: &Value, blobs: &Blobs) -> u64 {
     match value {
         Value::String(text) => tokens(text),
-        Value::Array(items) => items.iter().map(count).sum(),
+        Value::Array(items) => items.iter().map(|item| count(item, blobs)).sum(),
         Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
             Some("image_url" | "input_audio" | "file") => MEDIA_TOKENS,
-            _ => (fields.iter()).map(|(name, value)| tokens(name) + count(value)).sum(),
+            Some(blobs::ENCRYPTED) => fields
+                .get("data")
+                .and_then(Value::as_str)
+                .map_or(0, |data| blobs.tokens(data)),
+            _ => (fields.iter())
+                .map(|(name, value)| tokens(name) + count(value, blobs))
+                .sum(),
         },
         _ => 0,
     }
@@ -77,14 +85,14 @@ mod tests {
         ]}]});
         // 18 for the sentence, 1,600 for the image part however large, and 8 for the
         // names and the other values.
-        assert_eq!(count(&request), 1_626);
+        assert_eq!(count(&request, &Blobs::default()), 1_626);
     }
 
     /// A field of a tool's schema named like a part, such as `file`, is text.
     #[test]
     fn only_parts_count_as_media() {
         let schema = json!({"type": "object", "properties": {"file": {"type": "string"}}});
-        assert_eq!(count(&schema), 7);
+        assert_eq!(count(&schema, &Blobs::default()), 7);
     }
 
     #[test]
