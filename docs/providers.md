@@ -141,7 +141,31 @@ lacks = ["chat_completions", "text_completions"]
 ```
 
 A decision passes through as the provider answered it: slopfarm emulates nothing for it
-and never streams it. Routing models take no decisions.
+and never streams it. Its `state` may be a list of texts and parts, as OpenRouter takes
+them, such as `image_url`, `input_audio` and `video_url`, and `assets` holds images by
+the placeholders that stand for them. A decision goes only to the models that take its
+images and audio, as a chat does. OpenRouter answers a question that the model declined
+with `{"type": "refusal"}`. A decision whose every question was declined is a refusal:
+the next target gets it, and nothing cools down. One that answered any question passes
+as it came.
+
+The routing model picks among the decision models whose context their list or the
+configuration states (see the README). OpenRouter lists a context of 0 for some, which
+counts as unknown. Seen live at OpenRouter on 2026-12-12:
+
+- Decision models charge nothing for output, and 0 to 0.24 USD per million tokens of
+  input. `perplexity/pplx-decider-flash-v1.2` cost 0.00000129 USD for 129 tokens, and
+  answers took 0.3 to 1.7 seconds.
+- `parallel/decisions-fast` searches the web for each decision: it costs 0.001 USD a
+  request, listed as `pricing.request`, and answered with 20 KB of citations in
+  `annotations`.
+- Answers differ widely. Asked whether a short Python function is code, Perplexity's
+  models said 0.98 to 0.998, `parallel/decisions-fast` 0.69, `baseten/joey-1` 0.45 and
+  `antdigital/lingdt-decision-fast-1.0:free` 0.28.
+- A key that may use only some models got answers from others at `/systemone`, such as
+  `liquid/d1.2` for a key that may use only Perplexity's v1.2 models.
+- A `choice` question takes its options as a record in `criteria`; a list gets 400
+  `expected record`.
 
 ## Refusals
 
@@ -710,7 +734,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 - `/v1/models` lists each model's `context_length`, `pricing` in USD per token,
   `reasoning.supported_efforts`, `reasoning.default_effort`, `supported_parameters` and
   `architecture.input_modalities` and `output_modalities`; slopfarm reads all but the
-  default. It lists only the models that answer with text, unless asked for others, so
+  default. A context of 0 counts as unknown. A model with a price for each request in
+  `pricing.request` counts as unpriced, since slopfarm prices tokens: only
+  `parallel/decisions-fast` had one, of 514 models, on 2026-12-12. It lists only the models that answer with text, unless asked for others, so
   slopfarm asks with `?output_modalities=text,decisions`: 48 decision models next to 437
   others, seen live on 2026-12-12. Decision models answer at `/api/v1/systemone`, with
   the cost in `usage.cost` and cached tokens in `usage.input_tokens_details`

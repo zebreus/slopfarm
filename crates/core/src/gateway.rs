@@ -714,7 +714,8 @@ impl<E: Emulate> Serve for E {
     }
 }
 
-/// Decisions: a target that takes them answers each whole, and nothing is emulated.
+/// Decisions: a target that takes them answers each whole, and nothing is emulated. One
+/// that declined every question refused the request.
 impl Serve for DecisionRequest {
     type Produced = Decision;
 
@@ -733,10 +734,17 @@ impl Serve for DecisionRequest {
     ) -> Result<(Decision, Vec<Feature>), Error> {
         let tape = start(ticket);
         let (request, tape) = (&*request, &tape);
-        let decision = (provider
+        let mut decision = (provider
             .keyed(|client| async move { Client::clone(&client).with_tape(tape.clone()).send(request).await }))
         .await
         .map_err(upstream_error)?;
+        // As for a chat's answer that refuses, what it cost counts.
+        if let Some(error) = slopfarm_upstream::refusal(&decision) {
+            if let Some(usage) = decision.usage_mut() {
+                ticket.lose(usage);
+            }
+            return Err(upstream_error(error));
+        }
         Ok((decision, Vec::new()))
     }
 

@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use slopfarm_types::{ChatRequest, Endpoint};
 use slopfarm_upstream::Exchange;
 use tokio::sync::{mpsc, oneshot};
 use turso::core::types::FromValue;
@@ -434,13 +435,13 @@ impl Store {
         all(&self.connect()?, &sql, (millis(since), model), model_totals).await
     }
 
-    /// The completion tokens of the answers since `since`, summed by the provider's name
-    /// of the model, with how many answers there were.
+    /// The completion tokens of the answers to chats since `since`, summed by the
+    /// provider's name of the model, with how many answers there were.
     pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, u64, u64)>, turso::Error> {
-        let sql = "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
-                   WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model";
+        let sql = "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests WHERE at >= ?1 \
+                   AND endpoint = ?2 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model";
         let answers = |row: &Row| Ok((row.get(0)?, count(row, 1)?, count(row, 2)?));
-        all(&self.connect()?, sql, (millis(since),), answers).await
+        all(&self.connect()?, sql, (millis(since), ChatRequest::PATH), answers).await
     }
 }
 

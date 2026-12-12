@@ -1,7 +1,9 @@
 //! The routing model `slopfarm/recommended-option`. It picks among the models of the
-//! providers that name it, of those that Artificial Analysis scores at least a floor, 29
-//! by default, at their best setting. A model that Artificial Analysis does not list
-//! counts if it is rated like one it lists.
+//! providers that name it, for each endpoint from candidates of its own. Chats go to the
+//! models that Artificial Analysis scores at least a floor, 29 by default, at their best
+//! setting; a model that Artificial Analysis does not list counts if it is rated like one
+//! it lists. Decisions go to the decision models whose context is known, which no
+//! benchmark scores, so that they count alike, by what a decision costs on them.
 //! A request goes to the model whose provider has the longest start of it cached, of those
 //! that can answer. Where several have it, or none has any, it gets a pick: one of them at
 //! random. A model's chance falls with how far it is from the best value: what a request
@@ -13,15 +15,15 @@
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that
 //! one, or the nearest its provider takes.
-//! Requests take at most 350,000 tokens of input, and go only to models that take their
-//! images, audio and files. Answers name the model the same
+//! Chats take at most 350,000 tokens of input, decisions as many as their models take, and
+//! requests go only to models that take their images, audio and files. Answers name the
+//! model the same
 //! whichever provider answers, and count against the budgets of the routing model and of
 //! the client what they cost; a free model's at its list price.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as Atomic};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
@@ -41,6 +43,7 @@ use crate::emulate::retain_serving;
 use crate::gateway::{Provider, Routed, Serve, Target, advertise, input};
 use crate::journal::Store;
 use crate::lists::Lists;
+use crate::lock;
 use crate::prefixes::{Prefixes, Start};
 use crate::quota::Quotas;
 
@@ -68,16 +71,17 @@ impl RoutingModel {
 const MAX_INPUT_TOKENS: u64 = 350_000;
 /// What few models give, or what means something else at each model, such as biases of
 /// tokens by their IDs: routing models take none of it.
-const RARE: [Feature; 8] = [
+const RARE: [Feature; 6] = [
     Feature::Logprobs,
     Feature::LogitBias,
     Feature::Store,
     Feature::Moderation,
     Feature::WebSearch,
     Feature::AudioOutput,
-    Feature::TextCompletions,
-    Feature::Decisions,
 ];
+/// The endpoints that routing models serve, each from candidates of their own: chats and
+/// decisions. Text completions go to none.
+const ENDPOINTS: [Feature; 2] = [Feature::ChatCompletions, Feature::Decisions];
 /// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
 /// How many points of score count as much as twice the cost.
@@ -117,6 +121,12 @@ static RATINGS: [(&str, Rating); 1] = [(
 pub struct Candidate {
     pub provider: Arc<str>,
     pub model: String,
+    /// The endpoint it is a candidate for, one of [`ENDPOINTS`].
+    pub endpoint: Feature,
+    /// The most tokens of input that it gets: a chat model the 350,000 of every chat model,
+    /// so that a conversation can go on with any of them; a decision model as many as it
+    /// takes.
+    pub context: u64,
     /// The effort its best setting runs at, or its rating's, sent unless the consumer asks
     /// for one; `None` for the model's default, which sends none.
     pub effort: Option<ReasoningEffort>,
@@ -149,6 +159,12 @@ pub struct Candidate {
 impl Candidate {
     pub fn target(&self) -> String {
         format!("{}/{}", self.provider, self.model)
+    }
+
+    /// Whether a request's input likely counts at the price of cached input here: chats go
+    /// where their start is cached; nothing routes decisions by their cache.
+    pub fn cached(&self) -> bool {
+        self.endpoint == Feature::ChatCompletions
     }
 
     /// Whether a budget that counts what the routing model's answers are charged can count
@@ -309,8 +325,11 @@ fn catalog(
                 continue;
             };
             // A model whose context neither its list nor the configuration states may take
-            // less, and the provider's error would reach the consumer.
-            if offer.context.is_none_or(|context| context < MAX_INPUT_TOKENS) {
+            // less, and the provider's error would reach the consumer. One that takes no
+            // chats is none either.
+            if offer.context.is_none_or(|context| context < MAX_INPUT_TOKENS)
+                || offer.lacks.contains(&Feature::ChatCompletions)
+            {
                 continue;
             }
             let runs = |effort: &Option<ReasoningEffort>| match (effort, offer.efforts.as_deref()) {
@@ -364,6 +383,8 @@ impl Seller {
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
+            endpoint: Feature::ChatCompletions,
+            context: MAX_INPUT_TOKENS,
             effort,
             efforts: offer.efforts.clone(),
             pricing,
@@ -379,6 +400,49 @@ impl Seller {
             uncensored: offer.uncensored.clone(),
         }
     }
+}
+
+/// The providers' decision models whose context is known: those that take decisions and
+/// no chats. No benchmark scores them, so that they count alike, at a score of 0. A free
+/// one counts against budgets at a list price, as other free models do: the least that a
+/// provider asks for the same model, by its name at every provider.
+fn deciders(sellers: &[Seller]) -> Vec<Candidate> {
+    let decides =
+        |offer: &Offer| offer.lacks.contains(&Feature::ChatCompletions) && !offer.lacks.contains(&Feature::Decisions);
+    let offers: Vec<_> = (sellers.iter())
+        .flat_map(|seller| (seller.offers.iter()).map(move |(offer, pricing)| (&seller.provider, offer, pricing)))
+        .filter(|(_, offer, _)| decides(offer))
+        .collect();
+    let mut listed: HashMap<String, Price> = HashMap::new();
+    for (_, offer, pricing) in &offers {
+        if let Some(price) = pricing.price.filter(|price| !price.free()) {
+            let least = listed.entry(key(&offer.model)).or_insert(price);
+            if price.input + price.output < least.input + least.output {
+                *least = price;
+            }
+        }
+    }
+    let candidate = |(provider, offer, pricing): (&Arc<str>, &Offer, &Pricing)| {
+        let name = key(&offer.model);
+        Some(Candidate {
+            provider: provider.clone(),
+            model: offer.model.clone(),
+            endpoint: Feature::Decisions,
+            context: offer.context?,
+            effort: None,
+            efforts: None,
+            pricing: *pricing,
+            // Its answers take a few tokens, which count as none, as they do for budgets.
+            answer: 0.0,
+            intelligence: 0.0,
+            benchmark: String::new(),
+            price: listed.get(&name).copied().filter(|_| pricing.tier() == Tier::Free),
+            name,
+            lacks: offer.lacks.clone(),
+            uncensored: offer.uncensored.clone(),
+        })
+    };
+    offers.into_iter().filter_map(candidate).collect()
 }
 
 /// Lower costs first; an unknown cost after every known one.
@@ -599,8 +663,8 @@ struct Inner {
     providers: Vec<Arc<Provider>>,
     shared: Shared,
     catalog: Arc<Cache<Arc<Catalog>>>,
-    /// The input tokens of the latest request, for the dashboard.
-    tokens: AtomicU64,
+    /// The input tokens of the latest request to each endpoint, for the dashboard.
+    latest: Mutex<BTreeMap<Feature, u64>>,
 }
 
 #[derive(Debug, Default)]
@@ -626,7 +690,15 @@ pub struct RecommendedStatus {
     /// Why the benchmarks, how long answers are or providers' lists could not be read,
     /// and the ratings that name no benchmark.
     pub errors: Vec<String>,
-    /// The input tokens of the latest request, which the order is for.
+    /// The candidates of each endpoint of [`ENDPOINTS`], in that order.
+    pub pools: Vec<Pool>,
+}
+
+/// The candidates of an endpoint.
+#[derive(Debug, Clone)]
+pub struct Pool {
+    pub endpoint: Feature,
+    /// The input tokens of the latest request to it, which the order is for.
     pub tokens: u64,
     /// Every candidate in the order that a request with that input tries them after the
     /// pick.
@@ -660,7 +732,7 @@ impl Recommender {
             providers,
             shared,
             catalog: Cache::new(None, UNIX_EPOCH),
-            tokens: AtomicU64::default(),
+            latest: Mutex::default(),
         }))
     }
 
@@ -683,14 +755,26 @@ impl Recommender {
         self.0.shared.preference
     }
 
-    /// Its entry in the model list of a client with a budget or without, with the input it
-    /// takes: the tokens, and the media that some of the client's candidates take.
+    /// Its entry in the model list of a client with a budget or without, with what a chat
+    /// takes: the tokens, and the media that some of the client's chat candidates take; and
+    /// what it answers, as OpenRouter's list names it: `text` for chats, `decisions`.
     pub(crate) fn listed(&self, budgeted: bool) -> Model {
         let mut model = Model::new(self.0.model.name(), "slopfarm");
         model.extra.insert("context_length".into(), MAX_INPUT_TOKENS.into());
         let (_, catalog) = self.catalog();
-        let candidates: Vec<_> = (catalog.candidates(budgeted)).map(|c| self.capabilities(c)).collect();
-        advertise(&mut model, &candidates);
+        let candidates: Vec<_> = catalog.candidates(budgeted).collect();
+        let chats = candidates.iter().filter(|c| c.endpoint == Feature::ChatCompletions);
+        advertise(&mut model, &chats.map(|c| self.capabilities(c)).collect::<Vec<_>>());
+        let answers = (ENDPOINTS.into_iter())
+            .filter(|endpoint| candidates.iter().any(|c| c.endpoint == *endpoint))
+            .map(|endpoint| {
+                if endpoint == Feature::Decisions {
+                    "decisions"
+                } else {
+                    "text"
+                }
+            });
+        model.extra["architecture"]["output_modalities"] = answers.collect::<Vec<_>>().into();
         model
     }
 
@@ -707,22 +791,54 @@ impl Recommender {
         budgeted: bool,
     ) -> Result<(Vec<Target>, Vec<String>), Error> {
         let name = self.0.model.name();
-        if tokens > MAX_INPUT_TOKENS {
-            let message = format!("the input takes about {tokens} tokens; {name} takes at most {MAX_INPUT_TOKENS}");
-            return Err(Error::bad_request(message)
-                .with_code("context_length_exceeded")
-                .with_param("messages"));
-        }
-        self.0.tokens.store(tokens, Atomic::Relaxed);
-        let (_, catalog) = self.catalog();
-        let mut candidates: Vec<_> = catalog.candidates(budgeted).collect();
-        // A request goes only to the models that can serve it, such as one with images to
-        // those that take images, even where another has its start cached.
-        retain_serving(&mut candidates, |c| self.capabilities(c), request, stream).map_err(|feature| {
+        let unsupported = |feature: Feature| {
             Error::bad_request(format!("no model for {name} takes {feature}"))
                 .with_code("unsupported_feature")
                 .with_param(feature)
-        })?;
+        };
+        if !ENDPOINTS.contains(&E::ENDPOINT) {
+            return Err(unsupported(E::ENDPOINT));
+        }
+        let (_, catalog) = self.catalog();
+        let mut candidates: Vec<_> = (catalog.candidates(budgeted))
+            .filter(|c| c.endpoint == E::ENDPOINT)
+            .collect();
+        if candidates.is_empty() {
+            let errors = self.errors(&catalog).join("; ");
+            let left_out = match budgeted {
+                true => " Models whose cost the client's budget cannot count are left out.",
+                false => "",
+            };
+            let which = match E::ENDPOINT {
+                Feature::Decisions => "takes decisions and states its context".to_owned(),
+                _ => format!(
+                    "has a score of at least {} and takes {MAX_INPUT_TOKENS} tokens",
+                    self.floor()
+                ),
+            };
+            let message = format!("no model for {name} {which}.{left_out} {errors}");
+            return Err(
+                Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
+            );
+        }
+        // A request goes only to the models that can serve it, such as one with images to
+        // those that take images, even where another has its start cached, and that take
+        // its input.
+        retain_serving(&mut candidates, |c| self.capabilities(c), request, stream).map_err(unsupported)?;
+        let most = (candidates.iter()).map(|c| c.context).max().unwrap_or_default();
+        if tokens > most {
+            let field = if E::ENDPOINT == Feature::Decisions {
+                "state"
+            } else {
+                "messages"
+            };
+            let message = format!("the input takes about {tokens} tokens; {name} takes at most {most}");
+            return Err(Error::bad_request(message)
+                .with_code("context_length_exceeded")
+                .with_param(field));
+        }
+        candidates.retain(|c| c.context >= tokens);
+        lock(&self.0.latest).insert(E::ENDPOINT, tokens);
         let now = SystemTime::now();
         let pick = |candidates| {
             rank(
@@ -738,22 +854,7 @@ impl Recommender {
             .filter(|c| c.uncensored.contains(&Uncensored::Abliterated))
             .collect();
         let uncensored = pick(abliterated).iter().map(|c| c.target()).collect();
-        let ranked = pick(candidates);
-        if ranked.is_empty() {
-            let errors = self.errors(&catalog).join("; ");
-            let left_out = match budgeted {
-                true => " Models whose cost the client's budget cannot count are left out.",
-                false => "",
-            };
-            let message = format!(
-                "no model for {name} has a score of at least {} and takes {MAX_INPUT_TOKENS} tokens.{left_out} {errors}",
-                self.floor()
-            );
-            return Err(
-                Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
-            );
-        }
-        let targets = (ranked.into_iter())
+        let targets = (pick(candidates).into_iter())
             .map(|c| Target {
                 provider: self.provider(&c.provider).clone(),
                 model: c.model.clone(),
@@ -775,39 +876,45 @@ impl Recommender {
     pub fn status(&self) -> RecommendedStatus {
         let (built, catalog) = self.catalog();
         let now = SystemTime::now();
-        let tokens = self.0.tokens.load(Atomic::Relaxed);
-        let ordered = order(
-            &catalog.candidates,
-            |c| self.usability(c, now),
-            |c| self.quote(c, tokens, now),
-        );
-        let chances = chances(&ordered, self.preference());
+        let latest = lock(&self.0.latest).clone();
         let (prompts, written) = (self.0.shared.prefixes.prompts(now), self.0.shared.blobs.written());
+        let pool = |endpoint| {
+            let tokens = latest.get(&endpoint).copied().unwrap_or_default();
+            let ordered = order(
+                catalog.candidates.iter().filter(|c| c.endpoint == endpoint),
+                |c| self.usability(c, now),
+                |c| self.quote(c, tokens, now),
+            );
+            let chances = chances(&ordered, self.preference());
+            let candidates = (ordered.into_iter().zip(chances)).map(
+                |(
+                    Standing {
+                        candidate: c,
+                        usability,
+                        quote,
+                    },
+                    chance,
+                )| CandidateStatus {
+                    input: input(&[self.capabilities(c)]),
+                    usability,
+                    quote,
+                    chance,
+                    prompts: prompts.get(&c.target()).copied().unwrap_or_default(),
+                    cache: self.0.shared.prefixes.life(&c.target()),
+                    blobs: written.get(&c.target()).copied().unwrap_or_default(),
+                    candidate: c.clone(),
+                },
+            );
+            Pool {
+                endpoint,
+                tokens,
+                candidates: candidates.collect(),
+            }
+        };
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
-            tokens,
-            candidates: (ordered.into_iter().zip(chances))
-                .map(
-                    |(
-                        Standing {
-                            candidate: c,
-                            usability,
-                            quote,
-                        },
-                        chance,
-                    )| CandidateStatus {
-                        input: input(&[self.capabilities(c)]),
-                        usability,
-                        quote,
-                        chance,
-                        prompts: prompts.get(&c.target()).copied().unwrap_or_default(),
-                        cache: self.0.shared.prefixes.life(&c.target()),
-                        blobs: written.get(&c.target()).copied().unwrap_or_default(),
-                        candidate: c.clone(),
-                    },
-                )
-                .collect(),
+            pools: ENDPOINTS.into_iter().map(pool).collect(),
         }
     }
 
@@ -854,7 +961,7 @@ impl Recommender {
     fn quote(&self, candidate: &Candidate, tokens: u64, now: SystemTime) -> Quote {
         let provider = self.provider(&candidate.provider);
         let windows = self.0.shared.quotas.windows(provider, &candidate.model);
-        candidate.pricing.quote(tokens, candidate.answer, &windows, now)
+        (candidate.pricing).quote(tokens, candidate.cached(), candidate.answer, &windows, now)
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
@@ -922,10 +1029,17 @@ impl Recommender {
             .map(|(provider, models)| {
                 let offers = models.iter().filter_map(|model| {
                     let mut offer = provider.offer(model);
+                    let capabilities = provider.capabilities(&offer.lacks);
                     // A model that takes no effort runs at its default.
-                    if !provider.capabilities(&offer.lacks).supports(Feature::ReasoningEffort) {
+                    if !capabilities.supports(Feature::ReasoningEffort) {
                         offer.efforts = Some(Vec::new());
                     }
+                    // A model lacks the endpoints its provider lacks, such as chats at a
+                    // provider of decision models alone.
+                    let lacked = ENDPOINTS
+                        .into_iter()
+                        .filter(|e| !capabilities.supports(*e) && !offer.lacks.contains(e));
+                    offer.lacks.extend(lacked.collect::<Vec<_>>());
                     let pricing = prices.pricing(provider, &offer);
                     // The gateway refuses a request when an upstream budget counts a target
                     // whose cost it cannot tell, so such a model is no candidate.
@@ -939,6 +1053,7 @@ impl Recommender {
             })
             .collect();
         let mut candidates = catalog(&benchmarks.models, ratings, self.floor(), &sellers);
+        candidates.extend(deciders(&sellers));
         // Nor is one whose cost the routing model's budget cannot count; a client's budget
         // counts the same, so routing leaves those out for a client with one.
         candidates.retain(|c| !budgeted || c.countable());
@@ -947,7 +1062,7 @@ impl Recommender {
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
         let length = lengths(answers);
-        for candidate in &mut candidates {
+        for candidate in candidates.iter_mut().filter(|c| c.endpoint == Feature::ChatCompletions) {
             candidate.answer = length(&candidate.name);
         }
         let scored = by_model(&benchmarks.models);
@@ -1515,7 +1630,7 @@ mod tests {
         let randoms = [0, u64::MAX / 2, u64::MAX / 10 * 8, u64::MAX - 1_000_000];
         let all_usable = |_: &Candidate| Usability::Usable;
         // What a request with `tokens` of input costs, on plans without reported limits.
-        let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, c.answer, &[], SystemTime::UNIX_EPOCH);
+        let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, true, c.answer, &[], SystemTime::UNIX_EPOCH);
         let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
         // What a target's provider has cached of the request, in tokens.
         let cold = |_: &Candidate| 0;
@@ -1694,7 +1809,7 @@ mod tests {
         month.starts_at = now.checked_sub(Duration::from_secs(99 * 60 * 60));
         month.resets_at = Some(now + Duration::from_secs(60 * 60));
         let month = [month];
-        let unused = |c: &Candidate| c.pricing.quote(0, c.answer, &month, now);
+        let unused = |c: &Candidate| c.pricing.quote(0, true, c.answer, &month, now);
         assert_eq!(
             chances_for(&two, &used_up, &unused, None),
             [
@@ -1759,5 +1874,70 @@ mod tests {
         assert_eq!(length("minimax-m4"), 100.0);
         assert_eq!(length("glm-5-3"), 550.0, "every model's average");
         assert_eq!(lengths(Vec::new())("glm-5-3"), 0.0, "none yet");
+    }
+
+    #[test]
+    fn decision_models_whose_context_is_known_take_decisions() {
+        // As OpenRouter listed them on 2026-12-12, in USD per million tokens.
+        let decides = |model: &str, input: f64, context: Option<u64>| Offer {
+            context,
+            lacks: vec![Feature::ChatCompletions, Feature::TextCompletions],
+            ..offer(model, Some((input, 0.0)), None, None)
+        };
+        let router = seller(
+            "router",
+            false,
+            1.0,
+            vec![
+                offer("lab/chat", Some((1.0, 2.0)), None, None),
+                decides("perplexity/pplx-decider-v1.3:free", 0.0, Some(262_144)),
+                decides("perplexity/pplx-decider-v1.3", 0.02, Some(262_144)),
+                decides("antdigital/lingdt-decision-fast-1.0:free", 0.0, Some(32_768)),
+                decides("respan/span-01", 0.02, None),
+            ],
+        );
+        let other = seller(
+            "other",
+            false,
+            1.0,
+            vec![decides("perplexity/pplx-decider-v1.3", 0.01, Some(131_072))],
+        );
+        let candidates = deciders(&[router, other]);
+        let seen: Vec<_> = (candidates.iter())
+            .map(|c| (c.target(), c.name.as_str(), c.context, c.price.map(|p| p.input)))
+            .collect();
+        // A free one counts at the least price of the same model; one without is free only.
+        let target = |model: &str| model.to_owned();
+        assert_eq!(
+            seen,
+            [
+                (
+                    target("router/perplexity/pplx-decider-v1.3:free"),
+                    "pplx-decider-v1-3",
+                    262_144,
+                    Some(0.01)
+                ),
+                (
+                    target("router/perplexity/pplx-decider-v1.3"),
+                    "pplx-decider-v1-3",
+                    262_144,
+                    None
+                ),
+                (
+                    target("router/antdigital/lingdt-decision-fast-1.0:free"),
+                    "lingdt-decision-fast-1-0",
+                    32_768,
+                    None
+                ),
+                (
+                    target("other/perplexity/pplx-decider-v1.3"),
+                    "pplx-decider-v1-3",
+                    131_072,
+                    None
+                ),
+            ]
+        );
+        assert!((candidates.iter()).all(|c| c.endpoint == Feature::Decisions && !c.cached()));
+        assert!(!candidates[2].countable(), "no budget can count it");
     }
 }

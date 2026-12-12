@@ -49,7 +49,7 @@ pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Trail};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
-pub use recommend::{Candidate, CandidateStatus, RecommendedStatus, Recommender, RoutingModel, Usability};
+pub use recommend::{Candidate, CandidateStatus, Pool, RecommendedStatus, Recommender, RoutingModel, Usability};
 pub use secret::Password;
 pub use slopfarm_upstream::Price;
 /// Why the database failed.

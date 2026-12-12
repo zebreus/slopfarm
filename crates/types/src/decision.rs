@@ -11,13 +11,26 @@ use crate::{Endpoint, Extra, Map, PromptTokensDetails, Reported, Usage, Value};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DecisionRequest {
     pub model: String,
-    /// What to decide about: a text or any JSON.
+    /// What to decide about: a text or any JSON, or a list of texts and parts such as
+    /// `image_url` and `input_audio`, as OpenRouter takes them.
     pub state: Value,
     /// The questions by name, such as `{"type": "noul", "instructions": "..."}`: of the
     /// types `noul` (yes or no), `choice` and `score`, or of a type that a host adds.
     pub questions: Map<String, Value>,
+    /// Images by the placeholders that stand for them in the state or the questions, such
+    /// as `{"type": "image", "format": "png", "data_base64": "..."}`.
+    pub assets: Option<Map<String, Value>>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl DecisionRequest {
+    /// The parts of the state and the assets, each with its type, such as `image_url`.
+    pub fn media(&self) -> impl Iterator<Item = &str> {
+        let parts = self.state.as_array().into_iter().flatten();
+        let assets = self.assets.iter().flat_map(Map::values);
+        parts.chain(assets).filter_map(|part| part["type"].as_str())
+    }
 }
 
 impl Endpoint for DecisionRequest {
@@ -54,6 +67,12 @@ impl Reported for Decision {
     }
     fn usage_mut(&mut self) -> &mut Option<Usage> {
         &mut self.usage
+    }
+    /// A decision refuses when the model declined every question, as OpenRouter's
+    /// `refusal` answers say; one that answered any passes as it came.
+    fn refusal(&self) -> Option<&str> {
+        let declined = |answer: &Value| answer["type"] == "refusal";
+        (!self.answers.is_empty() && self.answers.values().all(declined)).then_some("the model declined every question")
     }
 }
 
@@ -131,5 +150,30 @@ mod tests {
             "questions": {"code": {"type": "noul", "instructions": "Is it code?"}}, "seed": 1});
         let parsed: DecisionRequest = serde_json::from_value(request.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), request);
+    }
+
+    #[test]
+    fn media_come_as_parts_of_the_state_or_as_assets() {
+        let request: DecisionRequest = serde_json::from_value(json!({"model": "m",
+            "state": ["Which is it?", {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}}],
+            "questions": {}, "assets": {"a1": {"type": "image", "format": "png", "data_base64": "iVBORw0KGgo="}}}))
+        .unwrap();
+        assert_eq!(request.media().collect::<Vec<_>>(), ["input_audio", "image"]);
+    }
+
+    #[test]
+    fn a_decision_refuses_only_when_every_question_was_declined() {
+        let decision = |answers: Value| Decision {
+            answers: serde_json::from_value(answers).unwrap(),
+            ..Decision::default()
+        };
+        let declined = json!({"type": "refusal"});
+        assert!(decision(json!({"a": declined, "b": declined})).refusal().is_some());
+        assert!(
+            decision(json!({"a": declined, "b": {"type": "noul", "noul": 0.1}}))
+                .refusal()
+                .is_none()
+        );
+        assert!(decision(json!({})).refusal().is_none());
     }
 }

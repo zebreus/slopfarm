@@ -127,8 +127,14 @@ impl Dialect {
             Self::OpenRouter => {
                 let pricing = extra.get("pricing");
                 let per_million = |name: &str| pricing.and_then(|p| number(&p[name])).map(|usd| usd * 1e6);
-                offer.context = extra.get("context_length").and_then(Value::as_u64);
-                offer.price = (per_million("prompt").zip(per_million("completion"))).map(|(input, output)| Price {
+                // It lists a context of 0 for models whose context it does not know, as for
+                // some decision models on 2026-12-12.
+                offer.context = (extra.get("context_length").and_then(Value::as_u64)).filter(|&context| context > 0);
+                // A model that costs something for each request, as one that searches the web
+                // to decide, has no price by its tokens alone.
+                let per_request = per_million("request").is_some_and(|usd| usd > 0.0);
+                let price = (per_million("prompt").zip(per_million("completion"))).filter(|_| !per_request);
+                offer.price = price.map(|(input, output)| Price {
                     input,
                     output,
                     cached_input: per_million("input_cache_read"),
@@ -278,6 +284,11 @@ mod tests {
 
         let router = model(json!({"id": "openrouter/auto", "pricing": {"prompt": "-1", "completion": "-1"}}));
         assert_eq!(Dialect::OpenRouter.offer(&router).price, None);
+        let unknown = model(json!({"id": "respan/span-01", "context_length": 0}));
+        assert_eq!(Dialect::OpenRouter.offer(&unknown).context, None);
+        let searches = model(json!({"id": "parallel/decisions-fast",
+            "pricing": {"prompt": "0", "completion": "0", "request": "0.001"}}));
+        assert_eq!(Dialect::OpenRouter.offer(&searches).price, None, "no model for free");
     }
 
     #[test]

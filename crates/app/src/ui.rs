@@ -7,8 +7,8 @@ use dioxus::prelude::*;
 
 use crate::api::{
     self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow, Dashboard,
-    DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow, RecommendedView, RequestRow,
-    SecretRow, Setup, Totals,
+    DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow, RecommendedView,
+    RequestRow, SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -396,9 +396,6 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let failed = view.usage.iter().map(|u| u.errors).sum::<u64>();
     let cost = view.usage.iter().map(|u| u.cost).sum::<f64>();
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
-    let usable = view.candidates.iter().filter(|c| c.unusable.is_none()).count();
-    let total = view.candidates.len();
-    let (candidates, more) = use_more(view.candidates);
     let near = (view.preference).map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });
@@ -406,7 +403,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
         section { class: "card",
             h2 { "{view.name}" }
             p { class: "muted",
-                "A routing model. It routes to the models of the providers that name it, of those that "
+                "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores at least {view.floor} and that take 350,000 tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every model's for a model without answers. "
@@ -418,47 +415,106 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
                 "Encrypted reasoning that a request carries goes back only to the model that wrote it (Blobs), and counts as the reasoning tokens it holds; the others get the request without it. "
                 "A request that a model refuses, by a content filter or a policy, in an error or in its answer, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
-                "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, text completions and decisions, are refused: few models give them. "
+                "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
                 "Answers name the model the same at every provider and count against its budgets what they cost; a free model's at its list price, so that consumers cannot use up free models at once. "
+                "Decisions go to the decision models of those providers, which take decisions and no chats, of those whose context the model list or the configuration states, and only to those that take the decision's input and its images and audio. No benchmark scores them, so that they count alike: a pick among them goes by what the decision is expected to cost, its input at the price of input, since nothing routes decisions by their cache. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
                 "Candidates worked out {built}."
             }
             for error in view.errors {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
-            p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets. {usable} of {total} candidates can answer now; in the order for the latest request, of {count(view.tokens)} input tokens as Claude Opus 5's tokenizer counts them." }
+            p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets." }
             if !view.usage.is_empty() {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }
-            div { class: "scroll",
-                table {
-                    thead { tr { th { "Candidate" } th { "Input" } th { "Effort" } th { "Benchmark" } th { class: "num", "Index" } th { "Paid" } th { class: "num", title: "USD per million tokens of cached input / of output", "Price" } th { class: "num", title: "tokens, on average", "Answer" } th { class: "num", "Expected" } th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" } th { class: "num", title: "that a pick gets it", "Chance" } th { "Now" } th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" } th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" } th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" } } }
-                    tbody {
-                        for c in candidates {
-                            tr { key: "{c.target}",
-                                td { code { "{c.target}" } Uncensored { tags: c.uncensored } }
-                                td { {c.input.join(", ")} }
+            for pool in view.pools.into_iter().filter(|pool| !pool.candidates.is_empty()) {
+                Candidates { key: "{pool.endpoint}", pool }
+            }
+        }
+    }
+}
+
+/// The candidates of a routing model for one endpoint, in the order for its latest request.
+#[component]
+fn Candidates(pool: PoolView) -> Element {
+    let chats = pool.endpoint != "decisions";
+    let (title, latest, input) = match chats {
+        true => ("Chats", "chat", "cached input"),
+        false => ("Decisions", "decision", "input"),
+    };
+    let usable = pool.candidates.iter().filter(|c| c.unusable.is_none()).count();
+    let total = pool.candidates.len();
+    let (candidates, more) = use_more(pool.candidates);
+    rsx! {
+        h3 { "{title}" }
+        p { "{usable} of {total} candidates can answer now; in the order for the latest {latest}, of {count(pool.tokens)} input tokens as Claude Opus 5's tokenizer counts them." }
+        div { class: "scroll",
+            table {
+                thead {
+                    tr {
+                        th { "Candidate" }
+                        th { "Input" }
+                        if chats {
+                            th { "Effort" }
+                            th { "Benchmark" }
+                            th { class: "num", "Index" }
+                        } else {
+                            th { class: "num", title: "tokens of input, as its model list or the configuration says", "Context" }
+                        }
+                        th { "Paid" }
+                        th { class: "num", title: "USD per million tokens of {input} / of output", "Price" }
+                        if chats {
+                            th { class: "num", title: "tokens, on average", "Answer" }
+                        }
+                        th { class: "num", "Expected" }
+                        if chats {
+                            th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" }
+                        }
+                        th { class: "num", title: "that a pick gets it", "Chance" }
+                        th { "Now" }
+                        if chats {
+                            th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" }
+                            th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" }
+                            th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" }
+                        }
+                    }
+                }
+                tbody {
+                    for c in candidates {
+                        tr { key: "{c.target}",
+                            td { code { "{c.target}" } Uncensored { tags: c.uncensored } }
+                            td { {c.input.join(", ")} }
+                            if chats {
                                 td { "{c.effort}" }
                                 td { "{c.benchmark}" }
                                 td { class: "num", "{c.intelligence:.1}" }
-                                td { "{c.tier}" }
-                                td { class: "num", {c.rates.map_or("–".into(), |(cached, output)| format!("{} / {}", price(cached), price(output)))} }
+                            } else {
+                                td { class: "num", {count(c.context)} }
+                            }
+                            td { "{c.tier}" }
+                            td { class: "num", {c.rates.map_or("–".into(), |(input, output)| format!("{} / {}", price(input), price(output)))} }
+                            if chats {
                                 td { class: "num", {count(c.answer.round() as u64)} }
-                                td { class: "num", {c.expected.map_or("–".into(), usd)} }
+                            }
+                            td { class: "num", {c.expected.map_or("–".into(), usd)} }
+                            if chats {
                                 td { class: "num", {c.pace.map_or("–".into(), |pace| format!("×{pace:.2}"))} }
-                                td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }
-                                td { class: "wraps",
-                                    match c.unusable {
-                                        None => rsx! { span { class: "status ok", "usable" } },
-                                        Some((reason, seconds)) => rsx! {
-                                            span { class: "status bad", title: "{reason}",
-                                                {seconds.map_or("unusable".into(), |s| format!("back in {}", age(s)))}
-                                            }
-                                            span { class: "muted", " {reason}" }
-                                        },
-                                    }
+                            }
+                            td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }
+                            td { class: "wraps",
+                                match c.unusable {
+                                    None => rsx! { span { class: "status ok", "usable" } },
+                                    Some((reason, seconds)) => rsx! {
+                                        span { class: "status bad", title: "{reason}",
+                                            {seconds.map_or("unusable".into(), |s| format!("back in {}", age(s)))}
+                                        }
+                                        span { class: "muted", " {reason}" }
+                                    },
                                 }
+                            }
+                            if chats {
                                 td { class: "num", "{c.cache_minutes} min" }
                                 td { class: "num", "{c.prompts}" }
                                 td { class: "num", "{c.blobs}" }
@@ -467,8 +523,8 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     }
                 }
             }
-            {more}
         }
+        {more}
     }
 }
 

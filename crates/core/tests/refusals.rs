@@ -267,7 +267,10 @@ async fn a_routing_model_picks_again_among_its_abliterated_candidates() {
     // Each has what the configuration chose, and only that.
     let status = setup.router("slopfarm/recommended-option").status();
     let uncensored = |target: &str| {
-        let candidate = status.candidates.iter().find(|c| c.candidate.target() == target);
+        let candidate = status.pools[0]
+            .candidates
+            .iter()
+            .find(|c| c.candidate.target() == target);
         candidate.unwrap().candidate.uncensored.clone()
     };
     assert_eq!(uncensored("free/free-pro"), [Abliterated].into());

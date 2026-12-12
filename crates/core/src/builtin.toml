@@ -129,6 +129,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # base_url = "https://api.typesafe.ai/v1"
 # api_key_file = "/run/secrets/typesafe"
 # lacks = ["chat_completions", "text_completions"]
+# The routing model picks among the decision models whose context the model list or the
+# configuration states. Jev takes 64,000 tokens at TypeSafe.
+# [providers.typesafe.models."jev-latest"]
+# context = 64_000
 
 # Providers that search the web and serve no models: Exa, Tavily and Firecrawl, detected
 # from base_url. slopfarm searches with them for requests with `web_search_options`, the

@@ -323,7 +323,7 @@ async fn a_used_up_account_leaves_the_other() {
     assert_eq!(accounts, ["go-2"; 6]);
 
     let status = setup.router(RECOMMENDED).status();
-    let states: Vec<_> = (status.candidates.iter())
+    let states: Vec<_> = (status.pools[0].candidates.iter())
         .map(|c| {
             (
                 c.candidate.target(),
@@ -375,7 +375,7 @@ async fn an_account_used_fast_gets_fewer_picks() {
     // The order is for the input of the latest request.
     assert_eq!(setup.post(None, &ask("one", None)).await.status(), StatusCode::OK);
     let status = setup.router(RECOMMENDED).status();
-    let seen: Vec<_> = (status.candidates.iter())
+    let seen: Vec<_> = (status.pools[0].candidates.iter())
         .map(|c| {
             let pace = c.quote.pace.map(|pace| (pace * 100.0).round() / 100.0);
             (c.candidate.target(), pace, (c.chance * 100.0).round())
@@ -574,7 +574,11 @@ async fn an_effort_left_out_is_ignored_only_if_asked_for() {
         let setup = plain(&format!("{lacks}\n{prices}")).await;
         // Kimi, measured at max only, cannot run there.
         let status = setup.router(RECOMMENDED).status();
-        let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+        let targets: Vec<_> = status.pools[0]
+            .candidates
+            .iter()
+            .map(|c| c.candidate.target())
+            .collect();
         assert_eq!(targets, ["plain/minimax-m4"], "{lacks}");
         let mut budget = ask("one", None);
         budget["reasoning"] = json!({"max_tokens": 1000});
@@ -712,7 +716,11 @@ async fn at_start_the_model_lists_stored_last_count() {
     let account = |name: &str, go: &str| format!("[providers.{name}]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n");
     let candidates = |setup: &Setup<Seen>| {
         let status = setup.router(RECOMMENDED).status();
-        let targets: Vec<_> = status.candidates.iter().map(|c| c.candidate.target()).collect();
+        let targets: Vec<_> = status.pools[0]
+            .candidates
+            .iter()
+            .map(|c| c.candidate.target())
+            .collect();
         (targets, status.errors)
     };
     let first = Setup::new(seen.clone(), dir.clone(), &format!("{aa}{}", account("go-1", &go))).await;
@@ -889,14 +897,8 @@ async fn rare_features_are_refused_before_any_provider() {
         refused(feature, json(setup.post(None, &request).await).await);
     }
     let prompt = json!({"model": RECOMMENDED, "prompt": "Once upon a time"});
-    let decision = json!({"model": RECOMMENDED, "state": "hi", "questions": {"greets": {"type": "noul"}}});
-    for (path, body, feature) in [
-        ("/v1/completions", prompt, "text_completions"),
-        ("/v1/systemone", decision, "decisions"),
-    ] {
-        let response = setup.call(Method::POST, path, None, Body::from(body.to_string())).await;
-        refused(feature, json(response).await);
-    }
+    let response = (setup.call(Method::POST, "/v1/completions", None, Body::from(prompt.to_string()))).await;
+    refused("text_completions", json(response).await);
     assert!(got(&setup.mock).is_empty());
 }
 
@@ -964,6 +966,12 @@ async fn without_models_at_the_floor_nothing_answers() {
     let response = setup.post(None, &ask("one", None)).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(json(response).await["error"]["code"], "no_model_available");
+    // Nor does a decision without decision models.
+    let decision = json!({"model": RECOMMENDED, "state": "hi", "questions": {"greets": {"type": "noul"}}});
+    let response = (setup.call(Method::POST, "/v1/systemone", None, Body::from(decision.to_string()))).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = json(response).await;
+    assert_eq!(error["error"]["code"], "no_model_available", "{error}");
     assert!(got(&setup.mock).is_empty());
     // Such a refusal is journaled without a provider.
     let records = setup.records().await;
@@ -1066,7 +1074,7 @@ async fn the_routing_model_picks_among_the_providers_that_name_it() {
     let cost = answer["usage"]["cost"].as_f64().unwrap();
     assert!((cost - 0.00455).abs() < 1e-12, "{cost}");
     let status = setup.router(RECOMMENDED).status();
-    let rated: Vec<_> = (status.candidates.iter())
+    let rated: Vec<_> = (status.pools[0].candidates.iter())
         .map(|c| {
             (
                 c.candidate.target(),

@@ -17,14 +17,14 @@ use dioxus::server::{DioxusRouterExt, FullstackState, ServeConfig};
 use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
-    BUILTIN, Benchmarks, BodyCount, Config, DatabaseError, Directory, Donation, FetchedPrices, Gateway, Limits,
-    ModelTotals, Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
+    BUILTIN, Benchmarks, BodyCount, CandidateStatus, Config, DatabaseError, Directory, Donation, FetchedPrices,
+    Gateway, Limits, ModelTotals, Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, ConfiguredModel,
-    CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PriceRow, ProviderRow,
-    RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
+    CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow,
+    ProviderRow, RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -551,36 +551,46 @@ impl State {
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
-            tokens: status.tokens,
-            candidates: (status.candidates.into_iter())
-                .map(|c| CandidateRow {
-                    target: c.candidate.target(),
-                    input: c.input.into_iter().map(Into::into).collect(),
-                    effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
-                    benchmark: c.candidate.benchmark,
-                    intelligence: c.candidate.intelligence,
-                    uncensored: c.candidate.uncensored.iter().map(ToString::to_string).collect(),
-                    tier: match c.candidate.pricing.tier() {
-                        Tier::Free => "free",
-                        Tier::Plan => "plan",
-                        Tier::Usage => "by use",
-                    }
-                    .into(),
-                    rates: (c.candidate.pricing.rates()).map(|r| (r.cached(), r.output)),
-                    answer: c.candidate.answer,
-                    expected: c.quote.usd,
-                    pace: c.quote.pace,
-                    unusable: match c.usability {
-                        Usability::Usable => None,
-                        Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),
-                    },
-                    chance: c.chance,
-                    prompts: c.prompts,
-                    cache_minutes: c.cache.as_secs() / 60,
-                    blobs: c.blobs,
+            pools: (status.pools.into_iter())
+                .map(|pool| PoolView {
+                    endpoint: pool.endpoint.to_string(),
+                    tokens: pool.tokens,
+                    candidates: pool.candidates.into_iter().map(|c| candidate_row(c, now)).collect(),
                 })
                 .collect(),
         })
+    }
+}
+
+/// A candidate of a routing model for the dashboard.
+fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
+    let cached = c.candidate.cached();
+    CandidateRow {
+        target: c.candidate.target(),
+        input: c.input.into_iter().map(Into::into).collect(),
+        effort: c.candidate.effort.map_or("default".into(), |effort| effort.to_string()),
+        benchmark: c.candidate.benchmark,
+        intelligence: c.candidate.intelligence,
+        uncensored: c.candidate.uncensored.iter().map(ToString::to_string).collect(),
+        tier: match c.candidate.pricing.tier() {
+            Tier::Free => "free",
+            Tier::Plan => "plan",
+            Tier::Usage => "by use",
+        }
+        .into(),
+        rates: (c.candidate.pricing.rates()).map(|r| (if cached { r.cached() } else { r.input }, r.output)),
+        context: c.candidate.context,
+        answer: c.candidate.answer,
+        expected: c.quote.usd,
+        pace: c.quote.pace,
+        unusable: match c.usability {
+            Usability::Usable => None,
+            Usability::Unusable { until, reason } => Some((reason, until.map(|until| secs(now, until)))),
+        },
+        chance: c.chance,
+        prompts: c.prompts,
+        cache_minutes: c.cache.as_secs() / 60,
+        blobs: c.blobs,
     }
 }
 

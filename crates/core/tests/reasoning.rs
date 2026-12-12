@@ -167,7 +167,7 @@ async fn a_target_gets_back_only_the_blobs_it_wrote() {
     let got = replayed(&seen);
     assert_eq!(got[0].1[1]["data"], blob("go", 5), "{got:?}");
     let status = setup.router("slopfarm/recommended-option").status();
-    let blobs: Vec<_> = (status.candidates.iter())
+    let blobs: Vec<_> = (status.pools[0].candidates.iter())
         .map(|c| (c.candidate.target(), c.blobs))
         .collect();
     assert_eq!(blobs, [("go/muse-spark-1.3".to_owned(), 6)]);

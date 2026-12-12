@@ -153,6 +153,9 @@ impl Capabilities {
 
 /// A request body as it goes over the wire.
 pub trait Wire: Endpoint<Response: Normalize> {
+    /// The endpoint, as the feature that providers and models may lack, such as decisions.
+    const ENDPOINT: Feature;
+
     /// The features the request uses, apart from streaming, which depends on how it is sent.
     fn features(&self) -> BTreeSet<Feature>;
 
@@ -181,6 +184,8 @@ pub trait Wire: Endpoint<Response: Normalize> {
 }
 
 impl Wire for ChatRequest {
+    const ENDPOINT: Feature = Feature::ChatCompletions;
+
     fn spell(&self, dialect: Dialect) -> Option<Self> {
         dialect.spell_chat(self)
     }
@@ -196,7 +201,7 @@ impl Wire for ChatRequest {
 
     fn features(&self) -> BTreeSet<Feature> {
         use Feature::*;
-        let mut used = BTreeSet::from([ChatCompletions]);
+        let mut used = BTreeSet::from([Self::ENDPOINT]);
         let mut uses = |feature, condition: bool| {
             if condition {
                 used.insert(feature);
@@ -277,23 +282,36 @@ impl Wire for ChatRequest {
 }
 
 impl Wire for DecisionRequest {
+    const ENDPOINT: Feature = Feature::Decisions;
+
     fn spell(&self, _: Dialect) -> Option<Self> {
         None
     }
 
+    /// Decisions, with the images and audio among the parts of the state and the assets.
     fn features(&self) -> BTreeSet<Feature> {
-        BTreeSet::from([Feature::Decisions])
+        let media: Vec<_> = self.media().collect();
+        let mut used = BTreeSet::from([Self::ENDPOINT]);
+        if media.iter().any(|kind| matches!(*kind, "image_url" | "image")) {
+            used.insert(Feature::Images);
+        }
+        if media.contains(&"input_audio") {
+            used.insert(Feature::AudioInput);
+        }
+        used
     }
 }
 
 impl Wire for CompletionRequest {
+    const ENDPOINT: Feature = Feature::TextCompletions;
+
     fn spell(&self, _: Dialect) -> Option<Self> {
         None
     }
 
     fn features(&self) -> BTreeSet<Feature> {
         use Feature::*;
-        let mut used = BTreeSet::from([TextCompletions]);
+        let mut used = BTreeSet::from([Self::ENDPOINT]);
         let mut uses = |feature, condition: bool| {
             if condition {
                 used.insert(feature);
@@ -394,6 +412,10 @@ mod tests {
         assert_eq!(completion.features(), [TextCompletions].into_iter().collect());
         let decision = DecisionRequest::default();
         assert_eq!(decision.features(), [Decisions].into());
+        let seen: DecisionRequest = serde_json::from_value(serde_json::json!({"model": "m", "questions": {},
+            "state": ["What is it?", {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}))
+        .unwrap();
+        assert_eq!(seen.features(), [Decisions, Images].into());
         let only_decisions = Capabilities::without([ChatCompletions, TextCompletions]);
         assert_eq!(only_decisions.first_missing(request.features()), Some(ChatCompletions));
         assert_eq!(only_decisions.first_missing(decision.features()), None);

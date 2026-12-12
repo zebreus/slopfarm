@@ -39,8 +39,13 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   probabilities, without generated text. Questions and answers pass through unchanged.
   Only decision models take them, and they take nothing else, such as OpenRouter's
   `perplexity/pplx-decider-v1.3:free` ([which models](docs/providers.md#decisions)).
-  Budgets, the providers' limits, cooldowns, secret hiding and the journal apply as to
-  chats; the usage is `input_tokens` and `output_tokens`, as System One spells it.
+  The state may be a list of texts and parts, such as `image_url` and `input_audio`, and
+  `assets` may hold images; a decision goes only to models that take them. Budgets, the
+  providers' limits, cooldowns, secret hiding and the journal apply as to chats; the
+  usage is `input_tokens` and `output_tokens`, as System One spells it. A decision whose
+  every question the model declined is a refusal: the next target gets it, and where none
+  is left, the consumer gets `400` with `code: "content_policy_violation"`. The routing
+  model picks a decision model for each decision.
 - `GET /v1/models` and `GET /v1/models/{model}`: the routing models, the aliases and the
   models of every provider that the client may use. slopfarm fetches each provider's
   list at start, unless the database kept it, and waits up to 10 seconds for it; then
@@ -520,6 +525,22 @@ configuration says (`context`). `routing_models = []` keeps a provider out, such
 paid by use that only aliases should reach. Without a provider that names it, the
 routing model does not exist.
 
+Decisions at `/v1/systemone` go to the decision models of those providers instead: the
+models that take decisions and no chats, of those whose context their provider's model
+list or the configuration states. No benchmark scores them, so that they count alike:
+a pick among them goes by what the decision is expected to cost, its input at the price
+of input, since nothing routes decisions by what the providers' caches hold. Their
+answers count as none, since they hold a few tokens and decision models charge none for
+them at OpenRouter. A free one counts against budgets at the least price that a
+provider asks for the same model, such as `perplexity/pplx-decider-v1.3:free` at that
+of `perplexity/pplx-decider-v1.3`. A decision goes only to the models that take its
+tokens, its images and its audio; one that the model declined, every question of it,
+goes to the next. The answer names the model the same at every provider, such as
+`pplx-decider-v1-3`, and its usage counts the routing model's tokens of the request, with
+no output tokens, since the answers hold no text. The model list says that the routing
+model answers `text` and `decisions` in `architecture.output_modalities`; its
+`input_modalities` and `context_length` are those of chats.
+
 When a provider refuses a request, by a content filter or a policy, in an error or in its
 answer, the routing model picks again among its abliterated candidates and tries them first,
 then the others; an alias tries its abliterated targets first, in its order. A refusal
@@ -654,8 +675,8 @@ that can be made to call one. Without one, the request gets `400` with `code:
 "unsupported_feature"` and the feature in `param`, such as `images`. Routing models take
 nothing that few models give, or that means something else at each model: requests with
 `logprobs`, `logit_bias`, `store`, `moderation` or audio answers, with
-`web_search_options` where no provider searches the web, text completions at
-`/v1/completions` and decisions at `/v1/systemone`, get the same `400`.
+`web_search_options` where no provider searches the web, and text completions at
+`/v1/completions`, get the same `400`.
 
 A model counts at its best setting: of the settings that Artificial Analysis measured
 and the provider can run, the one with the highest score, the cheaper of two. Settings
@@ -692,8 +713,9 @@ free model at its list price, so that consumers cannot use up free models at onc
 Artificial Analysis's price, with its price of cached
 input. A model is left out whose cost a budget would count but slopfarm cannot tell,
 without a price and from a provider that reports none, and so is a free one without a
-list price, while the routing model or the client has a budget. Larger inputs get `400`
-with `code: "context_length_exceeded"`; without a model, requests get `503` with `code:
+list price, while the routing model or the client has a budget. Larger inputs, and
+decisions larger than any decision model takes, get `400` with `code:
+"context_length_exceeded"`; without a model, requests get `503` with `code:
 "no_model_available"`. slopfarm matches the benchmarks with the providers' model lists
 again every 10 minutes, and after a minute while a list is missing. At start, slopfarm
 works out the candidates from the lists and benchmarks that the database kept, and waits
@@ -706,7 +728,10 @@ benchmark of its best setting, its prices of cached input and output, how long i
 answers are, what the request is expected to cost and on a plan the pace it counts at, the
 chance that a pick gets it, whether it can answer now, how many prompts it likely has
 cached that no later one went on from, and how many blobs of encrypted reasoning it wrote;
-and marks what each answers that most models refuse. The Providers card shows the routing
+and marks what each answers that most models refuse. The decision models have a table of
+their own, in the order for the latest decision: the input and tokens each takes, its
+prices of input and output, what the decision is expected to cost, the chance that a
+pick gets it and whether it can answer now. The Providers card shows the routing
 models of each provider, and marks those with `plan = true` or a `plan_price` (OpenCode
 Go's candidates count as on a plan without the mark) and what their models answer that
 most models refuse.

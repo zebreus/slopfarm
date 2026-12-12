@@ -12,7 +12,8 @@ use slopfarm_types::{CompletionTokensDetails, PromptTokensDetails, Usage, Value}
 use crate::blobs::{self, Blobs};
 use crate::lock;
 
-/// What an image, audio or file part counts as, in tokens. Providers document 765 to 2,645
+/// What an image, audio, video or file part counts as, in tokens, and an image of a
+/// decision's assets. Providers document 765 to 2,645
 /// tokens for an image of 1920 by 1080 pixels; seen live on 2026-12-09, it took 968 at
 /// DeepSeek V4.1 Flash and 2,042 at Nemotron 3.5 Super VL.
 const MEDIA_TOKENS: u64 = 1_600;
@@ -26,14 +27,15 @@ const KEPT: usize = 100_000;
 static COUNTS: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
 /// How many tokens a part of a request takes: as many as its texts, the names of its fields
-/// among them, 1,600 for each image, audio or file part, and for each blob of encrypted
-/// reasoning the reasoning tokens that it holds.
+/// among them, 1,600 for each image, audio, video or file part and each image of a
+/// decision's assets, and for each blob of encrypted reasoning the reasoning tokens that it
+/// holds.
 pub(crate) fn count(value: &Value, blobs: &Blobs) -> u64 {
     match value {
         Value::String(text) => tokens(text),
         Value::Array(items) => items.iter().map(|item| count(item, blobs)).sum(),
         Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
-            Some("image_url" | "input_audio" | "file") => MEDIA_TOKENS,
+            Some("image_url" | "input_audio" | "video_url" | "file" | "image") => MEDIA_TOKENS,
             Some(blobs::ENCRYPTED) => fields
                 .get("data")
                 .and_then(Value::as_str)
@@ -114,6 +116,13 @@ mod tests {
     fn only_parts_count_as_media() {
         let schema = json!({"type": "object", "properties": {"file": {"type": "string"}}});
         assert_eq!(count(&schema, &Blobs::default()), 7);
+    }
+
+    #[test]
+    fn the_images_of_a_decision_count_as_media() {
+        // 1,600 for the image however large, and 4 for the names `assets` and `a1`.
+        let image = json!({"type": "image", "format": "png", "data_base64": "A".repeat(100_000)});
+        assert_eq!(count(&json!({"assets": {"a1": image}}), &Blobs::default()), 1_604);
     }
 
     #[test]
