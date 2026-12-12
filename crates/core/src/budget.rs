@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use serde::Serialize;
-use slopfarm_downstream::Limit;
+use slopfarm_downstream::{Limit, seconds};
 use slopfarm_types::{TEXT_FIELDS, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
@@ -175,7 +175,7 @@ impl BudgetWindow {
                 1.0
             },
             used_up: self.used_up,
-            resets_in: Some(self.frees.as_secs_f64().ceil() as u64),
+            resets_in: Some(seconds(self.frees)),
             limit_usd: Some(self.limit),
             // A used-up window leaves nothing to spend, though it may have spent less than
             // its limit.

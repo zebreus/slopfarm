@@ -89,8 +89,9 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let mut response = (self.status, axum::Json(ErrorResponse { error: *self.body })).into_response();
         if let Some(wait) = self.retry_after {
-            let seconds = HeaderValue::from(wait.as_secs_f64().ceil() as u64);
-            response.headers_mut().insert(header::RETRY_AFTER, seconds);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(crate::seconds(wait)));
         }
         response
     }

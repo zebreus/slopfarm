@@ -9,7 +9,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::{join, join_all};
 use serde_json::json;
-use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored};
+use slopfarm_downstream::{Answer, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored, seconds};
 use slopfarm_types::{Endpoint, Model, ModelList, ReasoningEffort, Reported};
 use slopfarm_upstream::{Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window};
 
@@ -680,9 +680,7 @@ fn permit(caller: Option<&Arc<Caller>>, model: &str) -> Result<(), Error> {
 /// see the limit as one of the model they requested, and never the provider.
 fn quota_used_up(model: &str, window: &Window) -> Error {
     let wait = (window.resets_at).and_then(|at| at.duration_since(SystemTime::now()).ok());
-    let resets = wait.map_or(String::new(), |wait| {
-        format!("; it resets in {} s", wait.as_secs_f64().ceil())
-    });
+    let resets = wait.map_or(String::new(), |wait| format!("; it resets in {} s", seconds(wait)));
     let message = format!("the limit `{}` of {model} is used up{resets}", window.name);
     used_up(message, "quota_exceeded", wait)
 }
@@ -706,7 +704,7 @@ fn over_budget(model: &str, exceeded: &Exceeded) -> Error {
         "the budget of {whose}, {} USD per {}, is used up; it takes requests again in {} s",
         exceeded.limit,
         exceeded.window,
-        exceeded.retry.as_secs_f64().ceil()
+        seconds(exceeded.retry)
     );
     used_up(message, "budget_exceeded", Some(exceeded.retry))
 }

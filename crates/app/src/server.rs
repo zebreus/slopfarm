@@ -384,7 +384,7 @@ impl State {
                     layer: b.layer.into(),
                     windows: (b.windows.into_iter())
                         .map(|w| {
-                            let again = w.used_up.then(|| w.frees.as_secs_f64().ceil() as u64);
+                            let again = w.used_up.then(|| slopfarm_downstream::seconds(w.frees));
                             (w.window, w.spent, w.limit, again)
                         })
                         .collect(),
@@ -621,7 +621,7 @@ fn ms(duration: Duration) -> u64 {
 /// The seconds from one time to a later one, rounded up as waits are; 0 if it is not
 /// later.
 fn secs(from: SystemTime, to: SystemTime) -> u64 {
-    to.duration_since(from).unwrap_or_default().as_secs_f64().ceil() as u64
+    slopfarm_downstream::seconds(to.duration_since(from).unwrap_or_default())
 }
 
 /// The benchmarks for the dashboard: the 25 most intelligent models.

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
-use slopfarm_downstream::Limit;
+use slopfarm_downstream::{Limit, seconds};
 use slopfarm_types::Model;
 use slopfarm_upstream::{Dialect, Window};
 
@@ -236,7 +236,7 @@ impl Quotas {
                     seconds: length.map(|length| length.as_secs()),
                     used: window.used,
                     used_up: window.exhausted,
-                    resets_in: resets.map(|wait| wait.as_secs_f64().ceil() as u64),
+                    resets_in: resets.map(seconds),
                     limit_usd: None,
                     left_usd: None,
                     chars_per_second: None,

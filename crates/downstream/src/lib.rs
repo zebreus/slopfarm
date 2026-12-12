@@ -13,6 +13,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -27,6 +28,11 @@ use tokio::net::TcpListener;
 pub use axum::http::StatusCode;
 pub use error::Error;
 pub use quota::{Limit, Limits, ModelLimits, Quotas};
+
+/// A wait in whole seconds, rounded up as consumers count waits: 0.2 s is 1 s.
+pub fn seconds(wait: Duration) -> u64 {
+    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
+}
 
 /// The largest request body, which leaves room for images and documents.
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
