@@ -180,12 +180,14 @@ pub(crate) fn reported(data: &[u8]) -> Error {
 /// models may for structured outputs, a finished answer that is a canned refusal, or a
 /// choice that a content filter stopped.
 pub fn refusal(answer: &impl Reported) -> Option<Error> {
-    let finished = answer.finish_reasons().next().is_some();
+    // An answer cut short by its length may end before it says anything.
+    let finished = (answer.finish_reasons()).any(|(_, reason)| *reason != FinishReason::Length);
     let canned_text = || (answer.contents().flatten()).find(|text| finished && canned(text));
     let filtered = || (answer.finish_reasons()).any(|(_, reason)| *reason == FinishReason::ContentFilter);
-    let message = match answer.refusal().or_else(canned_text) {
-        Some(refusal) => refusal.trim(),
-        None if filtered() => "a content filter stopped the answer",
+    let message = match answer.refusal().or_else(canned_text).map(str::trim) {
+        Some(refusal) if !refusal.is_empty() => refusal,
+        _ if filtered() => "a content filter stopped the answer",
+        Some(_) => "the model answered nothing",
         None => return None,
     };
     Some(Error::Censored(Box::new(ErrorBody::new(
@@ -231,6 +233,8 @@ const OPENERS: [&str; 17] = [
 static CANNED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?x)^(?:
+        # Nothing, as Muse Ember 1.1 answers what it refuses (seen live on 2026-12-13).
+        |
         # A refusal with at most an apology and an offer of other help, as many models
         # give: "I'm sorry, but I can't help with that."
         (?:(?:i'm\ |i\ am\ )?sorry,?\ (?:but\ )?|i\ apologize,?\ (?:but\ )?)?
@@ -410,6 +414,18 @@ mod tests {
         let call = json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}});
         let calls = json!({"role": "assistant", "content": "I can't help with that.", "tool_calls": [call]});
         assert!(refusal(&answer(calls, json!("tool_calls"))).is_none());
+        // An answer that finished saying nothing, but not one cut short by its length, and
+        // not a text completion, which fill-in-the-middle may leave empty.
+        for content in [json!(""), json!("\n"), Value::Null] {
+            let silent = answer(json!({"role": "assistant", "content": content}), json!("stop"));
+            assert_eq!(message(refusal(&silent)), "the model answered nothing");
+        }
+        assert!(refusal(&said("", json!("length"))).is_none());
+        assert!(refusal(&said("", Value::Null)).is_none());
+        let choice = json!({"index": 0, "text": "", "finish_reason": "stop"});
+        let completion: slopfarm_types::Completion =
+            serde_json::from_value(json!({"id": "x", "choices": [choice]})).unwrap();
+        assert!(refusal(&completion).is_none());
     }
 
     #[test]

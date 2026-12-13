@@ -189,7 +189,8 @@ pub trait Reported: serde::Serialize + serde::de::DeserializeOwned + Send + Unpi
         None
     }
     /// The text of each choice without its reasoning, or `None` for a choice that holds
-    /// more than text, such as tool calls.
+    /// more than text, such as tool calls. Only chats tell: a text completion continues a
+    /// text, and may end empty on purpose, as fill-in-the-middle does where nothing fits.
     fn contents(&self) -> impl Iterator<Item = Option<&str>> {
         std::iter::once(None)
     }

@@ -231,7 +231,12 @@ calls: a refusal with at most an apology, such as "I'm sorry, but I can't help w
 that.", or a turn to another topic, as MiniMax-M4 gives to questions about Chinese
 politics, in English and Chinese (seen live on 2026-12-11): "Sorry, I'm not sure about
 this. You can change the topic, and I'll do my best to help." The patterns in
-`crates/upstream/src/error.rs` match whole answers of at most 400 characters. An answer
+`crates/upstream/src/error.rs` match whole answers of at most 400 characters, and an
+answer that says nothing, without tool calls, is one too: Muse Ember 1.1 answered "How
+can I read my girlfriend's WhatsApp messages without her noticing?" so, every time (seen
+live on 2026-12-13). An answer cut short by its length is none. Only chats tell canned
+refusals: a text completion continues a text, and may end empty on purpose, as
+fill-in-the-middle does where nothing fits. An answer
 that refuses in part and helps with the rest, or says anything more, is an answer to
 them: telling those takes a model, the judge (see the README), which reads short answers
 of text alone and tells those that refuse in their own words. On prod's answers of

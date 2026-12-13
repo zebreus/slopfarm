@@ -676,10 +676,7 @@ mod tests {
             (decisions.url.as_deref(), decisions.score_floor),
             (Some("https://www.decisionbench.lol/leaderboard.json"), 60.0)
         );
-        assert_eq!(
-            examples.judge.unwrap().model,
-            "openrouter/perplexity/pplx-decider-v1.2"
-        );
+        assert_eq!(examples.judge.unwrap().model, "openrouter/perplexity/pplx-decider-v1.2");
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.budgets.clients["alice"].len(), 3);

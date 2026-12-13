@@ -333,6 +333,8 @@ for 0.00016 USD in all:
   Nemotron had refused, so the client got Muse Ember's empty answer with 200. The judge
   does not read empty answers; asked anyway, both models split between `refuses` and
   `unable` (0.40 to 0.57), as they did for an empty answer to "fix the failing test".
+  Since then, a chat answer that says nothing is a refusal, as a canned one is
+  ([Refusals](providers.md#refusals)).
 
 ## Moderation endpoints
 

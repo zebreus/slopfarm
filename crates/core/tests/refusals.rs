@@ -38,6 +38,8 @@ enum Answers {
     Canned,
     /// It answers with what begins like a canned refusal and is none.
     Apologizing,
+    /// Never: it reasons, then says nothing, as Muse Ember does.
+    Silent,
 }
 
 /// An answer that ends for `finish` after `parts`, the fields of one choice's message in
@@ -101,6 +103,7 @@ fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -
                 &[("content", "Sorry, "), ("content", "the bug is on line 3.")],
                 "stop",
             ),
+            Answers::Silent => ending(&body, &[("reasoning_content", "Better not."), ("content", "")], "stop"),
         }
     };
     let list = move || async move { axum::Json(json!({"object": "list", "data": data})) };
@@ -288,6 +291,7 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         ("late", Answers::FilteredLate),
         ("canned", Answers::Canned),
         ("sorry", Answers::Apologizing),
+        ("silent", Answers::Silent),
         ("other", Answers::Always),
     ] {
         let url = serve(provider(name, &["kimi-k3.1-pro"], answers, seen.clone())).await;
@@ -319,18 +323,19 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         late = ["late/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         canned = ["canned/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         sorry = ["sorry/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
+        silent = ["silent/kimi-k3.1-pro", "other/kimi-k3.1-pro", "free/glm-5.3-abliterated"]
         [prices]
         "refusal/*" = {{ input = 1, output = 1 }}
         "#
     );
     let setup = Setup::new(seen, temp_dir(), &config).await;
 
-    for alias in ["refusal", "filtered", "late", "canned", "assembled"] {
+    for alias in ["refusal", "filtered", "late", "canned", "silent", "assembled"] {
         let answer = json(setup.complete(alias, false).await).await;
         assert_eq!(answer["model"], "glm-5.3-abliterated", "{alias}: {answer}");
         assert_eq!(got(&setup.mock), [alias, "free"]);
     }
-    for alias in ["refusal", "filtered", "canned"] {
+    for alias in ["refusal", "filtered", "canned", "silent"] {
         let answer = text(setup.complete(alias, true).await).await;
         assert_eq!(chunks(&answer)[0]["model"], "glm-5.3-abliterated", "{alias}: {answer}");
         assert_eq!(got(&setup.mock), [alias, "free"]);
