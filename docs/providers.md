@@ -69,7 +69,7 @@ assumes support and passes the request on; the provider's own error then reaches
 consumer. Use `lacks` for gaps you know of.
 
 A model lacks more than its provider where the provider's model list says so, whatever
-name the consumer uses for it: an alias, `<provider>/<model>`, `internal/` or a routing
+name the consumer uses for it: an alias, `internal/<provider>/<model>` or a routing
 model. A list that names a model's input, such as OpenRouter's
 `architecture.input_modalities` or the `modalities.input` of OpenCode and Vercel, and
 leaves out images, audio or files, takes them away; so does a flag that is off, such as

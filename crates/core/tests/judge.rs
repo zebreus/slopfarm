@@ -124,7 +124,7 @@ async fn gateway() -> Setup<Seen> {
         [aliases]
         ask = ["prude/m", "other/m", "free/m"]
         [judge]
-        model = "prude/judge"
+        model = "internal/prude/judge"
         "#
     );
     Setup::new(decisions, temp_dir(), &config).await
@@ -274,7 +274,7 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
         let (_, record) = store.find(decision).await.unwrap().unwrap();
         assert_eq!(
             (&*record.endpoint, record.model.as_str()),
-            ("/systemone", "prude/judge")
+            ("/systemone", "internal/prude/judge")
         );
     }
     let flagged: Vec<_> = (flagged.iter())
@@ -341,7 +341,7 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
 #[tokio::test]
 async fn a_judge_that_no_provider_serves_is_an_error() {
     let dir = temp_dir();
-    let config = Config::parse("[judge]\nmodel = \"nowhere/judge\"", Source::Builtin).unwrap();
+    let config = Config::parse("[judge]\nmodel = \"internal/nowhere/judge\"", Source::Builtin).unwrap();
     let store = Store::open(&dir.join("journal.db")).await.unwrap();
     let (journal, _writer) = store.journal(config.retention()).unwrap();
     let error = Gateway::new(&config, journal, store).await.unwrap_err();

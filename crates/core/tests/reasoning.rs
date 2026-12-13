@@ -114,14 +114,14 @@ fn replayed(seen: &Seen) -> Vec<(&'static str, Value)> {
 async fn a_target_gets_back_only_the_blobs_it_wrote() {
     let seen = Seen::default();
     let setup = gateway(&seen, None).await;
-    let first = json(setup.complete("go/muse-spark-1.3", false).await).await;
+    let first = json(setup.complete("internal/go/muse-spark-1.3", false).await).await;
     let details = first["choices"][0]["message"]["reasoning_details"].clone();
     assert_eq!(details[1]["data"], blob("go", 1), "{first}");
     let summary = json!([details[0]]);
     replayed(&seen);
 
     // Go reads its blob; OpenRouter gets the summary alone.
-    for model in ["go/muse-spark-1.3", "router/muse-spark-1.3"] {
+    for model in ["internal/go/muse-spark-1.3", "internal/router/muse-spark-1.3"] {
         let response = setup.post(None, &next(model, &first)).await;
         assert_eq!(response.status(), StatusCode::OK, "{}", text(response).await);
     }
@@ -134,14 +134,14 @@ async fn a_target_gets_back_only_the_blobs_it_wrote() {
 
     // A blob that slopfarm did not deliver goes to no target; without the summary, the
     // details go too.
-    let mut unknown = next("go/muse-spark-1.3", &first);
+    let mut unknown = next("internal/go/muse-spark-1.3", &first);
     unknown["messages"][1]["reasoning_details"] = json!([{"type": "reasoning.encrypted", "data": blob("other", 1)}]);
     let response = setup.post(None, &unknown).await;
     assert_eq!(response.status(), StatusCode::OK, "{}", text(response).await);
     assert_eq!(replayed(&seen), [("go", Value::Null)]);
 
     // A streamed blob counts as delivered too, and the dashboard counts the blobs of Go.
-    let streamed = text(setup.complete("go/muse-spark-1.3", true).await).await;
+    let streamed = text(setup.complete("internal/go/muse-spark-1.3", true).await).await;
     let chunks = chunks(&streamed);
     let answer = json!({"choices": [{"message": chunks[0]["choices"][0]["delta"]}]});
     assert_eq!(
@@ -149,7 +149,7 @@ async fn a_target_gets_back_only_the_blobs_it_wrote() {
         blob("go", 5)
     );
     replayed(&seen);
-    let response = setup.post(None, &next("go/muse-spark-1.3", &answer)).await;
+    let response = setup.post(None, &next("internal/go/muse-spark-1.3", &answer)).await;
     assert_eq!(response.status(), StatusCode::OK, "{}", text(response).await);
     let got = replayed(&seen);
     assert_eq!(got[0].1[1]["data"], blob("go", 5), "{got:?}");

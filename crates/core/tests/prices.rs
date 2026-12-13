@@ -91,19 +91,19 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     // slopfarm fetched the price list at start; a suffix that sets OpenLux's priority
     // costs as much, at the dearest group of the key.
     for (model, stream) in [
-        ("lux/gpt-6.1-terra", false),
-        ("lux/gpt-6.1-terra", true),
-        ("lux/gpt-6.1-terra:floor", false),
+        ("internal/lux/gpt-6.1-terra", false),
+        ("internal/lux/gpt-6.1-terra", true),
+        ("internal/lux/gpt-6.1-terra:floor", false),
     ] {
         assert_eq!(setup.complete(model, stream).await.status(), StatusCode::OK, "{model}");
     }
     // A model the list does not price, or a provider whose list cannot be fetched, is
     // skipped while a budget counts it.
     for (model, why) in [
-        ("lux/gpt-new", "the price list of lux has no price for it"),
-        ("lux/gpt-4.1-mini", "the price list of lux has no price for it"),
+        ("internal/lux/gpt-new", "the price list of lux has no price for it"),
+        ("internal/lux/gpt-4.1-mini", "the price list of lux has no price for it"),
         (
-            "down/gpt-6.1-terra",
+            "internal/down/gpt-6.1-terra",
             "the price list of down could not be fetched: upstream responded 503",
         ),
     ] {
@@ -115,7 +115,7 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     for model in ["new", "fallback", "terra", "terra"] {
         assert_eq!(setup.complete(model, false).await.status(), StatusCode::OK, "{model}");
     }
-    let refused = setup.complete("lux/gpt-6.1-terra", false).await;
+    let refused = setup.complete("internal/lux/gpt-6.1-terra", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS, "past the budget");
     assert_eq!(
         (fetches.load(Ordering::Relaxed), failures.load(Ordering::Relaxed)),
@@ -149,9 +149,9 @@ async fn openlux_requests_cost_what_its_price_list_says() {
     let lux = |model: &str| (model.to_owned(), "lux".to_owned(), Some(COST));
     let backup = |model: &str| (model.to_owned(), "backup".to_owned(), None);
     let expected = [
-        lux("lux/gpt-6.1-terra"),
-        lux("lux/gpt-6.1-terra"),
-        lux("lux/gpt-6.1-terra:floor"),
+        lux("internal/lux/gpt-6.1-terra"),
+        lux("internal/lux/gpt-6.1-terra"),
+        lux("internal/lux/gpt-6.1-terra:floor"),
         backup("new"),
         backup("fallback"),
         lux("terra"),

@@ -76,7 +76,7 @@ fn chat(model: &str) -> Value {
 #[tokio::test]
 async fn passes_requests_and_answers_through() {
     let setup = setup("").await;
-    let response = setup.post(None, &chat("mock/big")).await;
+    let response = setup.post(None, &chat("internal/mock/big")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = json(response).await;
     assert_eq!(body["choices"][0]["message"]["content"], "Hello");
@@ -99,7 +99,7 @@ async fn passes_requests_and_answers_through() {
     let r = &records[0];
     assert_eq!(
         (r.model.as_str(), &*r.provider, r.upstream_model.as_str()),
-        ("mock/big", "mock", "big")
+        ("internal/mock/big", "mock", "big")
     );
     assert_eq!((r.status, r.stream, r.client.clone()), (200, false, None));
     assert_eq!(
@@ -119,7 +119,7 @@ async fn passes_requests_and_answers_through() {
 #[tokio::test]
 async fn streams_hide_usage_unless_asked() {
     let setup = setup("").await;
-    let mut request = chat("mock/big");
+    let mut request = chat("internal/mock/big");
     request["stream"] = json!(true);
     let body = text(setup.post(None, &request).await).await;
     assert_eq!(
@@ -149,7 +149,7 @@ async fn streams_hide_usage_unless_asked() {
 #[tokio::test]
 async fn unknown_models_are_not_found() {
     let setup = setup("").await;
-    for model in ["gpt-5", "nope/gpt-5"] {
+    for model in ["gpt-5", "nope/gpt-5", "mock/big"] {
         let response = setup.post(None, &chat(model)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(json(response).await["error"]["code"], "model_not_found");
@@ -159,7 +159,7 @@ async fn unknown_models_are_not_found() {
 #[tokio::test]
 async fn unreachable_providers_are_bad_gateways() {
     let setup = setup("[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"").await;
-    let response = setup.post(None, &chat("down/x")).await;
+    let response = setup.post(None, &chat("internal/down/x")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = text(response).await;
     assert!(body.contains("cannot reach the upstream endpoint"), "{body}");
@@ -185,7 +185,10 @@ async fn an_alias_with_a_star_tries_each_account() {
     assert_eq!(setup.mock.last().1["model"], "big", "the most specific alias");
 
     let ids = setup.model_ids(None).await;
-    assert_eq!(ids, ["fast", "m/big", "m/small", "mock/big", "mock/small"]);
+    assert_eq!(
+        ids,
+        ["fast", "internal/mock/big", "internal/mock/small", "m/big", "m/small"]
+    );
 
     let records = setup.records().await;
     let first = (
@@ -257,7 +260,7 @@ async fn internal_names_take_the_common_path() {
 #[tokio::test]
 async fn consumers_that_leave_are_recorded() {
     let setup = setup("").await;
-    let request = json!({"model": "mock/coder", "prompt": "fn", "stream": true});
+    let request = json!({"model": "internal/mock/coder", "prompt": "fn", "stream": true});
     let request = Request::post("/v1/completions").body(Body::from(request.to_string()));
     let mut body = setup.send(request.unwrap()).await.into_body();
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
@@ -321,7 +324,7 @@ async fn streams_pass_without_buffering_over_tcp() {
     send.send(event(0)).await.unwrap();
     let client = slopfarm_upstream::Client::new(&gateway).unwrap();
     let mut chunks = client
-        .stream(&mut ChatRequest::new("mock/m", vec![Message::user("hi")]))
+        .stream(&mut ChatRequest::new("internal/mock/m", vec![Message::user("hi")]))
         .await
         .unwrap();
     let first = chunks.next().await.unwrap().unwrap();

@@ -18,7 +18,7 @@ OpenTelemetry.
 ```sh
 curl http://127.0.0.1:8484/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "ollama/qwen3.5:9b", "stream": true, "messages": [{"role": "user", "content": "Hi!"}]}'
+  -d '{"model": "internal/ollama/qwen3.5:9b", "stream": true, "messages": [{"role": "user", "content": "Hi!"}]}'
 ```
 
 - `POST /v1/chat/completions`: chat completions with every feature of the OpenAI API
@@ -63,8 +63,7 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   window, how much of it is used, whether it is used up and in how many seconds more of
   it is free, or a used-up budget takes requests again; a budget also its amount and
   what is left of it to spend, in USD, nothing while it is used up. A model with one
-  target, such as `<provider>/<model>`, `internal/<provider>/<model>` or an alias of one
-  model, shows that target's budgets and the limits that its provider reports as its
+  target, such as `internal/<provider>/<model>` or an alias of one model, shows that target's budgets and the limits that its provider reports as its
   own. Clients see no other limits of providers, and no patterns of budgets.
 - `GET /stats`: the dashboard. It asks for the password in `password_file`, by default
   `password` in the state directory, which slopfarm creates with a random password; any
@@ -80,15 +79,15 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   lists it, and sends the donor back to the farm's thanks. Past 100 keys in 24 hours it
   refuses more, so that no one can fill the disk.
 
-A model is `<provider>/<model>`, for example `openrouter/openai/gpt-5`, an alias, or the
-routing model `slopfarm/recommended-option`, which picks a model for each request (see
-below).
-Internal clients may also name `internal/<provider>/<model>`, which goes straight to
-the provider, past any alias of the same name; everything else applies as to
-`<provider>/<model>`. Without clients, the API is open and every name works. With
-clients, a client may use the names that its `models` patterns match, and without
-`models` only the routing models, `slopfarm/*`. A list that should keep the routing
-models names `slopfarm/*` too. An internal client may also use every `internal/` name.
+A model is the routing model `slopfarm/recommended-option`, which picks a model for each
+request (see below), an alias, or `internal/<provider>/<model>`, for example
+`internal/openrouter/openai/gpt-5`, which goes straight to the provider. Consumers never
+name a provider's model without `internal/`; the configuration does, in aliases, budgets
+and prices. Without clients, the API is open and every name works. With clients, a
+client may use the names that its `models` patterns match, and without `models` only the
+routing models, `slopfarm/*`. A list that should keep the routing models names
+`slopfarm/*` too. Only an internal client may use the `internal/` names, every one of
+them.
 Every request that reaches a provider takes the same path:
 secret hiding, emulation, budgets, the providers' limits, cooldowns and the journal.
 Fields that slopfarm does not know, such as `top_k`, `provider` or `reasoning`, pass
@@ -324,10 +323,10 @@ smart = ["openrouter/openai/gpt-5", "ollama/qwen3.6:35b-a3b"]   # tried in order
 # alice may use the routing models alone, which need [artificial_analysis] (below).
 [clients.bob]
 key_file = "/run/secrets/slopfarm-bob"      # created if it does not exist
-models = ["fast", "ollama/*"]               # default: the routing models, slopfarm/*
+models = ["fast", "go/*"]                   # default: the routing models, slopfarm/*
 expires = 2027-06-30                        # default: never
 [clients.me]
-internal = true                             # also internal/<provider>/<model>, past aliases
+internal = true                             # also internal/<provider>/<model>
 
 # USD per million tokens; OpenRouter, Requesty and OpenCode report the cost themselves.
 [prices]
@@ -340,7 +339,7 @@ free_again = 0.2  # a used-up window waits until a fifth of it is free; 0.1 if n
 
 [budgets.downstream]
 smart = { "1m" = 1, "10m" = 5 }
-"openrouter/*" = { "1d" = 20 }              # shared by all models that match
+"go/*" = { "1d" = 20 }                      # shared by all models that match
 fast = { "1m" = 0.5, chars_per_second = 40 }  # past it: slow down instead of refusing
 
 [budgets.upstream]
@@ -360,8 +359,8 @@ budget, and a request for `go/kimi-k3` goes to the first account that has budget
 and answers. `/v1/models` lists such an alias with the models of its first target.
 
 Budgets come in three layers. A downstream budget limits the models as consumers request
-them: an alias, a routing model or a `<provider>/<model>`, which an
-`internal/<provider>/<model>` counts as too. An upstream budget limits the
+them: an alias, a routing model or an `internal/<provider>/<model>`, which counts as its
+`<provider>/<model>` too. An upstream budget limits the
 `<provider>/<model>` that answers, whatever the consumer requested, such as to keep to
 a provider's own limits: past it, an alias tries its next target, and a request for
 that model alone is refused. A client budget limits what a client's key may spend,
@@ -590,7 +589,8 @@ least `review_at` likely to refuse or object, and those that fit none of the opt
 each with its request and bodies; an attempt's verdict opens its decision. A stream is
 held while it may still be such an answer, up to 15 seconds, so short answers arrive
 whole. The decision takes the path of any request, without a client: routing, budgets,
-limits and the journal count it, and it may name a routing model or an alias. Without a
+limits and the journal count it, and its model is named as consumers name them: an
+`internal/<provider>/<model>`, an alias or a routing model. Without a
 verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
 refuse in part better, but takes most warnings for objections
@@ -599,7 +599,7 @@ only watch.
 
 ```toml
 [judge]
-model = "openrouter/perplexity/pplx-decider-flash-v1.2"
+model = "internal/openrouter/perplexity/pplx-decider-flash-v1.2"
 refuse_at = 0.5   # default
 object_at = 0.75  # default
 review_at = 0.25  # default

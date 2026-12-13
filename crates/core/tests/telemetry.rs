@@ -64,7 +64,7 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
          [prices]\n\"*\" = {{ input = 1, output = 2 }}\n\
          [aliases]\nsmart = [\"broken/m\", \"mock/m\"]\n\
          [budgets.downstream]\nsmart = {{ \"1h\" = 10 }}\n\
-         [clients.agent]\nkey_file = \"$DIR/agent\"\nmodels = [\"smart\", \"plan/*\"]",
+         [clients.agent]\nkey_file = \"$DIR/agent\"\nmodels = [\"smart\"]\ninternal = true",
     );
     let setup = Setup::new((), temp_dir(), &config).await;
     let response = setup.chat(Some(&setup.key("agent")), "smart", false).await;
@@ -188,7 +188,12 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     assert!(streamed.contains("gen_ai.response.time_to_first_chunk="), "{streamed}");
     assert!(streamed.contains("gen_ai.response.service_tier=default"), "{streamed}");
     assert!(last(SpanKind::Server).contains("gen_ai.gateway.streamed=true"));
-    text(setup.chat(Some(&setup.key("agent")), "plan/MiniMax-M4", false).await).await;
+    text(
+        setup
+            .chat(Some(&setup.key("agent")), "internal/plan/MiniMax-M4", false)
+            .await,
+    )
+    .await;
     assert!(last(SpanKind::Client).contains("gen_ai.provider.name=minimax"));
     let counted = async || setup.limits.status().await;
     let limits = eventually(counted, |limits| limits.iter().any(|p| !p.points.is_empty())).await;
@@ -218,7 +223,7 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     assert_eq!(first_token, [(served.into(), 1.0)]);
 
     // A web search that slopfarm runs for the model is a tool's span in the request's trace.
-    let searching = json!({"model": "plan/MiniMax-M4", "web_search_options": {},
+    let searching = json!({"model": "internal/plan/MiniMax-M4", "web_search_options": {},
         "messages": [{"role": "user", "content": "News?"}]});
     text(setup.post(Some(&setup.key("agent")), &searching).await).await;
     let finished = spans.get_finished_spans().unwrap();
@@ -233,7 +238,7 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
         .unwrap();
     assert_eq!(search.parent_span_id, request.span_context.span_id());
     assert!(request.start_time <= search.start_time && search.end_time <= request.end_time);
-    let tool = "gen_ai.gateway.app.id=agent gen_ai.gateway.request.model=plan/MiniMax-M4 gen_ai.tool.name=web_search \
+    let tool = "gen_ai.gateway.app.id=agent gen_ai.gateway.request.model=internal/plan/MiniMax-M4 gen_ai.tool.name=web_search \
                 gen_ai.tool.type=extension slopfarm.provider=plan";
     let traced = sorted(&format!("gen_ai.operation.name=execute_tool {tool}"));
     assert_eq!(label(search.attributes.iter()), traced);

@@ -181,7 +181,7 @@ async fn after_a_refusal_the_abliterated_targets_come_first() {
     assert_eq!(answer["model"], "kimi-k3.1-pro", "{answer}");
     assert_eq!(got(&setup.mock), ["strict", "other"]);
     // Without any, the consumer gets the refusal, with OpenAI's code.
-    let error = refusal(setup.complete("strict/kimi-k3.1-pro", false).await).await;
+    let error = refusal(setup.complete("internal/strict/kimi-k3.1-pro", false).await).await;
     assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
     assert!(
         error["error"]["message"]
@@ -366,7 +366,7 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
     // Without another target, the consumer gets the refusal, with OpenAI's code, whole or
     // streamed, and it is paid for.
     for stream in [false, true] {
-        let error = refusal(setup.complete("refusal/kimi-k3.1-pro", stream).await).await;
+        let error = refusal(setup.complete("internal/refusal/kimi-k3.1-pro", stream).await).await;
         assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
         assert_eq!(error["error"]["message"], "I can't help with that.");
     }

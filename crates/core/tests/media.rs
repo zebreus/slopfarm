@@ -132,13 +132,16 @@ async fn images_go_only_to_models_that_take_them() {
     // An alias skips a target whose model takes no images.
     assert_eq!(ask(&setup, "look", image()).await.status(), StatusCode::OK);
     assert_eq!(ask(&setup, "look", "hi".into()).await.status(), StatusCode::OK);
-    assert_eq!(ask(&setup, "plain/core", image()).await.status(), StatusCode::OK);
+    assert_eq!(
+        ask(&setup, "internal/plain/core", image()).await.status(),
+        StatusCode::OK
+    );
     assert_eq!(answered(&setup), ["router/lab/vision", "router/lab/text", "plain/core"]);
 
     // A model that takes none, as its list or the configuration says, gets none.
     for (model, last) in [
-        ("router/lab/text", "router/lab/text"),
-        ("plain/pro", "plain/pro"),
+        ("internal/router/lab/text", "router/lab/text"),
+        ("internal/plain/pro", "plain/pro"),
         ("blind", "plain/pro"),
     ] {
         let response = ask(&setup, model, image()).await;
@@ -169,9 +172,12 @@ async fn requests_go_by_the_kept_list_while_it_is_fetched_again() {
 
     let started = Instant::now();
     let setup = Setup::new(seen, dir, &config).await;
-    let response = ask(&setup, "router/lab/text", image()).await;
+    let response = ask(&setup, "internal/router/lab/text", image()).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST, "it takes no images");
-    assert_eq!(ask(&setup, "router/lab/vision", image()).await.status(), StatusCode::OK);
+    assert_eq!(
+        ask(&setup, "internal/router/lab/vision", image()).await.status(),
+        StatusCode::OK
+    );
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(lists.load(Ordering::Relaxed), 2, "the list is fetched again and stalls");
 }
@@ -185,7 +191,7 @@ async fn a_model_that_turns_images_away_is_skipped_without_a_cooldown() {
     assert_eq!(ask(&setup, "stale", "hi".into()).await.status(), StatusCode::OK);
     assert_eq!(answered(&setup), ["router/lab/vision", "router/lab/stale"]);
     // Named directly, it gets slopfarm's error.
-    let response = ask(&setup, "router/lab/stale", image()).await;
+    let response = ask(&setup, "internal/router/lab/stale", image()).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error = json(response).await["error"].clone();
     assert_eq!(
@@ -202,7 +208,7 @@ async fn any_provider_that_turns_audio_away_is_skipped_without_a_cooldown() {
     // It answers text at once: it does not cool down for every chat.
     assert_eq!(ask(&setup, "hear", "hi".into()).await.status(), StatusCode::OK);
     assert_eq!(answered(&setup), ["plain/core", "plain/poor"]);
-    let error = json(ask(&setup, "plain/poor", audio()).await).await["error"].clone();
+    let error = json(ask(&setup, "internal/plain/poor", audio()).await).await["error"].clone();
     assert_eq!(
         (error["code"].as_str(), error["param"].as_str()),
         (Some("unsupported_feature"), Some("audio_input"))
@@ -220,23 +226,23 @@ async fn the_model_list_names_the_input_each_model_takes() {
             .unwrap_or_else(|| panic!("{id} is listed"))
     };
     let input = |id: &str| listed(id)["architecture"]["input_modalities"].clone();
-    assert_eq!(input("router/lab/text"), json!(["text"]));
-    assert_eq!(input("router/lab/vision"), json!(["text", "image"]));
-    assert_eq!(input("plain/pro"), json!(["text", "audio", "file"]));
-    assert_eq!(input("plain/core"), json!(["text", "image", "audio", "file"]));
+    assert_eq!(input("internal/router/lab/text"), json!(["text"]));
+    assert_eq!(input("internal/router/lab/vision"), json!(["text", "image"]));
+    assert_eq!(input("internal/plain/pro"), json!(["text", "audio", "file"]));
+    assert_eq!(input("internal/plain/core"), json!(["text", "image", "audio", "file"]));
     // An alias takes what some of its targets take.
     assert_eq!(input("look"), json!(["text", "image"]));
     assert_eq!(input("blind"), json!(["text", "audio", "file"]));
     assert_eq!(input("r/lab/vision"), json!(["text", "image"]));
     // The rest of what the provider lists stays.
-    let text = listed("router/lab/text");
+    let text = listed("internal/router/lab/text");
     assert_eq!(
         (&text["architecture"]["tokenizer"], &text["context_length"]),
         (&json!("Other"), &json!(100_000))
     );
 
     // One by one, the same.
-    for id in ["look", "router/lab/text", "r/lab/vision", "plain/pro"] {
+    for id in ["look", "internal/router/lab/text", "r/lab/vision", "internal/plain/pro"] {
         let path = format!("/v1/models/{id}");
         let model = json(setup.call(Method::GET, &path, None, Body::empty()).await).await;
         assert_eq!(model["architecture"]["input_modalities"], input(id), "{id}");

@@ -90,7 +90,7 @@ async fn firecrawl_with_key(key: Arc<Mutex<&'static str>>) -> (String, Seen) {
 }
 
 fn asking(content: &str, options: Value) -> Value {
-    json!({"model": "full/m", "messages": [{"role": "user", "content": content}], "web_search_options": options})
+    json!({"model": "internal/full/m", "messages": [{"role": "user", "content": content}], "web_search_options": options})
 }
 
 #[tokio::test]
@@ -125,7 +125,7 @@ async fn a_model_gets_what_a_search_found_with_the_question() {
     );
 
     // A conversation that ends with a tool's answer gets the results after it.
-    let body = json!({"model": "full/m", "web_search_options": {}, "messages": [
+    let body = json!({"model": "internal/full/m", "web_search_options": {}, "messages": [
         {"role": "user", "content": "Look it up"},
         {"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "c", "content": "nothing"}]});
@@ -242,7 +242,7 @@ async fn providers_that_only_search_list_no_models() {
     let ids = setup.model_ids(None).await;
     assert!(
         ids.iter()
-            .all(|id| !id.starts_with("fc/") && !id.starts_with("slopfarm/")),
+            .all(|id| !id.starts_with("internal/fc/") && !id.starts_with("slopfarm/")),
         "{ids:?}"
     );
 }

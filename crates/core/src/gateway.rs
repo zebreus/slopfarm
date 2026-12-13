@@ -406,8 +406,8 @@ impl Gateway {
     }
 
     /// The providers to try for a requested model, with the providers' model names: an
-    /// alias, else the most specific alias with a `*` that matches (the longest, then the
-    /// last by name), else a `<provider>/<model>`. An `internal/<provider>/<model>` skips the aliases.
+    /// `internal/<provider>/<model>`, else an alias, else the most specific alias with a
+    /// `*` that matches (the longest, then the last by name).
     fn route(&self, model: &str) -> Result<Vec<Target>, Error> {
         if let Some(direct) = model.strip_prefix(INTERNAL) {
             return self.direct(direct).ok_or_else(|| model_not_found(model));
@@ -419,13 +419,11 @@ impl Gateway {
                 .max_by_key(|(pattern, ..)| (pattern.len(), *pattern))
                 .map(|(_, targets, captured)| (targets, captured))
         });
-        if let Some((targets, captured)) = alias {
-            return Ok(targets
-                .iter()
-                .map(|t| Target::new(&self.providers[&t.provider], t.model.replacen('*', captured, 1)))
-                .collect());
-        }
-        self.direct(model).ok_or_else(|| model_not_found(model))
+        let (targets, captured) = alias.ok_or_else(|| model_not_found(model))?;
+        Ok(targets
+            .iter()
+            .map(|t| Target::new(&self.providers[&t.provider], t.model.replacen('*', captured, 1)))
+            .collect())
     }
 
     /// The targets of a model other than a routing model, each with what its model lacks.
@@ -1569,8 +1567,9 @@ impl Service for Gateway {
         let budgeted = self.budgeted(caller.as_deref());
         let routers = self.routers.iter().map(|router| router.listed(budgeted));
         let aliases = aliases.into_iter().chain(routers);
-        // Internal clients also see each provider's models under `internal/`.
-        let internal = caller.as_ref().is_some_and(|c| c.internal);
+        // Internal clients, and all without clients, see each provider's models under
+        // `internal/`.
+        let internal = caller.as_ref().is_none_or(|c| c.internal);
         let direct: Vec<_> = (listed.iter())
             .filter(|_| internal)
             .map(|model| Model {
@@ -1579,7 +1578,6 @@ impl Service for Gateway {
             })
             .collect();
         let mut models: Vec<_> = aliases
-            .chain(listed)
             .chain(direct)
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
@@ -1687,7 +1685,7 @@ fn model_not_found(model: &str) -> Error {
             "no routing model {model:?}; one exists if a provider names it in routing_models and \
              [artificial_analysis] is configured"
         ),
-        false => format!("unknown model {model:?}; use a routing model, an alias or <provider>/<model>"),
+        false => format!("unknown model {model:?}; use a routing model, an alias or internal/<provider>/<model>"),
     };
     Error::not_found(message).with_code("model_not_found")
 }

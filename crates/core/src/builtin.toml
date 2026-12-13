@@ -47,7 +47,9 @@
 # body_limit_mb = 2000                    # default: 2000
 
 # A provider is an OpenAI-compatible API, or an API that searches the web (below).
-# Request its models as `<provider>/<model>`, for example `ollama/qwen3.5:9b`.
+# The configuration names its models as `<provider>/<model>`, for example
+# `ollama/qwen3.5:9b`; consumers name them as `internal/ollama/qwen3.5:9b`, or by an
+# alias or a routing model.
 [providers.ollama]
 base_url = "http://127.0.0.1:11434/v1"
 # Secrets are never in this file; name the file that holds them. slopfarm reads the
@@ -187,7 +189,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # free_again = 0.1  # default: 0.1
 #
 # Downstream budgets limit the models as consumers request them: aliases, routing models
-# and `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
+# and `internal/<provider>/<model>`, which counts as its `<provider>/<model>`. Past a limit, requests get 429 with Retry-After; with
 # `chars_per_second`, they are answered one at a time at that pace instead.
 # [budgets.downstream]
 # smart = { "1m" = 1, "10m" = 5 }
@@ -261,14 +263,14 @@ base_url = "http://127.0.0.1:11434/v1"
 # dashboard counts the verdicts and their mean likelihoods by target, and lists for
 # review the answers at least `review_at` likely to refuse or object, and those that fit
 # none of the options. A stream is held while it may still be such an answer, up to 15
-# seconds. The decision takes the path of any request, without a client: routing,
-# budgets and the journal count it, and each judged attempt names its decision. Without
+# seconds. The decision takes the path of any request, without a client, to a model
+# named as consumers name them: routing, budgets and the journal count it, and each judged attempt names its decision. Without
 # a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 # about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
 # refuse in part better, but takes most warnings for objections. A `refuse_at` and
 # `object_at` above 1 only watch.
 # [judge]
-# model = "openrouter/perplexity/pplx-decider-flash-v1.2"
+# model = "internal/openrouter/perplexity/pplx-decider-flash-v1.2"
 # refuse_at = 0.5   # default
 # object_at = 0.75  # default
 # review_at = 0.25  # default
@@ -284,14 +286,14 @@ base_url = "http://127.0.0.1:11434/v1"
 # request needs one of their keys as `Authorization: Bearer <key>`. If a client's key
 # file does not exist, slopfarm creates it with a new random key.
 # A client may use the models that its `models` match: the routing models if not set.
-# Aliases and `<provider>/<model>` need patterns of their own.
-# An internal client may also use every provider's models as
-# `internal/<provider>/<model>`, which go straight to the provider, past aliases and
-# whatever `models` says. Otherwise such a request takes the path of any other: its
-# secrets are hidden, budgets count it (downstream ones by its plain name too), and the
-# providers' limits and cooldowns apply.
+# Aliases need patterns of their own.
+# Only an internal client may name the providers' models, each as
+# `internal/<provider>/<model>`, which goes straight to the provider, whatever `models`
+# says. Otherwise such a request takes the path of any other: its secrets are hidden,
+# budgets count it (downstream ones by its `<provider>/<model>` too), and the providers'
+# limits and cooldowns apply.
 # [clients.alice]
 # key_file = "/var/lib/slopfarm/keys/alice"  # default: keys/<name> in the state directory
-# models = ["slopfarm/*", "fast", "ollama/*"]  # default: ["slopfarm/*"]
+# models = ["slopfarm/*", "fast", "smart"]  # default: ["slopfarm/*"]
 # expires = 2027-06-30                       # default: never
 # internal = false

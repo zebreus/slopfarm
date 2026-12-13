@@ -126,7 +126,8 @@ async fn setup(lacks: &[&'static str], provider: &str, extra: &str) -> Setup<Lim
 }
 
 fn request(model: &str, extra: Value) -> Value {
-    let mut body = json!({"model": format!("limited/{model}"), "messages": [{"role": "user", "content": "hi"}]});
+    let mut body =
+        json!({"model": format!("internal/limited/{model}"), "messages": [{"role": "user", "content": "hi"}]});
     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     body
 }

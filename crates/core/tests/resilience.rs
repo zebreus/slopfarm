@@ -202,7 +202,7 @@ async fn setup(extra: &str) -> Setup<Mock> {
 #[tokio::test]
 async fn interleaved_tool_calls_and_choices_stream_through_unchanged() {
     let setup = setup("").await;
-    let body = text(setup.chat(None, "mock/tools", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/tools", true).await).await;
     let events = events(&body);
     assert_eq!(
         events.len(),
@@ -277,7 +277,7 @@ async fn inputs_too_long_for_a_target_go_to_the_next() {
     }
     // Neither cools down: a shorter request may fit.
     assert!(setup.limits.cooldowns().is_empty());
-    let response = setup.chat(None, "mock/short", false).await;
+    let response = setup.chat(None, "internal/mock/short", false).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error = json(response).await;
     assert_eq!(error["error"]["code"], "context_length_exceeded");
@@ -295,7 +295,7 @@ async fn inputs_too_long_for_a_target_go_to_the_next() {
 #[tokio::test]
 async fn rate_limits_keep_retry_after() {
     let setup = setup("").await;
-    let response = setup.chat(None, "mock/busy", false).await;
+    let response = setup.chat(None, "internal/mock/busy", false).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(response.headers()[header::RETRY_AFTER], "30");
     assert_eq!(json(response).await["error"]["type"], "rate_limit_error");
@@ -306,21 +306,21 @@ async fn stalls_timeouts_and_broken_streams() {
     let setup = setup("").await;
 
     // The stream starts, then the provider goes silent for longer than idle_timeout.
-    let body = text(setup.chat(None, "mock/stall", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/stall", true).await).await;
     let stalled = events(&body);
     assert!(stalled[0].contains("and then"));
     assert!(stalled[1].contains("the provider stopped sending"), "{body}");
     assert!(!body.contains("[DONE]"));
 
-    let response = setup.chat(None, "mock/slow", false).await;
+    let response = setup.chat(None, "internal/mock/slow", false).await;
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-    let response = setup.chat(None, "mock/slow", true).await;
+    let response = setup.chat(None, "internal/mock/slow", true).await;
     assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
 
-    let body = text(setup.chat(None, "mock/broken", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/broken", true).await).await;
     assert!(events(&body)[1].contains("cannot read the upstream response"), "{body}");
 
-    let body = text(setup.chat(None, "mock/fail-midway", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/fail-midway", true).await).await;
     let error: Value = serde_json::from_str(events(&body)[1]).unwrap();
     assert_eq!(error["error"]["message"], "the model crashed");
 
@@ -331,7 +331,7 @@ async fn stalls_timeouts_and_broken_streams() {
 #[tokio::test]
 async fn providers_that_ignore_the_stream_flag_still_stream() {
     let setup = setup("").await;
-    let body = text(setup.chat(None, "mock/whole", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/whole", true).await).await;
     let events = events(&body);
     assert_eq!(events.len(), 2, "{body}");
     let chunk: Value = serde_json::from_str(events[0]).unwrap();
@@ -343,7 +343,7 @@ async fn providers_that_ignore_the_stream_flag_still_stream() {
 #[tokio::test]
 async fn usage_in_every_chunk_is_hidden_but_recorded() {
     let setup = setup("").await;
-    let body = text(setup.chat(None, "mock/usage-everywhere", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/usage-everywhere", true).await).await;
     assert!(!body.contains("usage"), "{body}");
     assert_eq!(events(&body).len(), 4);
     let records = setup.records().await;
@@ -353,14 +353,20 @@ async fn usage_in_every_chunk_is_hidden_but_recorded() {
 #[tokio::test]
 async fn rotated_provider_keys_are_picked_up() {
     let setup = setup("").await;
-    assert_eq!(setup.chat(None, "mock/ok", false).await.status(), StatusCode::OK);
+    assert_eq!(
+        setup.chat(None, "internal/mock/ok", false).await.status(),
+        StatusCode::OK
+    );
 
     // The provider now only takes k2, and the key file has it; the gateway has not
     // looked yet, so the first tries fail and the gateway reads the file again. Both
     // requests were sent with the old key, and only one of them finds the file changed.
     *setup.mock.key.lock().unwrap() = "k2".into();
     std::fs::write(setup.dir.join("upstream.key"), "k2\n").unwrap();
-    let (streamed, whole) = tokio::join!(setup.chat(None, "mock/ok", true), setup.chat(None, "mock/ok", false));
+    let (streamed, whole) = tokio::join!(
+        setup.chat(None, "internal/mock/ok", true),
+        setup.chat(None, "internal/mock/ok", false)
+    );
     assert_eq!((streamed.status(), whole.status()), (StatusCode::OK, StatusCode::OK));
 
     // So does the first read of a stored completion after the next change.
@@ -373,7 +379,7 @@ async fn rotated_provider_keys_are_picked_up() {
 
     // A key the provider revoked without a new one in the file.
     *setup.mock.key.lock().unwrap() = "k4".into();
-    let response = setup.chat(None, "mock/ok", false).await;
+    let response = setup.chat(None, "internal/mock/ok", false).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert!(
         text(response)
@@ -385,7 +391,8 @@ async fn rotated_provider_keys_are_picked_up() {
 #[tokio::test]
 async fn client_keys_are_created_rotated_restricted_and_expire() {
     let setup = setup(
-        "[clients.alice]\nkey_file = \"$DIR/keys/alice\"\nmodels = [\"fast\", \"mock/invalid*\"]\n\
+        "\"m/*\" = \"mock/*\"\n\
+         [clients.alice]\nkey_file = \"$DIR/keys/alice\"\nmodels = [\"fast\", \"m/invalid*\"]\n\
          [clients.bob]\nkey_file = \"$DIR/keys/bob\"\nmodels = [\"fast\"]\n\
          [clients.carol]\nkey_file = \"$DIR/keys/carol\"\nexpires = 2000-01-01",
     )
@@ -407,14 +414,14 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
 
     assert_eq!(setup.chat(Some(&alice), "fast", false).await.status(), StatusCode::OK);
     assert_eq!(
-        setup.chat(Some(&alice), "mock/invalid", false).await.status(),
+        setup.chat(Some(&alice), "m/invalid", false).await.status(),
         StatusCode::BAD_REQUEST,
         "alice may ask, and her request is wrong"
     );
-    let response = setup.chat(Some(&alice), "mock/ok", false).await;
+    let response = setup.chat(Some(&alice), "m/ok", false).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(json(response).await["error"]["type"], "permission_error");
-    assert_eq!(setup.model_ids(Some(&alice)).await, ["fast", "mock/invalid"]);
+    assert_eq!(setup.model_ids(Some(&alice)).await, ["fast", "m/invalid"]);
 
     // Rotation: the old key stops working within a second, the new one works.
     std::fs::write(setup.dir.join("keys/bob"), "sf-rotated").unwrap();
@@ -440,14 +447,10 @@ async fn client_keys_are_created_rotated_restricted_and_expire() {
 #[tokio::test]
 async fn models_can_be_looked_up_one_by_one() {
     let setup = setup("\"m/*\" = \"mock/*\"").await;
-    let model = json(setup.call(Method::GET, "/v1/models/mock/ok", None, Body::empty()).await).await;
-    assert_eq!(
-        (model["id"].as_str(), model["owned_by"].as_str()),
-        (Some("mock/ok"), Some("mock"))
-    );
     let model = json(setup.call(Method::GET, "/v1/models/fast", None, Body::empty()).await).await;
     assert_eq!(model["owned_by"], "slopfarm");
-    // As the list shows them under an alias with a `*`, and under `internal/`.
+    // A provider's model, as the list shows it under an alias with a `*` and under
+    // `internal/`, but not by its bare name.
     for id in ["m/ok", "internal/mock/ok"] {
         let model = json(
             setup
@@ -461,8 +464,9 @@ async fn models_can_be_looked_up_one_by_one() {
         );
     }
     for missing in [
-        "/v1/models/mock/nope",
-        "/v1/models/nope/x",
+        "/v1/models/mock/ok",
+        "/v1/models/internal/mock/nope",
+        "/v1/models/internal/nope/x",
         "/v1/models/gpt-5",
         "/v1/models/m/nope",
     ] {
@@ -561,7 +565,7 @@ async fn stored_completions_can_be_listed_when_the_api_is_open() {
 #[tokio::test]
 async fn consumers_that_leave_a_slow_request_are_recorded() {
     let setup = setup("").await;
-    let request = json!({"model": "mock/slow", "messages": []});
+    let request = json!({"model": "internal/mock/slow", "messages": []});
     let waited = tokio::time::timeout(Duration::from_millis(200), setup.post(None, &request)).await;
     assert!(waited.is_err(), "the provider is slow");
     let records = setup.records().await;
@@ -604,7 +608,7 @@ async fn many_concurrent_streams() {
 #[tokio::test]
 async fn redirects_point_at_the_base_url() {
     let setup = setup("").await;
-    let response = setup.chat(None, "mock/moved", false).await;
+    let response = setup.chat(None, "internal/mock/moved", false).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let message = json(response).await["error"]["message"].as_str().unwrap().to_owned();
     assert!(
@@ -616,7 +620,7 @@ async fn redirects_point_at_the_base_url() {
 #[tokio::test]
 async fn content_filter_chunks_without_choices_pass_through() {
     let setup = setup("").await;
-    let body = text(setup.chat(None, "mock/azure", true).await).await;
+    let body = text(setup.chat(None, "internal/mock/azure", true).await).await;
     let events = events(&body);
     assert_eq!(
         events.len(),

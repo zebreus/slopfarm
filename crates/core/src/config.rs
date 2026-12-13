@@ -107,7 +107,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Judge {
-    /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
+    /// The model as consumers name it: a routing model, an alias or an
+    /// `internal/<provider>/<model>`.
     pub model: String,
     /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
     #[serde(default = "refuse_at")]
@@ -193,7 +194,7 @@ pub struct Budgets {
     #[serde(default)]
     pub upstream: BTreeMap<String, BTreeMap<String, f64>>,
     /// For the models as consumers request them: aliases, routing models and
-    /// `<provider>/<model>`.
+    /// `internal/<provider>/<model>`, which counts as its `<provider>/<model>` too.
     #[serde(default)]
     pub downstream: BTreeMap<String, Budget>,
     /// For clients, by patterns of their names, such as for a key given to someone else:
@@ -389,8 +390,8 @@ pub struct Client {
     #[serde(default = "routing_models")]
     pub models: Vec<String>,
     /// Whether the client may also use every provider's models as
-    /// `internal/<provider>/<model>`, which go straight to the provider, past aliases
-    /// and whatever `models` says.
+    /// `internal/<provider>/<model>`, which go straight to the provider, whatever
+    /// `models` says.
     #[serde(default)]
     pub internal: bool,
     /// When the key stops working, as a TOML date or date-time; dates are UTC.
@@ -701,7 +702,12 @@ mod tests {
         let judge = examples.judge.unwrap();
         assert_eq!(
             (judge.model.as_str(), judge.refuse_at, judge.object_at, judge.review_at),
-            ("openrouter/perplexity/pplx-decider-flash-v1.2", 0.5, 0.75, 0.25)
+            (
+                "internal/openrouter/perplexity/pplx-decider-flash-v1.2",
+                0.5,
+                0.75,
+                0.25
+            )
         );
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);

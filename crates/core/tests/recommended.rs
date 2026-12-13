@@ -758,7 +758,12 @@ async fn a_model_list_is_fetched_once_for_all() {
     );
     let setup = Setup::new(seen, dir, &config).await;
     for _ in 0..2 {
-        assert!(setup.model_ids(None).await.contains(&"paid/kimi-k3.1-pro".to_owned()));
+        assert!(
+            setup
+                .model_ids(None)
+                .await
+                .contains(&"internal/paid/kimi-k3.1-pro".to_owned())
+        );
     }
     assert_eq!(lists.load(Ordering::Relaxed), 1);
 }
@@ -830,7 +835,7 @@ async fn images_go_only_to_models_that_take_them() {
         listed(RECOMMENDED)["architecture"]["input_modalities"],
         json!(["text", "image"])
     );
-    let kimi = listed("go-1/kimi-k3.1-pro");
+    let kimi = listed("internal/go-1/kimi-k3.1-pro");
     assert_eq!(kimi["architecture"]["input_modalities"], json!(["text"]));
     assert_eq!(kimi["context_length"], 1_048_576, "from the context that Go lists");
     // Looked up alone, the routing model is the same.
@@ -1073,7 +1078,10 @@ async fn the_routing_model_picks_among_the_providers_that_name_it() {
             .get("context_length")
             .cloned()
     };
-    let contexts = [context("ablitron/ablitron-pro"), context("ablitron/ablitron-core")];
+    let contexts = [
+        context("internal/ablitron/ablitron-pro"),
+        context("internal/ablitron/ablitron-core"),
+    ];
     assert_eq!(contexts, [Some(json!(1_000_000)), None]);
     assert_eq!(
         status.errors,
@@ -1089,7 +1097,10 @@ async fn the_routing_model_picks_among_the_providers_that_name_it() {
     );
     let ids = setup.model_ids(None).await;
     assert!(ids.contains(&RECOMMENDED.to_owned()));
-    assert!(ids.contains(&"paid/kimi-k3.1-pro".to_owned()), "still there by name");
+    assert!(
+        ids.contains(&"internal/paid/kimi-k3.1-pro".to_owned()),
+        "still there by name"
+    );
 }
 
 /// A client uses the routing models, and other names only if its `models` grant them; an

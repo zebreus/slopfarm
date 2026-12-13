@@ -151,7 +151,9 @@ async fn decisions_pass_through_with_secrets_hidden_and_count_against_budgets() 
     let setup = gateway(Some(60.0)).await;
     let [aws, ..] = secrets();
     let state = format!("deploy with {aws}");
-    let response = setup.decide(&format!("router/{DECIDER}"), state.as_str()).await;
+    let response = setup
+        .decide(&format!("internal/router/{DECIDER}"), state.as_str())
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
     let decision = json(response).await;
     assert_eq!(
@@ -165,7 +167,7 @@ async fn decisions_pass_through_with_secrets_hidden_and_count_against_budgets() 
     assert!(!sent.to_string().contains(&aws), "the provider got the secret: {sent}");
 
     // The decision cost 0.002 USD, past the budget of 0.001.
-    let refused = setup.decide(&format!("router/{DECIDER}"), "hi").await;
+    let refused = setup.decide(&format!("internal/router/{DECIDER}"), "hi").await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
 
     let records = setup.records().await;
@@ -188,13 +190,13 @@ async fn decisions_go_only_to_decision_models_and_chats_to_the_others() {
         error["error"]["param"].as_str().unwrap().to_owned()
     };
     // A chat model of OpenRouter, as its list says, and one of a provider without decisions.
-    for model in ["router/lab/chat", "openai/lab/chat"] {
+    for model in ["internal/router/lab/chat", "internal/openai/lab/chat"] {
         assert_eq!(refused(setup.decide(model, "hi").await).await, "decisions", "{model}");
     }
-    let chat = setup.chat(None, &format!("router/{DECIDER}"), false).await;
+    let chat = setup.chat(None, &format!("internal/router/{DECIDER}"), false).await;
     assert_eq!(refused(chat).await, "chat_completions");
     assert!(setup.mock.0.lock().unwrap().is_empty(), "nothing reached the provider");
-    let chat = setup.chat(None, "router/lab/chat", false).await;
+    let chat = setup.chat(None, "internal/router/lab/chat", false).await;
     assert_eq!(chat.status(), StatusCode::OK, "and nothing cooled it down");
 }
 
@@ -290,13 +292,13 @@ async fn a_decision_whose_every_question_was_declined_goes_to_the_next_model() {
     assert_eq!(json(response).await["answers"]["code"]["noul"], 0.97);
     assert_eq!(setup.sent(), [DECIDER, PAID]);
     // Declining cooled nothing down; asked alone, the model refuses.
-    let response = setup.decide(&format!("router/{DECIDER}"), "decline").await;
+    let response = setup.decide(&format!("internal/router/{DECIDER}"), "decline").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let error = json(response).await;
     assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
     assert_eq!(setup.sent().len(), 3);
     // What the refusal cost, 0.002 USD, counts against the budget of 0.001.
-    let refused = setup.decide(&format!("router/{DECIDER}"), "hi").await;
+    let refused = setup.decide(&format!("internal/router/{DECIDER}"), "hi").await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 

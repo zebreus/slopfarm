@@ -46,7 +46,8 @@ async fn gateway(hide: bool) -> Setup<Seen> {
 impl Setup<Seen> {
     /// The answer to a message with the text, whole or streamed.
     async fn ask(&self, text: &str, stream: bool) -> String {
-        let body = json!({"model": "echo/m", "stream": stream, "messages": [{"role": "user", "content": text}]});
+        let body =
+            json!({"model": "internal/echo/m", "stream": stream, "messages": [{"role": "user", "content": text}]});
         let response = self.post(None, &body).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = common::text(response).await;

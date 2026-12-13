@@ -63,9 +63,10 @@ async fn keys_see_their_limits_and_those_of_their_models() {
         [aliases]
         smart = ["router/a", "router/x:free"]
         free = ["router/x:free"]
+        paid = ["router/a"]
         [clients.guest]
         key_file = "$DIR/guest"
-        models = ["smart", "free", "router/a"]
+        models = ["smart", "free", "paid"]
         [clients.me]
         key_file = "$DIR/me"
         models = ["smart"]
@@ -103,7 +104,7 @@ async fn keys_see_their_limits_and_those_of_their_models() {
             "limits": [budget("1h", 3600, 2.0)],
             "models": [
                 {"id": "free", "limits": [free]},
-                {"id": "router/a", "limits": [budget("1d", 86_400, 5.0)]},
+                {"id": "paid", "limits": [budget("1d", 86_400, 5.0)]},
                 {"id": "smart", "limits": [smart]},
             ],
         }),
@@ -182,7 +183,7 @@ async fn used_up_limits_skip_their_targets() {
 
     assert_eq!(setup.complete("free", false).await.status(), StatusCode::OK);
     assert_eq!(setup.complete("paid", false).await.status(), StatusCode::OK);
-    let refused = setup.complete("router/x:free", false).await;
+    let refused = setup.complete("internal/router/x:free", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let retry = retry_after(&refused);
     assert!((1..=86_400).contains(&retry), "until midnight UTC: {retry}");
@@ -246,11 +247,11 @@ async fn failing_targets_cool_down() {
         assert_eq!(setup.complete(model, false).await.status(), StatusCode::OK, "{model}");
     }
     assert_eq!(
-        setup.complete("mock/dead:free", false).await.status(),
+        setup.complete("internal/mock/dead:free", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS,
         "the last target is tried anyway"
     );
-    let streamed = setup.complete("mock/crashing", true).await;
+    let streamed = setup.complete("internal/mock/crashing", true).await;
     assert!(text(streamed).await.contains("the model crashed"));
 
     let cooling: Vec<_> = setup
@@ -292,8 +293,8 @@ async fn failing_targets_cool_down() {
         ("free", 1),
         ("old", 2),
         ("old", 1),
-        ("mock/dead:free", 1),
-        ("mock/crashing", 1),
+        ("internal/mock/dead:free", 1),
+        ("internal/mock/crashing", 1),
     ];
     assert_eq!(
         attempts,
@@ -327,13 +328,13 @@ async fn a_failed_fetch_keeps_the_limits() {
     let setup = Setup::new((), temp_dir(), &config).await;
     // The refusal reads the limits again, which fails.
     assert_eq!(
-        setup.complete("router/x", false).await.status(),
+        setup.complete("internal/router/x", false).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
     let limits = eventually(async || setup.limits.status().await, |limits| limits[0].error.is_some()).await;
     assert_eq!(reads.load(Ordering::Relaxed), 2);
     assert!(limits[0].windows.as_ref().unwrap().1[0].exhausted);
-    let refused = setup.complete("router/x:free", false).await;
+    let refused = setup.complete("internal/router/x:free", false).await;
     assert_eq!(
         json(refused).await["error"]["code"],
         "quota_exceeded",
@@ -436,9 +437,9 @@ async fn opencode_go_shows_what_each_model_has_left() {
     assert!(limits.iter().all(|p| p.pace.is_some()));
 
     // Go serves its free models past its limits: those that its list prices at nothing.
-    let paid = setup.chat(None, "spent/kimi-k3", false).await;
+    let paid = setup.chat(None, "internal/spent/kimi-k3", false).await;
     assert_eq!(paid.status(), StatusCode::TOO_MANY_REQUESTS);
-    let free = setup.chat(None, "spent/beam-contributor", false).await;
+    let free = setup.chat(None, "internal/spent/beam-contributor", false).await;
     assert_eq!(free.status(), StatusCode::OK);
 }
 
@@ -515,9 +516,9 @@ async fn ablitron_plans_are_skipped_at_a_used_up_window() {
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         retry_after(&response)
     };
-    let wait = retry(setup.complete("full/ablitron-pro", false).await);
+    let wait = retry(setup.complete("internal/full/ablitron-pro", false).await);
     assert!((3500..=3600).contains(&wait), "until the 5 hours reset: {wait}");
-    let wait = retry(setup.complete("spent/ablitron-pro", false).await);
+    let wait = retry(setup.complete("internal/spent/ablitron-pro", false).await);
     assert!((47 * 3600..=48 * 3600).contains(&wait), "until the week resets: {wait}");
     let wait = retry(setup.complete("tired", false).await);
     assert!((3500..=3600).contains(&wait), "until the 5 hours of full reset: {wait}");
@@ -544,7 +545,7 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
     // the plan. A week of the plan is 0.23 of 55 USD, 12.65, so that is 3.949 points.
     for (seen, expected) in [(6.0, 3.949), (12.0, 7.897)] {
         assert_eq!(
-            setup.complete("minimax/MiniMax-M4", false).await.status(),
+            setup.complete("internal/minimax/MiniMax-M4", false).await.status(),
             StatusCode::OK
         );
         let wanted = [("week".to_owned(), "MiniMax-M4".to_owned(), seen, expected)];
@@ -555,7 +556,7 @@ async fn a_minimax_plan_compares_the_points_that_its_requests_used() {
 
     // A refusal reads the limits again: the week is 18% used, and the 5 hours 20%. The week
     // leaves 0.82 of 12.65 USD of the plan, the 5 hours 0.8 of a tenth of that.
-    let refused = setup.complete("minimax/MiniMax-M3.1-Flash", false).await;
+    let refused = setup.complete("internal/minimax/MiniMax-M3.1-Flash", false).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     let wanted = [("MiniMax-M3.1-Flash", 10.43, "5 hours"), ("MiniMax-M4", 23.05, "week")]
         .map(|(model, usd, window)| (model.to_owned(), usd, window.to_owned()));
@@ -586,7 +587,7 @@ async fn a_minimax_plan_counts_requests_back_to_back() {
     let base = serve(minimax(used.clone())).await;
     let config = format!("[providers.minimax]\nbase_url = \"{base}\"\ndialect = \"minimax\"\nplan_price = 55");
     let setup = Setup::new((), temp_dir(), &config).await;
-    let m4 = || setup.complete("minimax/MiniMax-M4", false);
+    let m4 = || setup.complete("internal/minimax/MiniMax-M4", false);
     // Requests elsewhere use the 5 hours while the first runs.
     let elsewhere = async {
         tokio::time::sleep(Duration::from_millis(100)).await;

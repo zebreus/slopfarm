@@ -981,7 +981,7 @@ async fn no_request_breaks_a_documented_rule() {
                     if label == "stream_usage" && !stream {
                         continue;
                     }
-                    let mut body = json!({"model": format!("{name}/m"), "messages": [{"role": "user", "content": "hi"}], "stream": stream});
+                    let mut body = json!({"model": format!("internal/{name}/m"), "messages": [{"role": "user", "content": "hi"}], "stream": stream});
                     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
                     let choices = body["n"].as_u64().unwrap_or(1);
                     let response = setup.post(None, &body).await;
