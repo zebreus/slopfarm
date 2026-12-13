@@ -166,6 +166,20 @@ async fn unreachable_providers_are_bad_gateways() {
     assert_eq!(setup.records().await[0].status, 502);
 }
 
+/// A request tries at most ten targets, however many are left.
+#[tokio::test]
+async fn a_request_tries_at_most_ten_targets() {
+    let down: Vec<_> = (0..12).map(|n| format!("\"down/m{n}\"")).collect();
+    let setup = setup(&format!(
+        "many = [{}, \"mock/big\"]\n[providers.down]\nbase_url = \"http://127.0.0.1:9/v1\"",
+        down.join(", ")
+    ))
+    .await;
+    let response = setup.post(None, &chat("many")).await;
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(setup.records().await[0].attempts, 10);
+}
+
 /// Several accounts of a provider, each configured as a provider of its own, behind an
 /// alias with a `*`: a model of the first account, else the same model of the next.
 #[tokio::test]

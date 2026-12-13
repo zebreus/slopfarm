@@ -46,6 +46,10 @@ use crate::tokens;
 /// a copy of the request for each choice, all at once.
 const MAX_CHOICES: u32 = 128;
 
+/// The most targets that one request tries, so that a long list of failing targets
+/// cannot run away.
+const MAX_ATTEMPTS: u32 = 10;
+
 /// The gateway. It serves the consumer API through [`slopfarm_downstream::router`].
 #[derive(Debug)]
 pub struct Gateway {
@@ -1134,6 +1138,7 @@ impl<E: Serve> Generate<E> for Gateway {
         let mut first_free: Option<Error> = None;
         // A target that timed out without cooling down is tried once more before the next.
         let mut again = None;
+        let mut attempts = 0;
         while let Some(next) = again.take().or_else(|| targets.next()) {
             let retry = next.clone();
             let target = next.name();
@@ -1236,6 +1241,7 @@ impl<E: Serve> Generate<E> for Gateway {
                 }
             };
             ticket.fail(&error);
+            attempts += 1;
             self.quotas.refused(&provider.name, &error);
             // Once a target refused what the request asks, the abliterated targets that are
             // left come first.
@@ -1254,8 +1260,8 @@ impl<E: Serve> Generate<E> for Gateway {
                 again = Some(retry);
             }
             // A request that the consumer got wrong fails with every provider; one that
-            // a provider cannot serve may work with the next.
-            if (again.is_none() && targets.peek().is_none()) || wrong(&error) {
+            // a provider cannot serve may work with the next, up to `MAX_ATTEMPTS`.
+            if (again.is_none() && targets.peek().is_none()) || wrong(&error) || attempts == MAX_ATTEMPTS {
                 ticket.finish(Err(&error));
                 return Err(error);
             }
