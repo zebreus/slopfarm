@@ -35,7 +35,7 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
-    pub(crate) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Self::Downstream => "downstream",
             Self::Upstream => "upstream",
@@ -486,7 +486,7 @@ pub(crate) fn texts(answer: &impl Serialize, each: &mut impl FnMut(&str, bool)) 
 }
 
 /// The characters of text in an answer or a chunk.
-pub(crate) fn text(answer: &impl Serialize) -> usize {
+fn text(answer: &impl Serialize) -> usize {
     let mut chars = 0;
     texts(answer, &mut |text, _| chars += text.chars().count());
     chars

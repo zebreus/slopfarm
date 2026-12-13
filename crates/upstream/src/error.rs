@@ -137,8 +137,7 @@ const LACKING: [(&str, Feature); 3] = [
 /// The feature that an error body says a model, or the key for it, lacks, in any of the
 /// ways of [`LACKING`], anywhere in the body, as for refusals.
 fn lacking(body: &[u8]) -> Option<Feature> {
-    let body = String::from_utf8_lossy(body).to_lowercase();
-    (LACKING.iter()).find_map(|&(words, feature)| body.contains(words).then_some(feature))
+    (LACKING.iter()).find_map(|&(words, feature)| holds(body, &[words]).then_some(feature))
 }
 
 /// The error that a body says: a feature that the model, or the key for it, lacks, a
@@ -166,8 +165,10 @@ fn holds(body: &[u8], words: &[&str]) -> bool {
 /// Whether a refusal is for sexual content with minors, as OpenAI's moderation names it
 /// and OpenRouter passes it on: no model is to answer that.
 pub fn about_minors(body: &ErrorBody) -> bool {
-    let body = serde_json::to_string(body).unwrap_or_default().to_lowercase();
-    ["sexual/minors", "csam"].iter().any(|words| body.contains(words))
+    holds(
+        serde_json::to_string(body).unwrap_or_default().as_bytes(),
+        &["sexual/minors", "csam"],
+    )
 }
 
 /// The error that an endpoint reported in a successful response.

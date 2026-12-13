@@ -403,8 +403,9 @@ prices that [models.dev](https://models.dev/) publishes: 10,066 models of 329 pr
 9,638 of them priced, on 2026-12-10. It is for later use, such as to tell which providers
 serve a model and at what list price; nothing routes by it yet. slopfarm fetches it when
 the dashboard shows it, at most every 10 minutes, packed with zstd (0.6 MB rather than
-7 MB), and the database keeps what it uses of it, about 2 MB, as fetched last. The
-dashboard's prices card shows how much it lists.
+7 MB), and the database keeps what it uses of it, about 2 MB, as fetched last; a failed
+fetch keeps it and is tried again after a minute. The dashboard's prices card shows how
+much it lists.
 
 ```toml
 [models_dev]
@@ -604,8 +605,9 @@ the configuration replaces slopfarm's, such as one that counts its own score:
 A request is expected to cost on each target its input at the price of cached input,
 since requests go where their start is cached and read it from the provider's cache, and
 an answer as long as the model's answers of the last 7 days in the journal on average,
-at any provider, at the price of output. A model without answers counts at every model's
-average, and while the journal has none, the input alone counts. The prices are those
+at any provider, at the price of output. A model without answers counts at the average of
+the models of its endpoint, chats or decisions, and while the journal has none, the input
+alone counts. The prices are those
 that budgets count: the configured or published price, else the one in the provider's
 model list (OpenRouter's and OpenCode's, with cached input); else Artificial Analysis's,
 a guess that budgets never make; times the

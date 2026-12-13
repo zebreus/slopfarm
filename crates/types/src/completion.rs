@@ -67,6 +67,9 @@ impl Streamed for CompletionRequest {
         if whole.id.is_empty() {
             whole.id = chunk.id;
         }
+        if whole.model.is_empty() {
+            whole.model = chunk.model;
+        }
         if chunk.usage.is_some() {
             whole.usage = chunk.usage;
         }

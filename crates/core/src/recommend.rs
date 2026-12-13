@@ -27,22 +27,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use futures_util::future::join_all;
+use futures_util::future::{OptionFuture, join_all};
 use serde::Deserialize;
 use slopfarm_downstream::{Error, StatusCode};
-use slopfarm_types::{Model, ReasoningEffort};
+use slopfarm_types::{ChatRequest, DecisionRequest, Endpoint, Model, ReasoningEffort};
 use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Uncensored};
 
 use crate::benchmarks::{Benchmark, BenchmarkStatus, Benchmarks};
 use crate::blobs::Blobs;
 use crate::budget::{Budgets, Layer};
-use crate::cache::{Cache, Fetch};
+use crate::cache::{Cache, Fetch, Latest, RETRY};
 use crate::config::Rating;
 use crate::cooldown::Cooldowns;
 use crate::cost::{Prices, Pricing, Quote, Tier};
-use crate::decisionbench::{DecisionBench, DecisionBenchStatus, DecisionScore};
-use crate::emulate::retain_serving;
-use crate::gateway::{Provider, Routed, Serve, Target, advertise, input};
+use crate::decisionbench::{DecisionBench, DecisionScore};
+use crate::gateway::{Provider, Routed, Serve, Target, advertise, input, retain_serving};
 use crate::journal::Store;
 use crate::lists::Lists;
 use crate::lock;
@@ -91,11 +90,9 @@ const ENDPOINTS: [Feature; 2] = [Feature::ChatCompletions, Feature::Decisions];
 const NEAR: f64 = 5.0;
 /// How many points of score count as much as twice the cost.
 const POINTS: f64 = 5.0;
-/// How old the catalog may get before it is built again.
+/// How old the catalog may get before it is built again; while a provider's model list
+/// or a benchmark is missing, it is built again after a minute.
 const CURRENT: Duration = Duration::from_secs(10 * 60);
-/// How soon the catalog is built again while a provider's model list or the benchmarks
-/// are missing.
-const RETRY: Duration = Duration::from_secs(60);
 /// How long the start waits for the first catalog.
 const BUILD: Duration = Duration::from_secs(60);
 /// How far back answers count for how long a model's answers are.
@@ -137,10 +134,12 @@ pub struct Candidate {
     pub effort: Option<ReasoningEffort>,
     /// The efforts its provider takes, if it says.
     pub efforts: Option<Vec<ReasoningEffort>>,
-    /// How its requests are paid, with Artificial Analysis's price as the guess.
+    /// How its requests are paid; a chat model's with Artificial Analysis's price as the
+    /// guess.
     pub pricing: Pricing,
     /// How many tokens the model's answers took on average over the last 7 days, at any
-    /// provider; every model's average if it has none, and 0 while there are none.
+    /// provider; the average of its endpoint's models if it has none, and 0 while there
+    /// are none.
     pub answer: f64,
     /// Its score at the benchmark of its endpoint: a chat model's Intelligence Index of
     /// Artificial Analysis, with a rating's points; a decision model's score at
@@ -413,7 +412,13 @@ impl Seller {
 /// asks for the same model.
 fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Candidate> {
     // Of the scores of one name, the best.
-    let scored: HashMap<String, &DecisionScore> = (scores.iter().rev()).map(|s| (key(&s.slug), s)).collect();
+    let mut scored: HashMap<String, &DecisionScore> = HashMap::new();
+    for score in scores {
+        let best = scored.entry(key(&score.slug)).or_insert(score);
+        if score.score > best.score {
+            *best = score;
+        }
+    }
     let decides =
         |offer: &Offer| offer.lacks.contains(&Feature::ChatCompletions) && !offer.lacks.contains(&Feature::Decisions);
     let offers: Vec<_> = (sellers.iter())
@@ -457,19 +462,21 @@ fn by_cost(a: Option<f64>, b: Option<f64>) -> Ordering {
     a.unwrap_or(f64::INFINITY).total_cmp(&b.unwrap_or(f64::INFINITY))
 }
 
-/// How many tokens a model's answers take on average, by its name at every provider, from
-/// their sums by the provider's name of the model: every model's average for one without
-/// answers, and 0 while there are none.
-fn lengths(answers: Vec<(String, u64, u64)>) -> impl Fn(&str) -> f64 {
-    let mut by_name: HashMap<String, (u64, u64)> = HashMap::new();
-    for (model, tokens, count) in answers {
-        let sum = by_name.entry(key(&model)).or_default();
-        sum.0 += tokens;
-        sum.1 += count;
+/// How many tokens a model's answers at an endpoint take on average, by its name at every
+/// provider, from their sums by endpoint and the provider's name of the model: the
+/// endpoint's average for a model without answers there, and 0 while there are none.
+fn lengths(answers: Vec<(String, String, u64, u64)>) -> impl Fn(&str, &str) -> f64 {
+    let mut sums: HashMap<(String, Option<String>), (u64, u64)> = HashMap::new();
+    for (endpoint, model, tokens, count) in answers {
+        for name in [Some(key(&model)), None] {
+            let sum = sums.entry((endpoint.clone(), name)).or_default();
+            sum.0 += tokens;
+            sum.1 += count;
+        }
     }
-    let all = (by_name.values()).fold((0, 0), |(tokens, count), sum| (tokens + sum.0, count + sum.1));
-    move |name| {
-        let (tokens, count) = by_name.get(name).copied().unwrap_or(all);
+    move |endpoint, name| {
+        let sum = |name: Option<&str>| sums.get(&(endpoint.to_owned(), name.map(str::to_owned))).copied();
+        let (tokens, count) = sum(Some(name)).or_else(|| sum(None)).unwrap_or_default();
         tokens as f64 / count.max(1) as f64
     }
 }
@@ -677,8 +684,8 @@ struct Inner {
 #[derive(Debug, Default)]
 struct Catalog {
     candidates: Vec<Candidate>,
-    /// Why the benchmarks or how long answers are could not be read, and the ratings
-    /// that name no benchmark.
+    /// Why the benchmarks, DecisionBench's scores or how long answers are could not be
+    /// read, and the ratings that name no benchmark.
     errors: Vec<String>,
 }
 
@@ -694,8 +701,8 @@ impl Catalog {
 pub struct RecommendedStatus {
     /// When the candidates were worked out.
     pub built: Option<SystemTime>,
-    /// Why the benchmarks, how long answers are or providers' lists could not be read,
-    /// and the ratings that name no benchmark.
+    /// Why the benchmarks, DecisionBench's scores, how long answers are or providers'
+    /// lists could not be read, and the ratings that name no benchmark.
     pub errors: Vec<String>,
     /// The candidates of each endpoint that it serves, in the order of [`ENDPOINTS`].
     pub pools: Vec<Pool>,
@@ -715,6 +722,8 @@ pub struct Scoring {
 pub struct Pool {
     pub endpoint: Feature,
     pub scoring: Scoring,
+    /// The most tokens of input that a request to it may take.
+    pub most: u64,
     /// The input tokens of the latest request to it, which the order is for.
     pub tokens: u64,
     /// Every candidate in the order that a request with that input tries them after the
@@ -930,6 +939,10 @@ impl Recommender {
             Pool {
                 endpoint,
                 scoring,
+                most: match endpoint {
+                    Feature::Decisions => MAX_DECISION_TOKENS,
+                    _ => MAX_CHAT_TOKENS,
+                },
                 tokens,
                 candidates: candidates.collect(),
             }
@@ -990,7 +1003,7 @@ impl Recommender {
     }
 
     /// The catalog, and when it was built: again in the background once it is 10 minutes
-    /// old, or a minute while a provider's model list or the benchmarks are missing.
+    /// old, or a minute while a provider's model list or a benchmark is missing.
     fn catalog(&self) -> (Option<SystemTime>, Arc<Catalog>) {
         let latest = self.0.catalog.get(|| self.clone().build());
         let unbuilt = || Catalog {
@@ -1028,14 +1041,9 @@ impl Recommender {
             let ((), models) = tokio::join!(prices.fetched().ready(p), models.wait(p));
             models.value.map(|(_, list)| list)
         }));
-        let decisions = async {
-            match decisions {
-                Some((bench, scoring)) => Some((bench.status().await, scoring.floor)),
-                None => None,
-            }
-        };
+        let decisions = OptionFuture::from(decisions.as_ref().map(|(bench, _)| bench.scores()));
         let (lists, benchmarks, decisions) = tokio::join!(lists, benchmarks.status(), decisions);
-        let scored = benchmarks.fetched.is_some() && decisions.as_ref().is_none_or(|(d, _)| d.fetched.is_some());
+        let scored = benchmarks.fetched.is_some() && decisions.as_ref().is_none_or(|d| d.value.is_some());
         let next = match lists.iter().all(Option::is_some) && scored {
             true => CURRENT,
             false => RETRY,
@@ -1047,18 +1055,19 @@ impl Recommender {
         }
     }
 
-    /// Works out the candidates from the benchmarks, with DecisionBench's scores and floor
-    /// if it is configured, and each provider's model list, in the order of the providers.
+    /// Works out the candidates from the benchmarks, with DecisionBench's scores if it is
+    /// configured, and each provider's model list, in the order of the providers.
     async fn assemble(
         &self,
         models: Vec<Arc<Vec<Model>>>,
         benchmarks: BenchmarkStatus,
-        decisions: Option<(DecisionBenchStatus, f64)>,
+        decisions: Option<Latest<Vec<DecisionScore>>>,
     ) -> Catalog {
         let Shared {
             prices,
             ratings,
             chats,
+            decisions: bench,
             budgets,
             store,
             ..
@@ -1092,8 +1101,15 @@ impl Recommender {
             })
             .collect();
         let mut candidates = catalog(&benchmarks.models, ratings, chats.floor, &sellers);
-        if let Some((scores, floor)) = &decisions {
-            candidates.extend(deciders(&scores.models, *floor, &sellers));
+        if let (
+            Some((_, scoring)),
+            Some(Latest {
+                value: Some((_, scores)),
+                ..
+            }),
+        ) = (bench, &decisions)
+        {
+            candidates.extend(deciders(scores, scoring.floor, &sellers));
         }
         // Nor is one whose cost the routing model's budget cannot count; a client's budget
         // counts the same, so routing leaves those out for a client with one.
@@ -1104,7 +1120,11 @@ impl Recommender {
             .unwrap_or_default();
         let length = lengths(answers);
         for candidate in &mut candidates {
-            candidate.answer = length(&candidate.name);
+            let endpoint = match candidate.endpoint {
+                Feature::Decisions => DecisionRequest::PATH,
+                _ => ChatRequest::PATH,
+            };
+            candidate.answer = length(endpoint, &candidate.name);
         }
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
@@ -1118,11 +1138,7 @@ impl Recommender {
         Catalog {
             candidates,
             errors: (benchmarks.error.iter().map(|e| format!("benchmarks: {e}")))
-                .chain(
-                    decisions
-                        .and_then(|(scores, _)| scores.error)
-                        .map(|e| format!("DecisionBench: {e}")),
-                )
+                .chain((decisions.and_then(|scores| scores.error)).map(|e| format!("DecisionBench: {e}")))
                 .chain(unrated)
                 .chain(errors)
                 .collect(),
@@ -1911,15 +1927,19 @@ mod tests {
 
     #[test]
     fn answers_count_by_the_model_at_every_provider() {
+        let (chats, decisions) = (ChatRequest::PATH, DecisionRequest::PATH);
         let length = lengths(vec![
-            ("moonshotai/kimi-k3.1-pro".into(), 3000, 2),
-            ("kimi-k3.1-pro".into(), 1000, 2),
-            ("MiniMax-M4".into(), 400, 4),
+            (chats.into(), "moonshotai/kimi-k3.1-pro".into(), 3000, 2),
+            (chats.into(), "kimi-k3.1-pro".into(), 1000, 2),
+            (chats.into(), "MiniMax-M4".into(), 400, 4),
+            (decisions.into(), "perplexity/pplx-decider-v1.3".into(), 6, 2),
         ]);
-        assert_eq!(length("kimi-k3-1-pro"), 1000.0);
-        assert_eq!(length("minimax-m4"), 100.0);
-        assert_eq!(length("glm-5-3"), 550.0, "every model's average");
-        assert_eq!(lengths(Vec::new())("glm-5-3"), 0.0, "none yet");
+        assert_eq!(length(chats, "kimi-k3-1-pro"), 1000.0);
+        assert_eq!(length(chats, "minimax-m4"), 100.0);
+        assert_eq!(length(chats, "glm-5-3"), 550.0, "every chat model's average");
+        assert_eq!(length(decisions, "pplx-decider-v1-3"), 3.0);
+        assert_eq!(length(decisions, "d1-3-ultra"), 3.0, "every decision model's average");
+        assert_eq!(lengths(Vec::new())(chats, "glm-5-3"), 0.0, "none yet");
     }
 
     #[test]

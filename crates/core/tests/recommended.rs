@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use slopfarm_upstream::Feature;
 
 use common::{
-    Setup, age_model_lists, artificial_analysis, benchmark, chunks, eventually, json, serve, serve_images, text,
+    Setup, age_model_lists, artificial_analysis, benchmark, chunks, eventually, json, own_tokens, serve, serve_images,
+    text,
 };
 
 /// The request bodies that the providers got, with the provider's name.
@@ -193,19 +194,6 @@ fn ask(conversation: &str, effort: Option<&str>) -> Value {
         body["reasoning_effort"] = effort.into();
     }
     body
-}
-
-/// How many tokens slopfarm counts for a request of text: its texts and the names of its
-/// fields.
-fn own_tokens(value: &Value) -> u64 {
-    match value {
-        Value::String(text) => slopfarm_tokenizer::count(text),
-        Value::Array(items) => items.iter().map(own_tokens).sum(),
-        Value::Object(fields) => (fields.iter())
-            .map(|(name, value)| slopfarm_tokenizer::count(name) + own_tokens(value))
-            .sum(),
-        _ => 0,
-    }
 }
 
 /// Who got the requests, with the model and effort they got.
@@ -845,6 +833,10 @@ async fn images_go_only_to_models_that_take_them() {
     let kimi = listed("go-1/kimi-k3.1-pro");
     assert_eq!(kimi["architecture"]["input_modalities"], json!(["text"]));
     assert_eq!(kimi["context_length"], 1_048_576, "from the context that Go lists");
+    // Looked up alone, the routing model is the same.
+    let path = format!("/v1/models/{RECOMMENDED}");
+    let model = json(setup.call(Method::GET, &path, None, Body::empty()).await).await;
+    assert_eq!(&model, listed(RECOMMENDED));
 
     // The images went to no model that takes none.
     let records = setup.records().await;
@@ -994,20 +986,6 @@ async fn the_floor_and_the_preferred_score_are_set() {
         .map(|p| (p.endpoint, p.scoring.floor, p.scoring.preference))
         .collect();
     assert_eq!(chats, [(Feature::ChatCompletions, 25.0, Some(45.0))]);
-}
-
-#[tokio::test]
-async fn the_model_list_has_it() {
-    let setup = setup(benchmarks(), &[], false, BUDGET).await;
-    let get = |path: &'static str| setup.call(Method::GET, path, None, Body::empty());
-    let list = setup.models(None).await;
-    let listed = list.iter().find(|m| m["id"] == RECOMMENDED);
-    assert_eq!(listed.unwrap()["context_length"], 350_000);
-    // Before the first request, with the input that its candidates take.
-    let input = &listed.unwrap()["architecture"]["input_modalities"];
-    assert!(input.as_array().unwrap().contains(&"image".into()), "{input}");
-    let model = json(get("/v1/models/slopfarm/recommended-option").await).await;
-    assert_eq!(model["owned_by"], "slopfarm");
 }
 
 /// Without a provider that names it, the routing model does not exist; a name below

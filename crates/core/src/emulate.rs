@@ -20,7 +20,6 @@ use slopfarm_types::{
 };
 use slopfarm_upstream::{Capabilities, Chunks, Feature, Normalize, Wire};
 
-use crate::gateway::Serve;
 use crate::trace::Settings;
 
 /// A request that the gateway can adapt to providers: chat and text completions.
@@ -156,28 +155,6 @@ pub(crate) fn plan<E: Emulate>(
     match capabilities.first_missing(adapted.features_when(upstream_streams)) {
         Some(feature) => Err(feature),
         None => Ok((Some(adapted), plan)),
-    }
-}
-
-/// Keeps the targets that can serve a request, with what the gateway emulates, planning
-/// once for each set of capabilities. If none can, returns the feature that the last
-/// lacks.
-pub(crate) fn retain_serving<T, E: Serve>(
-    targets: &mut Vec<T>,
-    capabilities: impl Fn(&T) -> Capabilities,
-    request: &E,
-    stream: bool,
-) -> Result<(), Feature> {
-    let mut planned = HashMap::new();
-    let mut lacking = None;
-    targets.retain(|target| {
-        let missing = *(planned.entry(capabilities(target))).or_insert_with_key(|c| request.missing(c, stream));
-        lacking = missing.or(lacking);
-        missing.is_none()
-    });
-    match lacking {
-        Some(feature) if targets.is_empty() => Err(feature),
-        _ => Ok(()),
     }
 }
 

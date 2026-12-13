@@ -66,11 +66,12 @@ base_url = "http://127.0.0.1:11434/v1"
 # supports = ["audio_output"]
 # What a model lacks beyond that, such as images, and the tokens of input it takes, its
 # provider's model list may say, as OpenRouter's and OpenCode's do; where it does not,
-# say it per model, as for Ablitron Pro below. The routing models take only models known
-# to take 350,000 tokens. They keep a conversation on the model whose prompt cache likely
-# holds its start: for as long after its last turn as slopfarm saw the model's cache keep
-# a prompt, or 10 minutes for a model it has not seen. Correct it per model with
-# `cache_life`, such as for Ollama, which unloads a model after 5 idle minutes:
+# say it per model, as for Ablitron Pro below. The routing models take only chat models
+# known to take 350,000 tokens, and decision models whose context is known. They keep a
+# conversation on the model whose prompt cache likely holds its start: for as long after
+# its last turn as slopfarm saw the model's cache keep a prompt, or 10 minutes for a model
+# it has not seen. Correct it per model with `cache_life`, such as for Ollama, which
+# unloads a model after 5 idle minutes:
 # models = { "qwen3.5:9b" = { cache_life = "5m" } }
 # How much the requests count against budgets, as a multiple of what they cost:
 # `estimated` from prices, when the answer reports no cost, and `reported` by answers.

@@ -1390,8 +1390,10 @@ breaks Kimi's hits.
     Pro and MiniMax-M4 at their defaults. Without an effort, Kimi K3.1 Pro answered on
     Go with no `reasoning_effort` sent; `low` went to Kimi at `low`, and `xhigh` to Kimi
     at `high`, with `slopfarm-ignored`.
-  - Both routing models on 2026-12-07, same setup with OpenRouter in none, and Ablitron
-    (generic dialect, `plan = true`) only in `slopfarm/dangerously-skip-refusals`, with
+  - Both routing models of then on 2026-12-07 (the second, `slopfarm/dangerously-skip-refusals`,
+    is gone since; the recommended option tries abliterated models after a refusal), same
+    setup with OpenRouter in none, and Ablitron (generic dialect, `plan = true`) only in
+    `slopfarm/dangerously-skip-refusals`, with
     `ablitron-pro` rated like GLM-5.3 less 2 points: the recommended option had 11
     candidates, none from OpenRouter; the other had only Ablitron Pro, as `GLM-5.3
     (Max) -2` at 30 and 9.22 USD per task. A client without `models` saw only the two
@@ -1418,7 +1420,7 @@ breaks Kimi's hits.
     file in a tool result with an `owm_` key and a `DB_PASSWORD`, repeated in a later
     user message, reached MiniMax as placeholders, the password with the same one in both
     places; the answer had the real values. The dashboard showed the token shares, first
-    token and Out/s, both routing models, the limits and OpenLux's 30 prices, and did not
+    token and Out/s, both routing models of then, the limits and OpenLux's 30 prices, and did not
     scroll sideways at 390 px. The run took 0.103 USD of Ablitron's list price (5.1 % of
     the 5-hour window, no credit), 0.000044 USD at OpenLux, 0.00026 USD of Go's
     allowance, 0.00092 USD of MiniMax at API prices and 5 requests of Artificial

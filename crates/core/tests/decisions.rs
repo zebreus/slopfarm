@@ -18,7 +18,7 @@ use slopfarm_upstream::Feature;
 use common::{Seen, Setup, artificial_analysis, benchmark, completion, json, secrets, serve};
 
 const DECIDER: &str = "perplexity/pplx-decider-v1.3:free";
-/// The same model for pay, which takes no images and half the tokens.
+/// The same model for pay, which takes no images and only 4,096 tokens.
 const PAID: &str = "perplexity/pplx-decider-v1.3";
 const RECOMMENDED: &str = "slopfarm/recommended-option";
 

@@ -637,7 +637,9 @@ pub(crate) trait Serve: Wire + Deliver + Sync {
 
     /// The first feature that a target with these capabilities lacks and slopfarm cannot
     /// emulate, if any.
-    fn missing(&self, capabilities: &Capabilities, stream: bool) -> Option<Feature>;
+    fn missing(&self, capabilities: &Capabilities, stream: bool) -> Option<Feature> {
+        capabilities.first_missing(self.features_when(stream))
+    }
 
     /// Serves the request with one target; `start` begins the attempt once the request is
     /// ready to go. Returns what the target produced and the hints that were left out.
@@ -727,14 +729,32 @@ impl<E: Emulate> Serve for E {
     }
 }
 
+/// Keeps the targets that can serve a request, with what the gateway emulates, checking
+/// once for each set of capabilities. If none can, returns the feature that the last
+/// lacks.
+pub(crate) fn retain_serving<T, E: Serve>(
+    targets: &mut Vec<T>,
+    capabilities: impl Fn(&T) -> Capabilities,
+    request: &E,
+    stream: bool,
+) -> Result<(), Feature> {
+    let mut planned = HashMap::new();
+    let mut lacking = None;
+    targets.retain(|target| {
+        let missing = *(planned.entry(capabilities(target))).or_insert_with_key(|c| request.missing(c, stream));
+        lacking = missing.or(lacking);
+        missing.is_none()
+    });
+    match lacking {
+        Some(feature) if targets.is_empty() => Err(feature),
+        _ => Ok(()),
+    }
+}
+
 /// Decisions: a target that takes them answers each whole, and nothing is emulated. One
 /// that declined every question refused the request.
 impl Serve for DecisionRequest {
     type Produced = Decision;
-
-    fn missing(&self, capabilities: &Capabilities, _: bool) -> Option<Feature> {
-        capabilities.first_missing(self.features_when(false))
-    }
 
     async fn attempt(
         _: &Gateway,
@@ -941,7 +961,7 @@ pub(crate) fn unserved(error: &Error) -> bool {
 
 /// Whether the error is that a provider refused what the request asks, which another may
 /// answer.
-pub(crate) fn censored(error: &Error) -> bool {
+fn censored(error: &Error) -> bool {
     error.body.code.as_ref().and_then(|c| c.as_str()) == Some("content_policy_violation")
 }
 
@@ -1050,7 +1070,7 @@ impl<E: Serve> Generate<E> for Gateway {
                 None => {
                     let mut targets = self.targets(&model)?;
                     let last = targets.last().map(Target::name).unwrap_or_default();
-                    emulate::retain_serving(&mut targets, Target::capabilities, &request, stream)
+                    retain_serving(&mut targets, Target::capabilities, &request, stream)
                         .map_err(|feature| unsupported(&format!("the model {last}"), feature))?;
                     let abliterated = |t: &&Target| {
                         (self.models.offer(&t.provider, &t.model).uncensored).contains(&Uncensored::Abliterated)
@@ -1344,10 +1364,10 @@ impl Gateway {
             images::inline(&self.web, chat).await?;
         }
         let choices = request.choices();
-        let (mut adapted, mut plan) = emulate::plan(&*request, capabilities, stream)
-            .map_err(|feature| unsupported(&format!("the model {}/{}", provider.name, request.model_mut()), feature))?;
-        // A target gets back only the encrypted reasoning that it wrote.
         let name = format!("{}/{}", provider.name, request.model_mut());
+        let (mut adapted, mut plan) = emulate::plan(&*request, capabilities, stream)
+            .map_err(|feature| unsupported(&format!("the model {name}"), feature))?;
+        // A target gets back only the encrypted reasoning that it wrote.
         if request.chat().is_some_and(|chat| self.blobs.foreign(chat, &name)) {
             let copy = adapted.get_or_insert_with(|| request.clone());
             if let Some(chat) = copy.chat() {

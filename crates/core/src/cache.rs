@@ -13,6 +13,11 @@ use tokio::sync::watch;
 
 use crate::lock;
 
+/// How long a caller waits for the first value while it is fetched.
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
+/// How long after a failed fetch the value is fetched again.
+pub(crate) const RETRY: Duration = Duration::from_secs(60);
+
 /// A value that is fetched again when it is due.
 #[derive(Debug)]
 pub(crate) struct Cache<T> {

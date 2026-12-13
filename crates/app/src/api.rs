@@ -181,6 +181,8 @@ pub struct PoolView {
     pub floor: f64,
     /// A score that routing prefers, if set.
     pub preference: Option<f64>,
+    /// The most tokens of input that a request may take.
+    pub most: u64,
     /// The input tokens of its latest request, which the order of the candidates is for.
     pub tokens: u64,
     /// In the order that a request with that input tries them after the pick.

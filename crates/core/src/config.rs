@@ -284,7 +284,8 @@ pub struct Model {
     #[serde(default)]
     pub lacks: Vec<slopfarm_upstream::Feature>,
     /// The most tokens of input it takes, in place of what its model list says. The
-    /// routing models take only models known to take 350,000.
+    /// routing models take only chat models known to take 350,000, and decision models
+    /// whose context is known.
     pub context: Option<u64>,
     /// What it answers that most models refuse, beyond what its provider and its name say,
     /// such as `["nsfw", "cyber"]`.

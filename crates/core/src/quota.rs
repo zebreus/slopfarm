@@ -17,7 +17,7 @@ use slopfarm_downstream::{Limit, seconds};
 use slopfarm_types::Model;
 use slopfarm_upstream::{Dialect, Window};
 
-use crate::cache::{Cache, Fetch};
+use crate::cache::{Cache, Fetch, WAIT};
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::cost;
 use crate::gateway::Provider;
@@ -27,8 +27,6 @@ use crate::lock;
 
 /// How long fetched limits count as current.
 const CURRENT: Duration = Duration::from_secs(60);
-/// How long the start and the dashboard wait for the first limits of a provider.
-const WAIT: Duration = Duration::from_secs(10);
 /// How long after a request its provider's windows show it: MiniMax took 0.2 s (seen
 /// live on 2026-12-09).
 const BOOKED: Duration = Duration::from_millis(500);

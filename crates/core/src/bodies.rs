@@ -14,7 +14,7 @@ use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use slopfarm_upstream::Exchange;
 use turso::{Connection, Row};
 
-use crate::cache::{Cache, Fetch};
+use crate::cache::{Cache, Fetch, WAIT};
 use crate::journal::{Store, all, first, millis, time};
 
 /// The sizes of chunks: the least, the average and the most.
@@ -76,7 +76,7 @@ impl BodyCount {
             let next = Duration::from_secs(60);
             Fetch { value, next }
         };
-        let latest = self.usage.wait(count, Duration::from_secs(10)).await;
+        let latest = self.usage.wait(count, WAIT).await;
         latest.value.map(|(_, usage)| usage).unwrap_or_default()
     }
 }

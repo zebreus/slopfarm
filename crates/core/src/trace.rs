@@ -18,7 +18,7 @@ use opentelemetry::global::{self, BoxedSpan};
 use opentelemetry::trace::{Span, SpanKind, Status, TraceContextExt, Tracer};
 use opentelemetry::{Array, Context, ContextGuard, KeyValue, StringValue, Value};
 use slopfarm_downstream::Error;
-use slopfarm_types::Reported;
+use slopfarm_types::{CompletionRequest, DecisionRequest, Endpoint, Reported};
 use slopfarm_upstream::Dialect;
 
 use crate::gateway::Provider;
@@ -86,8 +86,8 @@ impl Trace {
     /// Starts the span of a request.
     pub(crate) fn new(metrics: Metrics, record: &Record) -> Self {
         let operation = match &*record.endpoint {
-            "/completions" => "text_completion",
-            "/systemone" => "decision",
+            CompletionRequest::PATH => "text_completion",
+            DecisionRequest::PATH => "decision",
             _ => "chat",
         };
         let tracer = global::tracer("slopfarm");

@@ -417,3 +417,16 @@ pub fn streamed_text(chunks: &[Value], index: u64) -> String {
         .filter_map(|c| c["delta"]["content"].as_str().map(str::to_owned))
         .collect()
 }
+
+/// How many tokens slopfarm counts for a request of text: its texts and the names of its
+/// fields.
+pub fn own_tokens(value: &Value) -> u64 {
+    match value {
+        Value::String(text) => slopfarm_tokenizer::count(text),
+        Value::Array(items) => items.iter().map(own_tokens).sum(),
+        Value::Object(fields) => (fields.iter())
+            .map(|(name, value)| slopfarm_tokenizer::count(name) + own_tokens(value))
+            .sum(),
+        _ => 0,
+    }
+}

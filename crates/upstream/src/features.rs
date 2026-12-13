@@ -13,7 +13,7 @@ use crate::Dialect;
 use crate::dialect::stable_hash;
 use crate::normalize::Normalize;
 
-/// A part of the OpenAI API that an endpoint may lack.
+/// A part of the API, OpenAI's or System One's, that an endpoint may lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
@@ -161,7 +161,9 @@ pub trait Wire: Endpoint<Response: Normalize> {
 
     /// The request as the dialect spells it, if that differs: in the names and shapes
     /// the provider takes, and where it takes fewer values, with the nearest it takes.
-    fn spell(&self, dialect: Dialect) -> Option<Self>;
+    fn spell(&self, _: Dialect) -> Option<Self> {
+        None
+    }
 
     /// What groups the requests that a provider should serve from one prompt cache.
     fn session(&self) -> Option<u64> {
@@ -284,10 +286,6 @@ impl Wire for ChatRequest {
 impl Wire for DecisionRequest {
     const ENDPOINT: Feature = Feature::Decisions;
 
-    fn spell(&self, _: Dialect) -> Option<Self> {
-        None
-    }
-
     /// Decisions, with the images and audio among the parts of the state and the assets.
     fn features(&self) -> BTreeSet<Feature> {
         let media: Vec<_> = self.media().collect();
@@ -304,10 +302,6 @@ impl Wire for DecisionRequest {
 
 impl Wire for CompletionRequest {
     const ENDPOINT: Feature = Feature::TextCompletions;
-
-    fn spell(&self, _: Dialect) -> Option<Self> {
-        None
-    }
 
     fn features(&self) -> BTreeSet<Feature> {
         use Feature::*;

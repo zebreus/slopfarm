@@ -14,7 +14,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use slopfarm_types::{ChatRequest, Endpoint};
 use slopfarm_upstream::Exchange;
 use tokio::sync::{mpsc, oneshot};
 use turso::core::types::FromValue;
@@ -183,7 +182,7 @@ impl Attempt {
 
 /// What the journal keeps of a request beyond its record.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Trail {
+pub(crate) struct Trail {
     /// The providers it went to, in order.
     pub attempts: Vec<Attempt>,
     /// What the consumer sent and got, if bodies are kept: the answer whole, or each
@@ -435,13 +434,13 @@ impl Store {
         all(&self.connect()?, &sql, (millis(since), model), model_totals).await
     }
 
-    /// The completion tokens of the answers to chats since `since`, summed by the
+    /// The completion tokens of the answers since `since`, summed by endpoint and the
     /// provider's name of the model, with how many answers there were.
-    pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, u64, u64)>, turso::Error> {
-        let sql = "SELECT upstream_model, SUM(completion_tokens), COUNT(*) FROM requests WHERE at >= ?1 \
-                   AND endpoint = ?2 AND status = 200 AND completion_tokens > 0 GROUP BY upstream_model";
-        let answers = |row: &Row| Ok((row.get(0)?, count(row, 1)?, count(row, 2)?));
-        all(&self.connect()?, sql, (millis(since), ChatRequest::PATH), answers).await
+    pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, String, u64, u64)>, turso::Error> {
+        let sql = "SELECT endpoint, upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
+                   WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY endpoint, upstream_model";
+        let answers = |row: &Row| Ok((row.get(0)?, row.get(1)?, count(row, 2)?, count(row, 3)?));
+        all(&self.connect()?, sql, (millis(since),), answers).await
     }
 }
 
@@ -460,7 +459,7 @@ impl Journal {
     }
 
     /// Hands a record to the writer; drops it if the writer is far behind.
-    pub fn record(&self, record: Record, trail: Trail) {
+    pub(crate) fn record(&self, record: Record, trail: Trail) {
         if self.records.try_send(Entry::Record(record, trail)).is_err() {
             tracing::warn!("the request journal is behind; dropping a record");
         }
@@ -1051,8 +1050,6 @@ mod tests {
         assert_eq!(store.body_usage().await.unwrap().requests, 1);
     }
 
-    /// The requests whose prompts a target took, and so likely cached: those it answered,
-    /// and streams that began, also where the consumer went away or the stream broke.
     /// A failure keeps the code of its error, the request's and each attempt's.
     #[tokio::test]
     async fn failures_keep_the_codes_of_their_errors() {
@@ -1087,6 +1084,8 @@ mod tests {
         assert_eq!(store.attempts(id).await.unwrap()[0].code, code);
     }
 
+    /// The requests whose prompts a target took, and so likely cached: those it answered,
+    /// and streams that began, also where the consumer went away or the stream broke.
     #[tokio::test]
     async fn the_requests_that_a_target_took_are_read_back() {
         let dir = crate::temp_dir();
@@ -1117,5 +1116,41 @@ mod tests {
         let taken = store.taken(now - Duration::from_secs(1)).await.unwrap();
         let targets: Vec<_> = taken.iter().map(|(_, _, target)| target.as_str()).collect();
         assert_eq!(targets, ["p/answered", "p/left", "p/broke"]);
+    }
+
+    /// How long answers are, by endpoint and model: of those answered with tokens alone.
+    #[tokio::test]
+    async fn answers_sum_by_endpoint_and_model() {
+        let dir = crate::temp_dir();
+        let store = Store::open(&dir.join("journal.db")).await.unwrap();
+        let retention = Retention {
+            records: None,
+            bodies: Duration::ZERO,
+            body_limit: 0,
+        };
+        let (journal, writer) = store.journal(retention).unwrap();
+        let now = SystemTime::now();
+        let answers = [
+            ("/chat/completions", 200, Some(100)),
+            ("/chat/completions", 200, Some(300)),
+            ("/chat/completions", 502, Some(50)),
+            ("/chat/completions", 200, None),
+            ("/systemone", 200, Some(4)),
+        ];
+        for (endpoint, status, completion_tokens) in answers {
+            let record = Record {
+                endpoint: endpoint.into(),
+                status,
+                completion_tokens,
+                ..record(now, "m")
+            };
+            journal.record(record, Trail::default());
+        }
+        drop(journal);
+        writer.await;
+        let mut answers = store.answers(now - Duration::from_secs(1)).await.unwrap();
+        answers.sort();
+        let chats = ("/chat/completions".to_owned(), "m".to_owned(), 400, 2);
+        assert_eq!(answers, [chats, ("/systemone".into(), "m".into(), 4, 1)]);
     }
 }

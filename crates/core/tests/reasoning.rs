@@ -12,7 +12,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 
-use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, text};
+use common::{Setup, artificial_analysis, benchmark, chunks, json, own_tokens, serve, sse, text};
 
 /// The request bodies that the providers got, with the provider's name.
 type Seen = Arc<Mutex<Vec<(&'static str, Value)>>>;
@@ -108,19 +108,6 @@ fn replayed(seen: &Seen) -> Vec<(&'static str, Value)> {
     (seen.into_iter())
         .map(|(name, body)| (name, body["messages"][1]["reasoning_details"].clone()))
         .collect()
-}
-
-/// How many tokens slopfarm counts for a request of text: its texts and the names of its
-/// fields.
-fn own_tokens(value: &Value) -> u64 {
-    match value {
-        Value::String(text) => slopfarm_tokenizer::count(text),
-        Value::Array(items) => items.iter().map(own_tokens).sum(),
-        Value::Object(fields) => (fields.iter())
-            .map(|(name, value)| slopfarm_tokenizer::count(name) + own_tokens(value))
-            .sum(),
-        _ => 0,
-    }
 }
 
 #[tokio::test]

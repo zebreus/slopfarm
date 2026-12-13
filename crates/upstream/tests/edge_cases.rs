@@ -54,17 +54,20 @@ async fn silent_stream_stalls() {
     assert_eq!(chunks.len(), 2);
 }
 
+/// A keep-alive before the first event does not shorten the wait for it.
 #[tokio::test]
 async fn a_stream_may_take_the_timeout_to_start() {
     let client = connect(chat(post(|| async {
+        let alive = futures_util::stream::once(async { Ok(Bytes::from(": alive\n\n")) });
         let late = futures_util::stream::once(async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             Ok(Bytes::from(format!("data: {}\n\n", chunk("late"))))
         });
-        event_stream(late.chain(futures_util::stream::pending()))
+        event_stream(alive.chain(late).chain(futures_util::stream::pending()))
     })))
     .await;
-    // The headers come at once and the first chunk after 300 ms, then nothing.
+    // The headers and a keep-alive come at once, the first chunk after 300 ms, then
+    // nothing.
     let client = client.timeout(Duration::from_millis(500));
     let client = client.idle_timeout(Duration::from_millis(100));
     let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;

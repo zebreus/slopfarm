@@ -335,6 +335,13 @@ impl State {
         let now = SystemTime::now();
         let day = now - Duration::from_secs(24 * 60 * 60);
         let totals = self.store.totals(day).await?;
+        // Each of these waits for its first value at start, so they wait at once.
+        let (limits, directory, benchmarks, bodies) = tokio::join!(
+            self.limits.status(),
+            async { Some(self.directory.as_ref()?.status().await) },
+            async { Some(benchmarks_view(self.benchmarks.as_ref()?, now).await) },
+            self.bodies.usage(),
+        );
         Ok(Dashboard {
             setup: self.setup.clone(),
             day: Totals {
@@ -393,11 +400,7 @@ impl State {
                     waiting: b.waiting,
                 })
                 .collect(),
-            limits: self
-                .limits
-                .status()
-                .await
-                .into_iter()
+            limits: (limits.into_iter())
                 .map(|p| LimitsRow {
                     age: p.windows.as_ref().map(|(at, _)| secs(*at, now)),
                     error: p.error,
@@ -427,19 +430,13 @@ impl State {
                     provider: p.provider,
                 })
                 .collect(),
-            directory: match &self.directory {
-                Some(directory) => {
-                    let status = directory.status().await;
-                    Some(DirectoryView {
-                        providers: status.providers,
-                        models: status.models,
-                        priced: status.priced,
-                        age: status.fetched.map(|at| secs(at, now)),
-                        error: status.error,
-                    })
-                }
-                None => None,
-            },
+            directory: directory.map(|status| DirectoryView {
+                providers: status.providers,
+                models: status.models,
+                priced: status.priced,
+                age: status.fetched.map(|at| secs(at, now)),
+                error: status.error,
+            }),
             cooling: self
                 .limits
                 .cooldowns()
@@ -451,10 +448,7 @@ impl State {
                     reason: c.reason,
                 })
                 .collect(),
-            benchmarks: match &self.benchmarks {
-                Some(benchmarks) => Some(benchmarks_view(benchmarks, now).await),
-                None => None,
-            },
+            benchmarks,
             routing_models: {
                 let mut views = Vec::new();
                 for router in &self.routers {
@@ -478,14 +472,11 @@ impl State {
                     notes: d.notes,
                 })
                 .collect(),
-            bodies: {
-                let usage = self.bodies.usage().await;
-                BodiesView {
-                    requests: usage.requests,
-                    size: usage.size,
-                    stored: usage.stored,
-                    oldest_age_secs: usage.oldest.map(|at| secs(at, now)),
-                }
+            bodies: BodiesView {
+                requests: bodies.requests,
+                size: bodies.size,
+                stored: bodies.stored,
+                oldest_age_secs: bodies.oldest.map(|at| secs(at, now)),
             },
         })
     }
@@ -554,6 +545,7 @@ impl State {
                     endpoint: pool.endpoint.to_string(),
                     floor: pool.scoring.floor,
                     preference: pool.scoring.preference,
+                    most: pool.most,
                     tokens: pool.tokens,
                     candidates: pool.candidates.into_iter().map(|c| candidate_row(c, now)).collect(),
                 })

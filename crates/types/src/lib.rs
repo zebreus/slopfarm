@@ -1,11 +1,11 @@
-//! Wire types of the OpenAI-compatible HTTP API.
+//! Wire types of the OpenAI-compatible HTTP API, and of System One's decisions.
 //!
-//! The types follow the OpenAI API reference and are lossless: each object keeps the
-//! fields it does not know in `extra`, and each enumeration keeps the values it does
-//! not know in an `Other` variant. JSON that goes through these types serializes back
-//! to the same value, apart from `null` members, and required members that a provider
-//! left out, which get their defaults. So provider extensions pass through a gateway
-//! unchanged.
+//! The types follow the OpenAI API reference, and TypeSafe's for decisions, and are
+//! lossless: each object keeps the fields it does not know in `extra`, and each
+//! enumeration keeps the values it does not know in an `Other` variant. JSON that goes
+//! through these types serializes back to the same value, apart from `null` members, and
+//! required members that a provider left out, which get their defaults. So provider
+//! extensions pass through a gateway unchanged.
 
 /// A string enumeration that accepts values it does not know as `Other`.
 macro_rules! open_enum {

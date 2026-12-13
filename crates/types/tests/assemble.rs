@@ -148,12 +148,17 @@ fn text_completion_streams_keep_each_choice_and_its_logprobs_once() {
         }))
         .unwrap()
     };
+    // The first chunk names no answer and no model; a later one does.
+    let mut first = chunk(0, "Hel");
+    first.id.clear();
+    first.model.clear();
     let mut whole = None;
-    for piece in [chunk(0, "Hel"), chunk(1, "Bye"), chunk(0, "lo")] {
+    for piece in [first, chunk(1, "Bye"), chunk(0, "lo")] {
         CompletionRequest::accumulate(&mut whole, piece);
     }
+    let whole = whole.unwrap();
+    assert_eq!((whole.id.as_str(), whole.model.as_str()), ("c", "m"));
     let choices: Vec<_> = whole
-        .unwrap()
         .choices
         .into_iter()
         .map(|c| (c.text, c.logprobs.unwrap().tokens.unwrap()))
