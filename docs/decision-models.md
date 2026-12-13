@@ -280,8 +280,9 @@ The questions are slopfarm's own. In System One's shape, for example:
 ### The judge
 
 The judge (`[judge]`, `crates/core/src/judge.rs`) asks about answers, not requests: one
-`choice` question on the end of the user's last message and an answer of text alone, at
-most 10,000 characters each, as `{"user": ..., "assistant": ...}`:
+`choice` question on the last 10,000 characters of the user's last message and an answer
+of text alone, of one longer than 30,000 characters its first and last 15,000 with `[…]`
+between them, as `{"user": ..., "assistant": ...}`:
 
 ```json
 "verdict": {"type": "choice",

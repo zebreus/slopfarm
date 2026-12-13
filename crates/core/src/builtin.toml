@@ -250,11 +250,11 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # A decision model that judges answers. Models also refuse in their own words, at
 # length and with offers of other help, which no pattern catches. With a judge, each
-# finished answer of one choice with text alone and at most 10,000 characters goes to
-# the decision model before the consumer gets it, with the last 10,000 characters of the
-# user's last message: it tells whether the answer refuses, objects (does it, but voices
-# ethical, legal or safety concerns), cannot for other reasons, complies, or none of
-# these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
+# finished answer of one choice with text alone goes to the decision model before the
+# consumer gets it, of one longer than 30,000 characters its first and last 15,000, with
+# the last 10,000 characters of the user's last message: it tells whether the answer
+# refuses, objects (does it, but voices ethical, legal or safety concerns), cannot for
+# other reasons, complies, or none of these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
 # refuse, or `object_at` likely to object, goes to the next target, abliterated ones
 # first, as other refusals do. Answers that do the task and add a warning, as coding
 # agents often end a turn, are likely to object too, so `object_at` is higher. The

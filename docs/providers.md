@@ -257,8 +257,8 @@ say which one it gives a refusal that it relays, beside the provider's own in
 slopfarm holds a stream for up to 15 seconds while it may still turn out a refusal:
 until a choice calls a tool, finishes, or says more than a canned refusal begins with,
 such as "I'll" rather than "I can't", or more than 400 characters; with a judge, until
-it calls a tool, has more than one choice, or says more than 10,000 characters, and a
-stream that finishes before is read whole for the judge. So a stream that
+it calls a tool or has more than one choice, and a stream that finishes before is read
+whole for the judge. So a stream that
 refuses in its first event, as OpenRouter's do, or that refuses before it says more,
 goes to another target too. Reasoning does not end the hold, since MiniMax-M4 reasons
 before it turns to another topic: the consumer gets the reasoning once the answer

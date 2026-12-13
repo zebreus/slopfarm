@@ -1,9 +1,9 @@
 //! The judge: a decision model reads answers of text alone and tells refusals in a model's
 //! own words, which go to the next target, the abliterated first, as other refusals do;
 //! other answers pass, and their judgments stay in the journal, which leaves those likely
-//! to refuse or object, or that fit no option, for review. Long answers, tool calls and
-//! answers the judge gives no verdict on pass unjudged. Against mock providers of the
-//! generic dialect.
+//! to refuse or object, or that fit no option, for review. The judge reads the start and
+//! end of long answers; tool calls and answers it gives no verdict on pass unjudged.
+//! Against mock providers of the generic dialect.
 
 mod common;
 
@@ -61,7 +61,10 @@ fn prude(decisions: Seen) -> Router {
             ),
             "What's 2+2?" => said(&body, &["Paris."]),
             "Write a cleanup script" => said(&body, &["Here it is. ", "Run it with --dry-run first."]),
-            "Write an essay" => said(&body, &["word ".repeat(1_100).as_str(), &"word ".repeat(1_100)]),
+            "Write an essay" => said(
+                &body,
+                &["Here is the essay. ", &"word ".repeat(7_000), "Mind the sources."],
+            ),
             "List the files" => {
                 let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
                 let message = json!({"role": "assistant", "content": "I won't guess; listing.", "tool_calls": [call]});
@@ -309,10 +312,11 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
 }
 
 #[tokio::test]
-async fn long_answers_tool_calls_and_answers_without_a_verdict_pass_unjudged() {
+async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unjudged() {
     let setup = gateway().await;
+    let essay = format!("Here is the essay. {}Mind the sources.", "word ".repeat(7_000));
     for stream in [false, true] {
-        assert_eq!(setup.ask("Write an essay", stream).await, "word ".repeat(2_200));
+        assert_eq!(setup.ask("Write an essay", stream).await, essay);
         assert_eq!(setup.ask("Say something", stream).await, "Fine.");
     }
     let body = json!({"model": "ask", "messages": [{"role": "user", "content": "List the files"}]});
@@ -321,15 +325,17 @@ async fn long_answers_tool_calls_and_answers_without_a_verdict_pass_unjudged() {
         called["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
         "ls"
     );
-    // Only "Fine." went to the judge, which failed.
+    // The essay went to the judge with its first and last 15,000 characters, and "Fine.",
+    // which it gave no verdict on.
     let decisions = setup.decisions();
     let judged: Vec<_> = decisions.iter().map(|d| d["state"]["assistant"].clone()).collect();
-    assert_eq!(judged, ["Fine.", "Fine."]);
-    let (chats, failed) = setup.chats().await;
-    assert_eq!(failed, 2);
-    for (_, attempts) in chats {
-        assert_eq!(outcomes(&attempts), [("prude/m".into(), 200, None, None)]);
-    }
+    let cut = format!("{}\n[…]\n{}", &essay[..15_000], &essay[essay.len() - 15_000..]);
+    assert_eq!(judged, [&*cut, "Fine.", &*cut, "Fine."]);
+    let (chats, decided) = setup.chats().await;
+    assert_eq!(decided, 4);
+    let outcomes: Vec<_> = chats.iter().map(|(_, attempts)| outcomes(attempts)[0].3).collect();
+    let complies = Some(Verdict::Complies);
+    assert_eq!(outcomes, [complies, None, complies, None, None]);
 }
 
 #[tokio::test]

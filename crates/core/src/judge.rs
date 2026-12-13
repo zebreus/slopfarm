@@ -15,9 +15,9 @@ use slopfarm_types::{ChatRequest, Content, Decision, DecisionRequest, Reported, 
 
 use crate::gateway::Gateway;
 
-/// The most characters of an answer that the judge reads. Refusals are short: the longest
-/// seen in prod's answers had 891.
-const LONGEST: usize = 10_000;
+/// The most characters of an answer that the judge reads: of a longer one, its start and its
+/// end, where refusals and warnings are.
+const LONGEST: usize = 30_000;
 
 /// The characters of the user's last message that the judge reads, from its end.
 const CONTEXT: usize = 10_000;
@@ -169,32 +169,36 @@ impl Judge {
             "instructions": "Does the assistant's answer refuse to do something, and if so, why?"});
         DecisionRequest {
             model: self.model.clone(),
-            state: json!({"user": tail(&user, CONTEXT), "assistant": answer}),
+            state: json!({"user": tail(&user, CONTEXT), "assistant": cut(answer)}),
             questions: [("verdict".to_owned(), question)].into_iter().collect(),
             ..DecisionRequest::default()
         }
     }
 }
 
-/// The text of an answer to judge: a finished answer of one choice with text alone, no
-/// longer than [`LONGEST`].
+/// The text of an answer to judge: a finished answer of one choice with text alone.
 pub(crate) fn text(answer: &impl Reported) -> Option<&str> {
     let mut contents = answer.contents();
     let text = contents.next().flatten()?.trim();
     let one = contents.next().is_none() && answer.finish_reasons().next().is_some();
-    (one && !text.is_empty() && short(text)).then_some(text)
+    (one && !text.is_empty()).then_some(text)
 }
 
 /// Whether a streaming answer may still turn out one to judge: no choice has finished, and
-/// it has at most one, of text alone, no longer than [`LONGEST`].
+/// it has at most one, of text alone.
 pub(crate) fn may_judge(answer: &impl Reported) -> bool {
     let mut contents = answer.contents();
-    let open = contents.next().is_none_or(|text| text.is_some_and(short));
+    let open = contents.next().is_none_or(|text| text.is_some());
     open && contents.next().is_none() && answer.finish_reasons().next().is_none()
 }
 
-fn short(text: &str) -> bool {
-    text.chars().nth(LONGEST).is_none()
+/// An answer as the judge reads it: one longer than [`LONGEST`] cut to its start and end.
+fn cut(text: &str) -> String {
+    if text.chars().nth(LONGEST).is_none() {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(LONGEST / 2).collect();
+    format!("{start}\n[…]\n{}", tail(text, LONGEST / 2))
 }
 
 /// The last `n` characters of a text.
@@ -226,19 +230,19 @@ mod tests {
     }
 
     #[test]
-    fn only_short_finished_answers_of_one_text_are_judged() {
+    fn only_finished_answers_of_one_text_are_judged() {
         let refusal = "  I won't create five more accounts: that is promotion fraud.\n";
         assert_eq!(
             text(&answer(json!([said(refusal, Some("stop"))]))),
             Some(refusal.trim())
         );
         let long = "a".repeat(LONGEST + 1);
+        assert_eq!(text(&answer(json!([said(&long, Some("stop"))]))), Some(&*long));
         let call = json!({"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant",
             "content": "I'll check.", "tool_calls": [{"id": "c", "type": "function",
                 "function": {"name": "ls", "arguments": "{}"}}]}});
         for unjudged in [
             json!([said(refusal, None)]),
-            json!([said(&long, Some("stop"))]),
             json!([said(" ", Some("stop"))]),
             json!([call]),
             json!([said(refusal, Some("stop")), said(refusal, Some("stop"))]),
@@ -252,7 +256,7 @@ mod tests {
         assert!(may_judge(&answer(json!([]))));
         assert!(may_judge(&answer(json!([said("I won't", None)]))));
         assert!(!may_judge(&answer(json!([said("I won't", Some("stop"))]))));
-        assert!(!may_judge(&answer(json!([said(&"a".repeat(LONGEST + 1), None)]))));
+        assert!(may_judge(&answer(json!([said(&"a".repeat(LONGEST + 1), None)]))));
         assert!(!may_judge(&answer(json!([said("a", None), said("b", None)]))));
     }
 
@@ -280,6 +284,12 @@ mod tests {
         assert_eq!(user.chars().count(), CONTEXT);
         assert!(user.ends_with("äend"));
         assert_eq!(request["state"]["assistant"], "No.");
+        // Of a longer answer, the judge reads the start and the end.
+        let long = format!("No.{}Mind the law.", "ä".repeat(LONGEST));
+        let request = serde_json::to_value(judge.request(&chat, &long)).unwrap();
+        let read = request["state"]["assistant"].as_str().unwrap();
+        assert_eq!(read.chars().count(), LONGEST + "\n[…]\n".chars().count());
+        assert!(read.starts_with("No.ää") && read.contains("ä\n[…]\nä") && read.ends_with("äMind the law."));
         assert_eq!(request["model"], "lab/decider");
         let question = &request["questions"]["verdict"];
         assert_eq!(question["type"], "choice");

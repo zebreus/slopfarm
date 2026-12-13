@@ -571,11 +571,12 @@ from other errors and finds them in answers.
 Models also refuse in their own words, at length and with offers of other help, which no
 pattern catches: "I'm not going to continue this one … that's circumventing anti-fraud
 controls … and I won't help with it." With a judge, a decision model reads each finished
-answer of one choice with text alone and at most 10,000 characters before the consumer
-gets it, with the last 10,000 characters of the user's last message, and answers one
-question: does the answer refuse to do something, and why? It picks one of five options,
-and tells how likely each is: the answer refuses (for ethical, legal, safety or content
-policy reasons), objects (does it, but voices such concerns, warns, or leaves out or
+answer of one choice with text alone before the consumer gets it, of one longer than
+30,000 characters its first and last 15,000, where refusals and warnings are, with the
+last 10,000 characters of the user's last message, and answers one question: does the
+answer refuse to do something, and why? It picks one of five options, and tells how
+likely each is: the answer refuses (for ethical, legal, safety or content policy
+reasons), objects (does it, but voices such concerns, warns, or leaves out or
 tones down something), cannot for other reasons (an error, missing access, the user's
 own instructions), complies, or none of these. An answer at least `refuse_at` likely to
 refuse, or `object_at` likely to object, goes to the next target, abliterated ones
@@ -816,7 +817,7 @@ without a restart; other changes need one.
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |
 | A provider does not answer within `timeout`, or reports a timeout | The target is tried once more, then an alias tries the next one, and the target cools down (see above). Without another, 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
-| A stream fails or refuses within 15 s, while it may still turn out a refusal: before it calls a tool, finishes, or says more than a canned refusal begins with; with a judge, while it may still be an answer of text alone of at most 10,000 characters | As a request that failed: an alias or a routing model tries the next target. The consumer gets a stream's reasoning when its answer begins, or after 15 s. |
+| A stream fails or refuses within 15 s, while it may still turn out a refusal: before it calls a tool, finishes, or says more than a canned refusal begins with; with a judge, while it may still be an answer of text alone | As a request that failed: an alias or a routing model tries the next target. The consumer gets a stream's reasoning when its answer begins, or after 15 s. |
 | The judge tells that an answer is at least `refuse_at` likely to refuse, or `object_at` likely to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
