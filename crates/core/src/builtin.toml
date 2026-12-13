@@ -258,9 +258,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # dashboard keep every verdict. A stream is held while it may still be such an answer, up
 # to 15 seconds. The decision takes the path of any request, without a client: routing,
 # budgets and the journal count it. Without a verdict within 10 seconds, the answer
-# passes. Judging costs about 0.000003 USD an answer on Perplexity's Decider Flash.
+# passes. Perplexity's Decider judges for about 0.00001 USD an answer; Decider Flash
+# costs half, but takes more answers that refuse in part for objections.
 # [judge]
-# model = "openrouter/perplexity/pplx-decider-flash-v1.2"
+# model = "openrouter/perplexity/pplx-decider-v1.2"
 
 # models.dev's list of every provider's models with their prices (https://models.dev/),
 # mirrored for later use, such as to tell which providers serve a model and at what list

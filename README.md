@@ -582,11 +582,13 @@ by target for the last 7 days. A stream is held while it may still be such an an
 to 15 seconds, so short answers arrive whole. The decision takes the path of any request,
 without a client: routing, budgets, limits and the journal count it, and it may name a
 routing model or an alias. Without a verdict within 10 seconds, the answer passes.
-Perplexity's Decider Flash judges for about 0.000003 USD an answer.
+Perplexity's Decider judges for about 0.00001 USD an answer; Decider Flash costs half,
+but takes more answers that refuse in part for objections ([tried
+live](docs/decision-models.md#the-judge)).
 
 ```toml
 [judge]
-model = "openrouter/perplexity/pplx-decider-flash-v1.2"
+model = "openrouter/perplexity/pplx-decider-v1.2"
 ```
 
 Routing counts the tokens of a request as Claude Opus 5's tokenizer counts its texts,
