@@ -38,7 +38,7 @@ enum Answers {
     Canned,
     /// It answers with what begins like a canned refusal and is none.
     Apologizing,
-    /// Never: it reasons, then says nothing, as Muse Ember does.
+    /// Never: it says nothing, without reasoning, as Muse Ember does.
     Silent,
 }
 
@@ -103,7 +103,7 @@ fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -
                 &[("content", "Sorry, "), ("content", "the bug is on line 3.")],
                 "stop",
             ),
-            Answers::Silent => ending(&body, &[("reasoning_content", "Better not."), ("content", "")], "stop"),
+            Answers::Silent => ending(&body, &[("content", "")], "stop"),
         }
     };
     let list = move || async move { axum::Json(json!({"object": "list", "data": data})) };

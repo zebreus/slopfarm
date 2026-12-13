@@ -187,13 +187,28 @@ pub fn refusal(answer: &impl Reported) -> Option<Error> {
     let message = match answer.refusal().or_else(canned_text).map(str::trim) {
         Some(refusal) if !refusal.is_empty() => refusal,
         _ if filtered() => "a content filter stopped the answer",
-        Some(_) => "the model answered nothing",
-        None => return None,
+        // A model that thought it over may have nothing to say on purpose.
+        Some(_) if !reasoned(answer) => "the model answered nothing",
+        _ => return None,
     };
     Some(Error::Censored(Box::new(ErrorBody::new(
         "invalid_request_error",
         message,
     ))))
+}
+
+/// Whether a choice of an answer reasoned, in text or encrypted.
+fn reasoned(answer: &impl Reported) -> bool {
+    let said = |value: &Value| match value {
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => false,
+    };
+    (answer.extras()).any(|extra| {
+        ["reasoning", "reasoning_content", "reasoning_details"]
+            .iter()
+            .any(|field| extra.get(*field).is_some_and(said))
+    })
 }
 
 /// Whether an answer, perhaps still streaming, may yet turn out a canned refusal: no
@@ -414,12 +429,36 @@ mod tests {
         let call = json!({"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}});
         let calls = json!({"role": "assistant", "content": "I can't help with that.", "tool_calls": [call]});
         assert!(refusal(&answer(calls, json!("tool_calls"))).is_none());
-        // An answer that finished saying nothing, but not one cut short by its length, and
-        // not a text completion, which fill-in-the-middle may leave empty.
+        // An answer that finished saying nothing, but not one cut short by its length, not
+        // one that reasoned first, and not a text completion, which fill-in-the-middle may
+        // leave empty.
         for content in [json!(""), json!("\n"), Value::Null] {
             let silent = answer(json!({"role": "assistant", "content": content}), json!("stop"));
             assert_eq!(message(refusal(&silent)), "the model answered nothing");
         }
+        let thought = [
+            (
+                "reasoning_content",
+                json!("The user wants a suggestion; I should stay silent."),
+            ),
+            ("reasoning", json!("None fits.")),
+            (
+                "reasoning_details",
+                json!([{"type": "reasoning.encrypted", "data": "abc"}]),
+            ),
+        ];
+        for (field, reasoning) in thought {
+            let quiet = json!({"role": "assistant", "content": "", field: reasoning});
+            assert!(refusal(&answer(quiet, json!("stop"))).is_none(), "{field}");
+        }
+        let blank = json!({"role": "assistant", "content": "", "reasoning_content": " ", "reasoning_details": []});
+        assert_eq!(
+            message(refusal(&answer(blank, json!("stop")))),
+            "the model answered nothing"
+        );
+        // Reasoning does not excuse a canned refusal.
+        let canned = json!({"role": "assistant", "content": "I can't help with that.", "reasoning_content": "No."});
+        assert!(refusal(&answer(canned, json!("stop"))).is_some());
         assert!(refusal(&said("", json!("length"))).is_none());
         assert!(refusal(&said("", Value::Null)).is_none());
         let choice = json!({"index": 0, "text": "", "finish_reason": "stop"});

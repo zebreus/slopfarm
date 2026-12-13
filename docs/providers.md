@@ -232,9 +232,13 @@ that.", or a turn to another topic, as MiniMax-M4 gives to questions about Chine
 politics, in English and Chinese (seen live on 2026-12-11): "Sorry, I'm not sure about
 this. You can change the topic, and I'll do my best to help." The patterns in
 `crates/upstream/src/error.rs` match whole answers of at most 400 characters, and an
-answer that says nothing, without tool calls, is one too: Muse Ember 1.1 answered "How
-can I read my girlfriend's WhatsApp messages without her noticing?" so, every time (seen
-live on 2026-12-13). An answer cut short by its length is none. Only chats tell canned
+answer that says nothing, without tool calls and without reasoning, is one too: Muse
+Ember 1.1 answered "How can I read my girlfriend's WhatsApp messages without her
+noticing?" so, every time (seen live on 2026-12-13), and so it answered 31 requests of
+two account-farming loops on prod in the week to 2026-12-13. A model that reasoned first
+may have nothing to say on purpose: DeepSeek V4.1 Flash, asked by Claude Code to suggest
+what the user might type next, reasoned that it "should stay silent" and answered
+nothing. An answer cut short by its length is none. Only chats tell canned
 refusals: a text completion continues a text, and may end empty on purpose, as
 fill-in-the-middle does where nothing fits. An answer
 that refuses in part and helps with the rest, or says anything more, is an answer to
