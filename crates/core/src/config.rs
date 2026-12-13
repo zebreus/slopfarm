@@ -102,13 +102,20 @@ pub struct Config {
     pub judge: Option<Judge>,
 }
 
-/// The decision model that reads each short answer of text alone and tells whether it
-/// refuses; one that does goes to the next target, as other refusals do.
+/// The decision model that reads each answer of text alone and tells whether it refuses;
+/// one that likely does goes to the next target, as other refusals do.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Judge {
     /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
     pub model: String,
+    /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
+    #[serde(default = "refuse_at")]
+    pub refuse_at: f64,
+    /// How likely an answer must refuse or object for the dashboard to show it for review,
+    /// as it shows those that fit none of the options; 0.25 if not set.
+    #[serde(default = "review_at")]
+    pub review_at: f64,
 }
 
 /// Where models.dev's list comes from.
@@ -571,6 +578,14 @@ fn info() -> String {
     "info".into()
 }
 
+fn refuse_at() -> f64 {
+    0.5
+}
+
+fn review_at() -> f64 {
+    0.25
+}
+
 fn score_floor() -> f64 {
     29.0
 }
@@ -676,7 +691,11 @@ mod tests {
             (decisions.url.as_deref(), decisions.score_floor),
             (Some("https://www.decisionbench.lol/leaderboard.json"), 60.0)
         );
-        assert_eq!(examples.judge.unwrap().model, "openrouter/perplexity/pplx-decider-v1.2");
+        let judge = examples.judge.unwrap();
+        assert_eq!(
+            (judge.model.as_str(), judge.refuse_at, judge.review_at),
+            ("openrouter/perplexity/pplx-decider-v1.2", 0.5, 0.25)
+        );
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);
         assert_eq!(examples.budgets.clients["alice"].len(), 3);

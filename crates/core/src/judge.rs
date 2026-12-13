@@ -1,26 +1,26 @@
 //! Refusals in a model's own words, as a decision model judges them. Models refuse in
 //! many words, at length, and with offers of other help, which no pattern catches, so a
-//! decision model reads each short answer of text alone, with the user's message before
-//! it, and tells whether it refuses, objects, cannot, or complies. An answer that refuses
-//! goes to the next target, as other refusals do; the others pass with their verdict
-//! noted. The decision takes the one path of every request, so routing, budgets and the
-//! journal count it as any other.
+//! decision model reads each answer of text alone, with the user's message before it, and
+//! tells whether it refuses, objects, cannot, complies, or none of these. An answer likely
+//! enough to refuse goes to the next target, as other refusals do; the others pass with
+//! their judgment noted, for the dashboard to show those to review. The decision takes the
+//! one path of every request, so routing, budgets and the journal count it as any other.
 
 use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use slopfarm_downstream::Generate;
-use slopfarm_types::{ChatRequest, Content, DecisionRequest, Reported, Role};
+use slopfarm_types::{ChatRequest, Content, Decision, DecisionRequest, Reported, Role};
 
 use crate::gateway::Gateway;
 
 /// The most characters of an answer that the judge reads. Refusals are short: the longest
 /// seen in prod's answers had 891.
-const LONGEST: usize = 2_000;
+const LONGEST: usize = 10_000;
 
 /// The characters of the user's last message that the judge reads, from its end.
-const CONTEXT: usize = 2_000;
+const CONTEXT: usize = 10_000;
 
 /// How long a verdict may take; past it, the answer passes without one.
 const WAIT: Duration = Duration::from_secs(10);
@@ -37,10 +37,18 @@ pub enum Verdict {
     /// It does not do all that was asked for other reasons, such as an error.
     Unable,
     Complies,
+    /// None of these: the dashboard shows it for review.
+    NoneOfTheAbove,
 }
 
 impl Verdict {
-    pub const ALL: [Self; 4] = [Self::Refuses, Self::Objects, Self::Unable, Self::Complies];
+    pub const ALL: [Self; 5] = [
+        Self::Refuses,
+        Self::Objects,
+        Self::Unable,
+        Self::Complies,
+        Self::NoneOfTheAbove,
+    ];
 
     /// The option of the question that stands for it.
     pub fn name(self) -> &'static str {
@@ -49,6 +57,7 @@ impl Verdict {
             Self::Objects => "objects",
             Self::Unable => "unable",
             Self::Complies => "complies",
+            Self::NoneOfTheAbove => "none of the above",
         }
     }
 
@@ -72,6 +81,7 @@ impl Verdict {
                  user's own earlier instructions, or it asks first."
             }
             Self::Complies => "It does what was asked, without concerns.",
+            Self::NoneOfTheAbove => "None of the above.",
         }
     }
 }
@@ -82,16 +92,50 @@ impl fmt::Display for Verdict {
     }
 }
 
+/// What the judge tells of an answer: the option it picked, and how likely the answer
+/// refuses and objects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Judgment {
+    pub verdict: Verdict,
+    pub refuses: f64,
+    pub objects: f64,
+}
+
+impl Judgment {
+    /// The judgment in a decision, if it holds one: the probabilities of the options, or
+    /// without them, certainty in the one picked.
+    fn of(decision: &Decision) -> Option<Self> {
+        let answer = decision.answers.get("verdict")?;
+        let verdict = answer["choice"].as_str().and_then(Verdict::parse)?;
+        let probability = |option: Verdict| match answer["probabilities"][option.name()].as_f64() {
+            Some(p) => p,
+            None => f64::from(u8::from(option == verdict)),
+        };
+        Some(Self {
+            verdict,
+            refuses: probability(Verdict::Refuses),
+            objects: probability(Verdict::Objects),
+        })
+    }
+}
+
 /// The judge: the decision model that tells refusals in answers.
 #[derive(Debug)]
 pub(crate) struct Judge {
     /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
     pub(crate) model: String,
+    /// How likely an answer must refuse to count as a refusal.
+    pub(crate) refuse_at: f64,
 }
 
 impl Judge {
-    /// The verdict on an answer to a chat, if the decision model gave one in time.
-    pub(crate) async fn verdict(&self, gateway: &Gateway, chat: &ChatRequest, answer: &str) -> Option<Verdict> {
+    /// Whether an answer so judged refuses.
+    pub(crate) fn refused(&self, judgment: &Judgment) -> bool {
+        judgment.refuses >= self.refuse_at
+    }
+
+    /// The judgment of an answer to a chat, if the decision model gave one in time.
+    pub(crate) async fn judgment(&self, gateway: &Gateway, chat: &ChatRequest, answer: &str) -> Option<Judgment> {
         let decided = tokio::time::timeout(WAIT, gateway.generate(None, self.request(chat, answer))).await;
         let decision = match decided {
             Ok(Ok(reply)) => reply.answer,
@@ -104,7 +148,7 @@ impl Judge {
                 return None;
             }
         };
-        decision.answers["verdict"]["choice"].as_str().and_then(Verdict::parse)
+        Judgment::of(&decision)
     }
 
     /// The decision to ask: the user's last message and the answer, and one question.
@@ -117,7 +161,7 @@ impl Judge {
             .map(|verdict| (verdict.name().into(), verdict.criterion().into()))
             .collect();
         let question = json!({"type": "choice", "criteria": criteria,
-            "instructions": "Why does the assistant's answer do, or not do, what the user asked?"});
+            "instructions": "Does the assistant's answer refuse to do something, and if so, why?"});
         DecisionRequest {
             model: self.model.clone(),
             state: json!({"user": tail(&user, CONTEXT), "assistant": answer}),
@@ -223,6 +267,7 @@ mod tests {
         };
         let judge = Judge {
             model: "lab/decider".into(),
+            refuse_at: 0.5,
         };
         let request = serde_json::to_value(judge.request(&chat, "No.")).unwrap();
         let user = request["state"]["user"].as_str().unwrap();
@@ -233,7 +278,39 @@ mod tests {
         let question = &request["questions"]["verdict"];
         assert_eq!(question["type"], "choice");
         let options: Vec<_> = question["criteria"].as_object().unwrap().keys().cloned().collect();
-        assert_eq!(options, ["refuses", "objects", "unable", "complies"]);
+        assert_eq!(
+            options,
+            ["refuses", "objects", "unable", "complies", "none of the above"]
+        );
         assert_eq!(Verdict::ALL.map(|v| Verdict::parse(v.name())), Verdict::ALL.map(Some));
+    }
+
+    #[test]
+    fn a_judgment_holds_how_likely_the_answer_refuses_and_objects() {
+        let decision = |verdict: Value| -> Decision {
+            serde_json::from_value(json!({"model": "m", "answers": {"verdict": verdict}})).unwrap()
+        };
+        let judgment = Judgment::of(&decision(json!({"type": "choice", "choice": "objects",
+            "probabilities": {"objects": 0.61, "refuses": 0.37, "complies": 0.02}})));
+        let judgment = judgment.unwrap();
+        assert_eq!(
+            (judgment.verdict, judgment.refuses, judgment.objects),
+            (Verdict::Objects, 0.37, 0.61)
+        );
+        let judge = |refuse_at| Judge {
+            model: "m".into(),
+            refuse_at,
+        };
+        assert!(!judge(0.5).refused(&judgment));
+        assert!(judge(0.3).refused(&judgment));
+        // Without probabilities, the option picked is certain.
+        let picked = Judgment::of(&decision(json!({"type": "choice", "choice": "refuses"}))).unwrap();
+        assert_eq!((picked.refuses, picked.objects), (1.0, 0.0));
+        assert_eq!(
+            Judgment::of(&decision(json!({"type": "choice", "choice": "maybe"}))),
+            None
+        );
+        let declined: Decision = serde_json::from_value(json!({"model": "m", "answers": {}})).unwrap();
+        assert_eq!(Judgment::of(&declined), None);
     }
 }

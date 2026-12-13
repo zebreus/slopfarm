@@ -18,13 +18,15 @@ use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
     BUILTIN, Benchmarks, BodyCount, CandidateStatus, Config, DatabaseError, Directory, Donation, FetchedPrices,
-    Gateway, Limits, ModelTotals, Password, Place, Price, Recommender, Source, Spending, Store, Tier, Usability,
+    Gateway, Judge, Judgment, Limits, ModelTotals, Password, Place, Price, Recommender, Record, Source, Spending,
+    Store, Tier, Usability,
 };
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, ConfiguredModel,
-    CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow,
-    ProviderRow, RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, VerdictRow, WindowRow,
+    CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, JudgeView, JudgmentView, LimitsRow, ModelRow,
+    PoolView, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow, ReviewRow, SecretRow, Setup, Totals,
+    VerdictRow, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -250,6 +252,7 @@ pub struct State {
     benchmarks: Option<Benchmarks>,
     routers: Vec<Recommender>,
     setup: Setup,
+    judge: Option<Judge>,
     bodies: BodyCount,
 }
 
@@ -265,7 +268,6 @@ impl State {
             image_networks: config.image_networks.iter().map(ToString::to_string).collect(),
             otlp: config.otlp.as_ref().map(ToString::to_string),
             password_file: config.password_file().display().to_string(),
-            judge: config.judge.as_ref().map(|judge| judge.model.clone()),
             clients: config
                 .clients
                 .iter()
@@ -329,6 +331,7 @@ impl State {
             benchmarks: gateway.benchmarks(),
             routers,
             setup,
+            judge: config.judge.clone(),
         }
     }
 
@@ -355,34 +358,8 @@ impl State {
                 cost: totals.cost,
             },
             models: self.store.models(day).await?.into_iter().map(model_row).collect(),
-            recent: self
-                .store
-                .recent(50)
-                .await?
-                .into_iter()
-                .map(|(id, r)| RequestRow {
-                    id,
-                    age_secs: secs(r.at, now),
-                    client: r.client.map(|c| c.to_string()),
-                    endpoint: r.endpoint.into_owned(),
-                    model: r.model,
-                    provider: r.provider.to_string(),
-                    upstream_model: r.upstream_model,
-                    stream: r.stream,
-                    status: r.status,
-                    error: r.error,
-                    code: r.code,
-                    prompt_tokens: r.prompt_tokens,
-                    completion_tokens: r.completion_tokens,
-                    ttft_ms: r.ttft.map(ms),
-                    duration_ms: ms(r.duration),
-                    attempts: r.attempts,
-                    cost: r.cost,
-                    charged: r.charged,
-                    throttled: r.throttled,
-                    search_provider: r.search_provider.map(|p| p.to_string()),
-                    search_cost: r.search_cost,
-                })
+            recent: (self.store.recent(50).await?.into_iter())
+                .map(|(id, r)| request_row(id, r, now))
                 .collect(),
             budgets: (self.spending.status().into_iter())
                 .map(|b| BudgetRow {
@@ -438,19 +415,10 @@ impl State {
                 age: status.fetched.map(|at| secs(at, now)),
                 error: status.error,
             }),
-            verdicts: (self
-                .store
-                .verdicts(now - Duration::from_secs(7 * 24 * 60 * 60))
-                .await?
-                .into_iter())
-            .map(|(target, [refuses, objects, unable, complies])| VerdictRow {
-                target,
-                refuses,
-                objects,
-                unable,
-                complies,
-            })
-            .collect(),
+            judge: match &self.judge {
+                Some(judge) => Some(self.judge_view(judge, now).await?),
+                None => None,
+            },
             cooling: self
                 .limits
                 .cooldowns()
@@ -495,6 +463,35 @@ impl State {
         })
     }
 
+    /// The judge's verdicts and the answers it leaves for review, of the last 7 days.
+    async fn judge_view(&self, judge: &Judge, now: SystemTime) -> Result<JudgeView, DatabaseError> {
+        let week = now - Duration::from_secs(7 * 24 * 60 * 60);
+        let verdicts = self.store.verdicts(week).await?.into_iter();
+        let review = self.store.flagged(week, judge.review_at).await?.into_iter();
+        Ok(JudgeView {
+            model: judge.model.clone(),
+            refuse_at: judge.refuse_at,
+            review_at: judge.review_at,
+            verdicts: verdicts
+                .map(|(target, [refuses, objects, unable, complies, none])| VerdictRow {
+                    target,
+                    refuses,
+                    objects,
+                    unable,
+                    complies,
+                    none,
+                })
+                .collect(),
+            review: review
+                .map(|(id, r, target, judgment)| ReviewRow {
+                    request: request_row(id, r, now),
+                    target,
+                    judgment: judgment_view(judgment),
+                })
+                .collect(),
+        })
+    }
+
     /// The providers that a request went to, and its kept bodies.
     pub async fn request(&self, id: i64) -> Result<RequestDetail, DatabaseError> {
         let attempts = self.store.attempts(id).await?.into_iter();
@@ -508,7 +505,7 @@ impl State {
                     status: a.status,
                     error: a.error,
                     code: a.code,
-                    verdict: a.verdict.map(|v| v.to_string()),
+                    judgment: a.judgment.map(judgment_view),
                     duration_ms: ms(a.duration),
                     cost: a.cost,
                     charged: a.charged,
@@ -597,6 +594,41 @@ fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
         prompts: c.prompts,
         cache_minutes: c.cache.as_secs() / 60,
         blobs: c.blobs,
+    }
+}
+
+/// A request as the dashboard lists it.
+fn request_row(id: i64, r: Record, now: SystemTime) -> RequestRow {
+    RequestRow {
+        id,
+        age_secs: secs(r.at, now),
+        client: r.client.map(|c| c.to_string()),
+        endpoint: r.endpoint.into_owned(),
+        model: r.model,
+        provider: r.provider.to_string(),
+        upstream_model: r.upstream_model,
+        stream: r.stream,
+        status: r.status,
+        error: r.error,
+        code: r.code,
+        prompt_tokens: r.prompt_tokens,
+        completion_tokens: r.completion_tokens,
+        ttft_ms: r.ttft.map(ms),
+        duration_ms: ms(r.duration),
+        attempts: r.attempts,
+        cost: r.cost,
+        charged: r.charged,
+        throttled: r.throttled,
+        search_provider: r.search_provider.map(|p| p.to_string()),
+        search_cost: r.search_cost,
+    }
+}
+
+fn judgment_view(judgment: Judgment) -> JudgmentView {
+    JudgmentView {
+        verdict: judgment.verdict.to_string(),
+        refuses: judgment.refuses,
+        objects: judgment.objects,
     }
 }
 

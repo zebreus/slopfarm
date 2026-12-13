@@ -18,7 +18,7 @@ use crate::cost::Pricing;
 use crate::emulate::Piece;
 use crate::gateway::{Provider, Routed, upstream_error};
 use crate::journal::{Attempt, GONE, Journal, Record, Trail};
-use crate::judge::Verdict;
+use crate::judge::Judgment;
 use crate::metrics::Metrics;
 use crate::quota::Watching;
 use crate::tokens::in_own_tokens;
@@ -109,7 +109,7 @@ impl Ticket {
             status: 0,
             error: None,
             code: None,
-            verdict: None,
+            judgment: None,
             duration: Duration::ZERO,
             cost: None,
             charged: None,
@@ -135,10 +135,10 @@ impl Ticket {
         self.trace.searched(started, result.map(|(provider, _)| &**provider));
     }
 
-    /// Notes the judge's verdict on the answer of the attempt in progress.
-    pub(crate) fn judged(&mut self, verdict: Verdict) {
+    /// Notes the judge's judgment of the answer of the attempt in progress.
+    pub(crate) fn judged(&mut self, judgment: Judgment) {
         if let Some(attempt) = self.trail.attempts.last_mut() {
-            attempt.verdict = Some(verdict);
+            attempt.judgment = Some(judgment);
         }
     }
 

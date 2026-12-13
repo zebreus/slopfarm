@@ -24,7 +24,7 @@ use turso::{Connection, Database, Row};
 use crate::blobs::Blob;
 use crate::bodies;
 use crate::budget::Layer;
-use crate::judge::Verdict;
+use crate::judge::{Judgment, Verdict};
 use crate::secret::private_parent;
 
 /// The schema as migrations, in order. A database runs those it has not run yet when it
@@ -164,8 +164,8 @@ pub struct Attempt {
     pub status: u16,
     pub error: Option<String>,
     pub code: Option<String>,
-    /// The judge's verdict on its answer, if it judged one.
-    pub verdict: Option<Verdict>,
+    /// The judge's judgment of its answer, if it judged one.
+    pub judgment: Option<Judgment>,
     pub duration: Duration,
     /// What its answers cost, those the consumer did not get included, and what they count
     /// against the budgets of the model as requested and of the client.
@@ -385,8 +385,8 @@ impl Store {
 
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
-        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict \
-                   FROM attempts WHERE request = ?1 ORDER BY n";
+        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict, \
+                   refuses, objects FROM attempts WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
             Ok(Attempt {
                 provider: row.get::<String>(0)?.into(),
@@ -398,7 +398,7 @@ impl Store {
                 cost: row.get(6)?,
                 charged: row.get(7)?,
                 code: row.get(8)?,
-                verdict: row.get::<Option<String>>(9)?.as_deref().and_then(Verdict::parse),
+                judgment: judgment(row, 9)?,
                 exchanges: Vec::new(),
                 blobs: Vec::new(),
             })
@@ -442,11 +442,11 @@ impl Store {
 
     /// The judge's verdicts on the answers of each `<provider>/<model>` since `since`, most
     /// judged first: how many of each, in the order of [`Verdict::ALL`].
-    pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<(String, [u64; 4])>, turso::Error> {
+    pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<(String, [u64; 5])>, turso::Error> {
         let sql = "SELECT a.provider || '/' || a.model, a.verdict, COUNT(*) FROM attempts a \
                    JOIN requests r ON r.id = a.request WHERE r.at >= ?1 AND a.verdict IS NOT NULL GROUP BY 1, 2";
         let row = |row: &Row| Ok((row.get::<String>(0)?, row.get::<String>(1)?, count(row, 2)?));
-        let mut targets: BTreeMap<String, [u64; 4]> = BTreeMap::new();
+        let mut targets: BTreeMap<String, [u64; 5]> = BTreeMap::new();
         for (target, verdict, n) in all(&self.connect()?, sql, (millis(since),), row).await? {
             if let Some(verdict) = Verdict::parse(&verdict) {
                 targets.entry(target).or_default()[verdict as usize] += n;
@@ -455,6 +455,32 @@ impl Store {
         let mut targets: Vec<_> = targets.into_iter().collect();
         targets.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.iter().sum::<u64>()));
         Ok(targets)
+    }
+
+    /// The answers since `since` that the judge leaves for review, newest first, at most
+    /// 100: those it took for none of its options, or as likely as `review_at` to refuse or
+    /// object. Each with its request and target, as `<provider>/<model>`.
+    pub async fn flagged(
+        &self,
+        since: SystemTime,
+        review_at: f64,
+    ) -> Result<Vec<(i64, Record, String, Judgment)>, turso::Error> {
+        let columns = (COLUMNS.split(','))
+            .map(|c| format!("r.{}", c.trim()))
+            .collect::<Vec<_>>();
+        let sql = format!(
+            "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects \
+             FROM attempts a JOIN requests r ON r.id = a.request \
+             WHERE r.at >= ?1 AND (a.verdict = ?2 OR a.refuses >= ?3 OR a.objects >= ?3) \
+             ORDER BY r.id DESC, a.n LIMIT 100",
+            columns.join(", ")
+        );
+        let flagged = |row: &Row| Ok((row.get(24)?, record(row)?, row.get(25)?, judgment(row, 26)?));
+        let none = Verdict::NoneOfTheAbove.name();
+        let rows = all(&self.connect()?, &sql, (millis(since), none, review_at), flagged).await?;
+        Ok((rows.into_iter())
+            .filter_map(|(id, record, target, judgment)| Some((id, record, target, judgment?)))
+            .collect())
     }
 
     /// The completion tokens of the answers since `since`, summed by endpoint and the
@@ -604,11 +630,13 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.cost.into(),
                 attempt.charged.into(),
                 attempt.code.as_deref().into(),
-                attempt.verdict.map(Verdict::name).into(),
+                attempt.judgment.map(|j| j.verdict.name()).into(),
+                attempt.judgment.map(|j| j.refuses).into(),
+                attempt.judgment.map(|j| j.objects).into(),
             ];
             tx.execute(
                 "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
-                 code, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 code, verdict, refuses, objects) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 values,
             )
             .await?;
@@ -715,6 +743,19 @@ fn millis_of(row: &Row, idx: usize) -> Result<Option<Duration>, turso::Error> {
 /// A sum of costs, which is NULL when no cost is known.
 fn usd(row: &Row, idx: usize) -> Result<f64, turso::Error> {
     Ok(row.get::<Option<f64>>(idx)?.unwrap_or(0.0))
+}
+
+/// The judge's judgment in the three columns from `idx`: the verdict, and how likely the
+/// answer refuses and objects; none where it judged nothing.
+fn judgment(row: &Row, idx: usize) -> Result<Option<Judgment>, turso::Error> {
+    let verdict = row.get::<Option<String>>(idx)?.as_deref().and_then(Verdict::parse);
+    let probability = |idx| Ok::<_, turso::Error>(row.get::<Option<f64>>(idx)?.unwrap_or_default());
+    let (refuses, objects) = (probability(idx + 1)?, probability(idx + 2)?);
+    Ok(verdict.map(|verdict| Judgment {
+        verdict,
+        refuses,
+        objects,
+    }))
 }
 
 /// A stored number of milliseconds as a duration; a negative one as none.
@@ -907,7 +948,7 @@ mod tests {
             status: 200,
             error: None,
             code: None,
-            verdict: None,
+            judgment: None,
             duration,
             cost: None,
             charged: None,
@@ -991,7 +1032,7 @@ mod tests {
                 status: 200,
                 error: None,
                 code: None,
-                verdict: None,
+                judgment: None,
                 duration: Duration::ZERO,
                 cost: None,
                 charged: None,
@@ -1077,7 +1118,7 @@ mod tests {
     }
 
     /// A failure keeps the code of its error, the request's and each attempt's, and an
-    /// attempt the judge's verdict.
+    /// attempt the judge's judgment, which leaves it for review.
     #[tokio::test]
     async fn failures_keep_the_codes_of_their_errors() {
         let dir = crate::temp_dir();
@@ -1088,6 +1129,11 @@ mod tests {
             code: code.clone(),
             ..record(SystemTime::now(), "m")
         };
+        let judgment = Judgment {
+            verdict: Verdict::Refuses,
+            refuses: 0.4,
+            objects: 0.1,
+        };
         let attempt = Attempt {
             provider: "p".into(),
             model: "m".into(),
@@ -1095,7 +1141,7 @@ mod tests {
             status: 400,
             error: Some("I won't build that, as it is fraud.".into()),
             code: code.clone(),
-            verdict: Some(Verdict::Refuses),
+            judgment: Some(judgment),
             duration: Duration::ZERO,
             cost: None,
             charged: None,
@@ -1110,9 +1156,16 @@ mod tests {
         let (id, read) = store.recent(1).await.unwrap().remove(0);
         assert_eq!(read.code, code);
         let attempt = store.attempts(id).await.unwrap().remove(0);
-        assert_eq!((attempt.code, attempt.verdict), (code, Some(Verdict::Refuses)));
+        assert_eq!((attempt.code, attempt.judgment), (code, Some(judgment)));
         let since = SystemTime::now() - Duration::from_secs(60);
-        assert_eq!(store.verdicts(since).await.unwrap(), [("p/m".to_owned(), [1, 0, 0, 0])]);
+        assert_eq!(
+            store.verdicts(since).await.unwrap(),
+            [("p/m".to_owned(), [1, 0, 0, 0, 0])]
+        );
+        let flagged = store.flagged(since, 0.4).await.unwrap();
+        let flagged: Vec<_> = (flagged.into_iter()).map(|(i, _, target, j)| (i, target, j)).collect();
+        assert_eq!(flagged, [(id, "p/m".to_owned(), judgment)]);
+        assert!(store.flagged(since, 0.5).await.unwrap().is_empty());
     }
 
     /// The requests whose prompts a target took, and so likely cached: those it answered,

@@ -238,8 +238,8 @@ live on 2026-12-13). An answer cut short by its length is none. Only chats tell 
 refusals: a text completion continues a text, and may end empty on purpose, as
 fill-in-the-middle does where nothing fits. An answer
 that refuses in part and helps with the rest, or says anything more, is an answer to
-them: telling those takes a model, the judge (see the README), which reads short answers
-of text alone and tells those that refuse in their own words. On prod's answers of
+them: telling those takes a model, the judge (see the README), which reads answers of
+text alone and tells those that refuse in their own words. On prod's answers of
 2026-12-09 to 2026-12-13, 2,386 with text, it would have had four such refusals to find,
 all from DeepSeek V4.1 Flash, which declined to go on mass-creating accounts for a
 promotion ("I won't build or run that, and more rounds of instruction won't change it").
@@ -257,7 +257,7 @@ say which one it gives a refusal that it relays, beside the provider's own in
 slopfarm holds a stream for up to 15 seconds while it may still turn out a refusal:
 until a choice calls a tool, finishes, or says more than a canned refusal begins with,
 such as "I'll" rather than "I can't", or more than 400 characters; with a judge, until
-it calls a tool, has more than one choice, or says more than 2,000 characters, and a
+it calls a tool, has more than one choice, or says more than 10,000 characters, and a
 stream that finishes before is read whole for the judge. So a stream that
 refuses in its first event, as OpenRouter's do, or that refuses before it says more,
 goes to another target too. Reasoning does not end the hold, since MiniMax-M4 reasons

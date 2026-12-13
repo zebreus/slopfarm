@@ -31,7 +31,7 @@ use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoni
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images;
 use crate::journal::{GONE, Journal, Record, Store};
-use crate::judge::{self, Judge, Verdict};
+use crate::judge::{self, Judge};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
@@ -378,6 +378,7 @@ impl Gateway {
             prices,
             judge: (config.judge.as_ref()).map(|judge| Judge {
                 model: judge.model.clone(),
+                refuse_at: judge.refuse_at,
             }),
         };
         if let Some(judge) = &gateway.judge
@@ -1459,14 +1460,14 @@ impl Gateway {
             }
             return Err(upstream_error(error));
         }
-        // An answer to judge waits for its verdict; one that refuses fails as other
+        // An answer to judge waits for its judgment; one that refuses fails as other
         // refusals do.
         if let (Some(judge), [Produced::Whole(answer)], Some(chat)) = (&self.judge, &mut copies[..], request.chat())
             && let Some(text) = judge::text(answer)
-            && let Some(verdict) = judge.verdict(self, chat, text).await
+            && let Some(judgment) = judge.judgment(self, chat, text).await
         {
-            ticket.judged(verdict);
-            if verdict == Verdict::Refuses {
+            ticket.judged(judgment);
+            if judge.refused(&judgment) {
                 let refusal = ErrorBody::new("invalid_request_error", text);
                 if let Some(usage) = answer.usage_mut() {
                     ticket.lose(usage);

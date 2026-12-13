@@ -22,8 +22,8 @@ pub struct Dashboard {
     pub directory: Option<DirectoryView>,
     /// The targets that cool down after failing.
     pub cooling: Vec<CoolingRow>,
-    /// The judge's verdicts of the last 7 days by target, most judged first.
-    pub verdicts: Vec<VerdictRow>,
+    /// The judge, if one is configured.
+    pub judge: Option<JudgeView>,
     /// The benchmarks of Artificial Analysis, if it is configured.
     pub benchmarks: Option<BenchmarksView>,
     /// The routing models that some provider names, if the benchmarks are configured.
@@ -59,8 +59,6 @@ pub struct Setup {
     pub otlp: Option<String>,
     /// The file with the password of the dashboard.
     pub password_file: String,
-    /// The decision model that tells refusals in answers, if one is configured.
-    pub judge: Option<String>,
 }
 
 /// What models cost, in USD per million tokens.
@@ -235,6 +233,20 @@ pub struct CandidateRow {
     pub blobs: usize,
 }
 
+/// The decision model that tells refusals in answers, and what it told.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JudgeView {
+    pub model: String,
+    /// How likely an answer must refuse to count as a refusal.
+    pub refuse_at: f64,
+    /// How likely an answer must refuse or object to be left for review.
+    pub review_at: f64,
+    /// Its verdicts of the last 7 days by target, most judged first.
+    pub verdicts: Vec<VerdictRow>,
+    /// The answers of the last 7 days that it leaves for review, newest first.
+    pub review: Vec<ReviewRow>,
+}
+
 /// How often the judge gave each verdict on a target's answers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerdictRow {
@@ -244,6 +256,26 @@ pub struct VerdictRow {
     pub objects: u64,
     pub unable: u64,
     pub complies: u64,
+    pub none: u64,
+}
+
+/// What the judge told of an answer: the option it picked, and how likely the answer
+/// refuses and objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JudgmentView {
+    pub verdict: String,
+    pub refuses: f64,
+    pub objects: f64,
+}
+
+/// An answer that the judge leaves for review.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRow {
+    /// The request it answered.
+    pub request: RequestRow,
+    /// The `<provider>/<model>` that answered.
+    pub target: String,
+    pub judgment: JudgmentView,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -447,8 +479,8 @@ pub struct AttemptRow {
     pub status: u16,
     pub error: Option<String>,
     pub code: Option<String>,
-    /// The judge's verdict on its answer, such as `objects`, if it judged one.
-    pub verdict: Option<String>,
+    /// The judge's judgment of its answer, if it judged one.
+    pub judgment: Option<JudgmentView>,
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,

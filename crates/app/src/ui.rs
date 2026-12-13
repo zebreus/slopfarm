@@ -7,8 +7,8 @@ use dioxus::prelude::*;
 
 use crate::api::{
     self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow, Dashboard,
-    DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow, RecommendedView,
-    RequestRow, SecretRow, Setup, Totals, VerdictRow,
+    DirectoryView, DonationRow, FetchedRow, JudgeView, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow,
+    RecommendedView, RequestRow, ReviewRow, SecretRow, Setup, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -77,7 +77,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         fetched,
         directory,
         cooling,
-        verdicts,
+        judge,
         benchmarks,
         routing_models,
         hidden,
@@ -101,9 +101,6 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             for view in routing_models {
                 RoutingModel { key: "{view.name}", view }
             }
-            if let Some(model) = setup.judge.clone() {
-                Judge { model, verdicts }
-            }
             if !budgets.is_empty() {
                 Budgets { budgets }
             }
@@ -124,6 +121,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
                 Clients { clients: setup.clients.clone() }
             }
             Requests { recent, bodies, keep_bodies: setup.keep_bodies, body_limit_mb: setup.body_limit_mb }
+            if let Some(judge) = judge {
+                Judge { judge }
+            }
         }
         footer {
             div { class: "wrap",
@@ -569,22 +569,33 @@ fn Benchmarks(view: BenchmarksView) -> Element {
     }
 }
 
-/// The decision model that tells refusals in answers, and its verdicts by target.
+/// The decision model that tells refusals in answers: its verdicts by target, and the
+/// answers it leaves for review.
 #[component]
-fn Judge(model: String, verdicts: Vec<VerdictRow>) -> Element {
+fn Judge(judge: JudgeView) -> Element {
+    let JudgeView {
+        model,
+        refuse_at,
+        review_at,
+        verdicts,
+        review,
+    } = judge;
     let (verdicts, more) = use_more(verdicts);
+    let (review, more_review) = use_more(review);
+    // The answer whose request is open: its request and target.
+    let open = use_signal(|| None::<(i64, String)>);
     rsx! {
         section { class: "card",
             h2 { "Judge" }
             p { class: "muted",
                 code { "{model}" }
-                " reads each finished answer of one choice with text alone and at most 2,000 characters, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, or comply? "
-                "One that refuses goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
+                " reads each finished answer of one choice with text alone and at most 10,000 characters, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, comply, or none of these? "
+                "One at least {refuse_at} likely to refuse goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
                 "The judge's decisions are requests of their own, without a client. Verdicts of the last 7 days:"
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Target" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } } }
+                    thead { tr { th { "Target" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } th { class: "num", "None of the above" } } }
                     tbody {
                         for v in verdicts {
                             tr { key: "{v.target}",
@@ -593,12 +604,53 @@ fn Judge(model: String, verdicts: Vec<VerdictRow>) -> Element {
                                 td { class: "num", "{v.objects}" }
                                 td { class: "num", "{v.unable}" }
                                 td { class: "num", "{v.complies}" }
+                                td { class: "num", "{v.none}" }
                             }
                         }
                     }
                 }
             }
             {more}
+            h3 { "For review" }
+            p { class: "muted",
+                "The answers of the last 7 days at least {review_at} likely to refuse or object, and those that fit none of the options, newest first. Click one for its request and bodies."
+            }
+            if review.is_empty() {
+                p { class: "muted", "None." }
+            } else {
+                div { class: "scroll",
+                    table {
+                        thead { tr { th { "Age" } th { "Client" } th { "Target" } th { "Verdict" } th { class: "num", "Refuses" } th { class: "num", "Objects" } } }
+                        tbody {
+                            for f in review {
+                                Flagged { key: "{f.request.id}-{f.target}", f, open }
+                            }
+                        }
+                    }
+                }
+            }
+            {more_review}
+        }
+    }
+}
+
+/// An answer that the judge leaves for review, with its request when open.
+#[component]
+fn Flagged(f: ReviewRow, open: Signal<Option<(i64, String)>>) -> Element {
+    let key = (f.request.id, f.target.clone());
+    let shown = open() == Some(key.clone());
+    let j = &f.judgment;
+    rsx! {
+        tr { class: if shown { "row open" } else { "row" }, onclick: move |_| open.set((!shown).then(|| key.clone())),
+            td { class: "muted", "{age(f.request.age_secs)}" }
+            td { "{f.request.client.as_deref().unwrap_or(\"–\")}" }
+            td { code { "{f.target}" } }
+            td { span { class: "chip", "{j.verdict}" } }
+            td { class: "num", "{j.refuses:.2}" }
+            td { class: "num", "{j.objects:.2}" }
+        }
+        if shown {
+            tr { class: "detail", td { colspan: "6", Trail { r: f.request.clone() } } }
         }
     }
 }
@@ -1112,9 +1164,9 @@ fn Trail(r: RequestRow) -> Element {
                         td { {a.effort.unwrap_or_default()} }
                         td {
                             Status { status: a.status, code: a.code, error: a.error }
-                            if let Some(verdict) = a.verdict {
+                            if let Some(j) = a.judgment {
                                 " "
-                                span { class: "chip", title: "the judge's verdict on the answer", "{verdict}" }
+                                span { class: "chip", title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}", "{j.verdict}" }
                             }
                         }
                         td { class: "num", "{millis(a.duration_ms)}" }

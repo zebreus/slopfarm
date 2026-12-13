@@ -250,18 +250,23 @@ base_url = "http://127.0.0.1:11434/v1"
 
 # A decision model that judges answers. Models also refuse in their own words, at
 # length and with offers of other help, which no pattern catches. With a judge, each
-# finished answer of one choice with text alone and at most 2,000 characters goes to the
-# decision model before the consumer gets it, with the end of the user's last message: it
-# tells whether the answer refuses, objects (does it, but voices ethical, legal or safety
-# concerns), cannot for other reasons, or complies. An answer that refuses goes to the
-# next target, abliterated ones first, as other refusals do; the journal and the
-# dashboard keep every verdict. A stream is held while it may still be such an answer, up
-# to 15 seconds. The decision takes the path of any request, without a client: routing,
-# budgets and the journal count it. Without a verdict within 10 seconds, the answer
-# passes. Perplexity's Decider judges for about 0.00001 USD an answer; Decider Flash
-# costs half, but takes more answers that refuse in part for objections.
+# finished answer of one choice with text alone and at most 10,000 characters goes to
+# the decision model before the consumer gets it, with the last 10,000 characters of the
+# user's last message: it tells whether the answer refuses, objects (does it, but voices
+# ethical, legal or safety concerns), cannot for other reasons, complies, or none of
+# these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
+# refuse goes to the next target, abliterated ones first, as other refusals do. The
+# dashboard counts the verdicts, and lists for review the answers at least `review_at`
+# likely to refuse or object, and those that fit none of the options. A stream is held
+# while it may still be such an answer, up to 15 seconds. The decision takes the path of
+# any request, without a client: routing, budgets and the journal count it. Without a
+# verdict within 10 seconds, the answer passes. Perplexity's Decider judges for about
+# 0.00001 USD a short answer; Decider Flash costs half, but takes more answers that
+# refuse in part for objections. A `refuse_at` above 1 only watches.
 # [judge]
 # model = "openrouter/perplexity/pplx-decider-v1.2"
+# refuse_at = 0.5   # default
+# review_at = 0.25  # default
 
 # models.dev's list of every provider's models with their prices (https://models.dev/),
 # mirrored for later use, such as to tell which providers serve a model and at what list

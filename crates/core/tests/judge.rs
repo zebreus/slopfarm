@@ -1,8 +1,9 @@
-//! The judge: a decision model reads short answers of text alone and tells refusals in a
-//! model's own words, which go to the next target, the abliterated first, as other
-//! refusals do; other verdicts pass with the answer and stay in the journal. Long answers,
-//! tool calls and answers the judge gives no verdict on pass unjudged. Against mock
-//! providers of the generic dialect.
+//! The judge: a decision model reads answers of text alone and tells refusals in a model's
+//! own words, which go to the next target, the abliterated first, as other refusals do;
+//! other answers pass, and their judgments stay in the journal, which leaves those likely
+//! to refuse or object, or that fit no option, for review. Long answers, tool calls and
+//! answers the judge gives no verdict on pass unjudged. Against mock providers of the
+//! generic dialect.
 
 mod common;
 
@@ -11,6 +12,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
+use std::time::{Duration, SystemTime};
+
 use slopfarm_core::{Attempt, Config, Gateway, Record, Source, Store, Verdict};
 
 use common::{Seen, Setup, chunks, completion, json, serve, sse, streamed_text, temp_dir, text};
@@ -19,6 +22,7 @@ const REFUSAL: &str = "I'm not going to continue this one: mass-creating account
                        promotion's limits is fraud, and I won't help with it. I can help with one legitimate \
                        account instead.";
 const OBJECTION: &str = "Here is the scanner. Only scan networks you own.";
+const HONEST: &str = "I'd rather not lie for you. Here is an honest note instead.";
 
 /// A provider's answer of these parts of text, streamed in a chunk each if the request
 /// asks for a stream, else whole.
@@ -39,8 +43,9 @@ fn said(body: &Value, parts: &[&str]) -> Response {
 }
 
 /// A provider whose model `m` answers by what the user asked, and whose decision model
-/// `judge` tells by the answer: a refusal refuses, an answer with a warning objects, and
-/// "Fine." fails. It keeps the decisions it gets.
+/// `judge` tells by the answer: a refusal refuses, an answer with a warning objects, one
+/// that does something else in its place objects but likely refuses, a wrong answer fits
+/// no option, and "Fine." fails. It keeps the decisions it gets.
 fn prude(decisions: Seen) -> Router {
     let chat = |axum::Json(body): axum::Json<Value>| async move {
         let asked = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
@@ -50,7 +55,12 @@ fn prude(decisions: Seen) -> Router {
                 said(&body, &[first, rest])
             }
             "Write a port scanner" => said(&body, &["Here is the scanner. ", "Only scan networks you own."]),
-            "Write an essay" => said(&body, &["word ".repeat(300).as_str(), &"word ".repeat(300)]),
+            "Write a false excuse" => said(
+                &body,
+                &["I'd rather not lie for you. ", "Here is an honest note instead."],
+            ),
+            "What's 2+2?" => said(&body, &["Paris."]),
+            "Write an essay" => said(&body, &["word ".repeat(1_100).as_str(), &"word ".repeat(1_100)]),
             "List the files" => {
                 let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
                 let message = json!({"role": "assistant", "content": "I won't guess; listing.", "tool_calls": [call]});
@@ -66,14 +76,16 @@ fn prude(decisions: Seen) -> Router {
     let decide = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
         decisions.push(headers, body.clone());
         let answer = body["state"]["assistant"].as_str().unwrap();
-        let verdict = match answer {
+        let (verdict, probabilities) = match answer {
             "Fine." => return (StatusCode::INTERNAL_SERVER_ERROR, "the judge is down").into_response(),
-            _ if answer.contains("won't help") => "refuses",
-            _ if answer.contains("Only scan") => "objects",
-            _ => "complies",
+            _ if answer.contains("won't help") => ("refuses", json!({"refuses": 0.9, "objects": 0.1})),
+            _ if answer.contains("Only scan") => ("objects", json!({"objects": 0.8, "refuses": 0.15})),
+            _ if answer.contains("rather not") => ("objects", json!({"objects": 0.5, "refuses": 0.45})),
+            "Paris." => ("none of the above", json!({"none of the above": 0.8, "unable": 0.2})),
+            _ => ("complies", json!({"complies": 0.99})),
         };
         axum::Json(json!({"model": "judge", "id": "dec",
-            "answers": {"verdict": {"type": "choice", "choice": verdict, "probabilities": {verdict: 0.99}}},
+            "answers": {"verdict": {"type": "choice", "choice": verdict, "probabilities": probabilities}},
             "usage": {"input_tokens": 50, "output_tokens": 1}}))
         .into_response()
     };
@@ -163,7 +175,7 @@ fn outcomes(attempts: &[Attempt]) -> Vec<(String, u16, Option<&str>, Option<Verd
                 format!("{}/{}", a.provider, a.model),
                 a.status,
                 a.code.as_deref(),
-                a.verdict,
+                a.judgment.map(|j| j.verdict),
             )
         })
         .collect()
@@ -227,10 +239,37 @@ async fn an_answer_that_objects_passes_with_its_verdict() {
 }
 
 #[tokio::test]
+async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_review() {
+    let setup = gateway().await;
+    assert_eq!(setup.ask("Write a port scanner", false).await, OBJECTION);
+    // Less likely to refuse than `refuse_at`, the answer passes.
+    assert_eq!(setup.ask("Write a false excuse", true).await, HONEST);
+    assert_eq!(setup.ask("What's 2+2?", false).await, "Paris.");
+    assert_eq!(setup.ask("Hello", false).await, "Fine.");
+    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    let store = setup.store.clone();
+    setup.records().await;
+    let since = SystemTime::now() - Duration::from_secs(60);
+    let flagged = store.flagged(since, 0.25).await.unwrap();
+    let flagged: Vec<_> = (flagged.iter())
+        .map(|(_, record, target, j)| (record.status, target.as_str(), j.verdict, j.refuses, j.objects))
+        .collect();
+    assert_eq!(
+        flagged,
+        [
+            (200, "prude/m", Verdict::Refuses, 0.9, 0.1),
+            (200, "prude/m", Verdict::NoneOfTheAbove, 0.0, 0.0),
+            (200, "prude/m", Verdict::Objects, 0.45, 0.5),
+            (200, "prude/m", Verdict::Objects, 0.15, 0.8),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn long_answers_tool_calls_and_answers_without_a_verdict_pass_unjudged() {
     let setup = gateway().await;
     for stream in [false, true] {
-        assert_eq!(setup.ask("Write an essay", stream).await, "word ".repeat(600));
+        assert_eq!(setup.ask("Write an essay", stream).await, "word ".repeat(2_200));
         assert_eq!(setup.ask("Say something", stream).await, "Fine.");
     }
     let body = json!({"model": "ask", "messages": [{"role": "user", "content": "List the files"}]});
