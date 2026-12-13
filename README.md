@@ -720,10 +720,13 @@ it cached, unless the model cannot answer. Where several have that start, the pi
 among them. So a conversation keeps its model while its start is cached, whatever the
 model costs, and requests from any client that start the same, such as the conversations
 of an agent with one system prompt and set of tools, go to the same model and read that
-start from the cache. The load moves between models and accounts at a pick, and the cost
-decides only there. An agent's compaction that rewrites a conversation, as opencode's
-and Pi's do, keeps the model while its system prompt is cached; opencode's summary
-request repeats the conversation, and Hermes keeps its first exchange. Models past a
+start from the cache. A prompt less than half as long as the longest that its cached start
+began there counts as a new one and gets a pick: after an agent's compaction rewrote a
+conversation, as opencode's and Pi's do, or a new conversation of an agent whose earlier
+one grew long. So a conversation that went to a model only because another failed or
+refused, such as to an abliterated one, gets a fair pick at its next compaction. The load
+moves between models and accounts at a pick, and the cost decides only there. opencode's
+summary request repeats the conversation, and Hermes keeps its first exchange. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are
 skipped like the targets of an alias. A request goes only to the models that can serve
 it with what slopfarm emulates, even where another has its start cached: one with

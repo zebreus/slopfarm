@@ -644,6 +644,65 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
     assert!(journaled == [vec![None, max()], vec![max()]] || journaled == [vec![max(), None], vec![None]]);
 }
 
+/// A conversation keeps the model that answered it, but once an agent compacted it, it
+/// is routed afresh: a prompt far shorter than those that its start began goes where a
+/// pick sends it, not to the model that has that start cached.
+#[tokio::test]
+async fn a_compacted_conversation_is_routed_afresh() {
+    // Kimi is far better and cheaper; MiniMax-M4 answers only when Kimi cannot.
+    let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 70.0, 1.0, (1.0, 5.0));
+    let minimax = benchmark("MiniMax-M4", "minimax-m4", 30.0, 9.0, (9.0, 40.0));
+    let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
+    let seen = Seen::default();
+    let mock = seen.clone();
+    // Kimi says that the first prompt is too long for it, which a shorter one may not be,
+    // so it does not cool down.
+    let chat = move |axum::Json(body): axum::Json<Value>| async move {
+        let mut seen = mock.lock().unwrap();
+        seen.push(("plain", body.clone()));
+        match seen.len() {
+            1 => {
+                let error = json!({"error": {"message": "This endpoint's maximum context length is 8192 tokens.", "code": 400}});
+                (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
+            }
+            _ => answer(&body, json!({})),
+        }
+    };
+    let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}, {"id": "minimax-m4"}]});
+    let provider = Router::new()
+        .route("/v1/models", get(move || async move { axum::Json(models) }))
+        .route("/v1/chat/completions", post(chat));
+    let config = format!(
+        r#"{aa}
+        [providers.plain]
+        base_url = "{}"
+        models = {{ "kimi-k3.1-pro" = {{ context = 1_048_576 }}, "minimax-m4" = {{ context = 1_000_000 }} }}
+        "#,
+        serve(provider).await,
+    );
+    let setup = Setup::new(seen, dir, &config).await;
+    let conversation = |messages: &[(&str, String)]| {
+        let mut body = ask("agent", None);
+        let system = body["messages"][0].take();
+        let messages = messages
+            .iter()
+            .map(|(role, content)| json!({"role": role, "content": content}));
+        body["messages"] = std::iter::once(system).chain(messages).collect();
+        body
+    };
+    let long = "Read this file. ".repeat(4_000);
+    let turns = [
+        conversation(&[("user", long.clone())]),
+        conversation(&[("user", long), ("assistant", "Read.".into()), ("user", "And?".into())]),
+        conversation(&[("user", "Summary: we read a file.".into())]),
+    ];
+    for turn in &turns {
+        assert_eq!(setup.post(None, turn).await.status(), StatusCode::OK);
+    }
+    let models: Vec<_> = got(&setup.mock).into_iter().map(|(_, model, _)| model).collect();
+    assert_eq!(models, ["kimi-k3.1-pro", "minimax-m4", "minimax-m4", "kimi-k3.1-pro"]);
+}
+
 /// Requests that start the same, such as the conversations of an agent with one system
 /// prompt, go where a provider has that start cached, from whichever client.
 #[tokio::test]

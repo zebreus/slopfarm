@@ -8,8 +8,10 @@
 //! what they report about their caches counts, as both are often wrong. Other accounts of
 //! a provider share the cache only for some models. The routing models send a request
 //! where the longest start of it is cached, so that requests that start the same, such as
-//! the turns of a conversation, share the cache. slopfarm keeps this in memory, as routing
-//! must not wait for the journal, and reads it back from the journal at start.
+//! the turns of a conversation, share the cache; but not where that start began prompts
+//! more than twice as long, as an agent's conversation did before the agent compacted it:
+//! such a request is routed afresh. slopfarm keeps this in memory, as routing must not wait
+//! for the journal, and reads it back from the journal at start.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
@@ -93,6 +95,8 @@ struct Cached {
     at: SystemTime,
     /// Whether a later prompt went on from it.
     continued: bool,
+    /// How many tokens the longest prompt that had it took, while it stayed cached.
+    longest: u64,
 }
 
 impl Prefixes {
@@ -150,23 +154,27 @@ impl Prefixes {
             let entry = (cached.entry(start.hash)).or_insert(Cached {
                 at: now,
                 continued: false,
+                longest: 0,
             });
             entry.at = now;
             entry.continued |= start != last;
+            entry.longest = entry.longest.max(last.tokens);
         }
     }
 
-    /// How many tokens of a prompt with these starts a target likely has cached: those
-    /// of the longest start of it that it has.
+    /// How many tokens of a prompt with these starts a target likely has cached for it:
+    /// those of the longest start of it that it has, unless that start began prompts more
+    /// than twice as long, as a conversation did before an agent compacted it.
     pub(crate) fn cached(&self, target: &str, starts: &[Start], now: SystemTime) -> u64 {
         let targets = lock(&self.starts);
-        let Some(cached) = targets.get(target) else {
+        let (Some(cached), Some(prompt)) = (targets.get(target), starts.last()) else {
             return 0;
         };
         let life = self.life(target);
         (starts.iter().rev())
-            .find(|start| cached.get(&start.hash).is_some_and(|c| fresh(c, now, life)))
-            .map_or(0, |start| start.tokens)
+            .find_map(|start| Some((start, cached.get(&start.hash).filter(|c| fresh(c, now, life))?)))
+            .filter(|(_, c)| 2 * prompt.tokens >= c.longest)
+            .map_or(0, |(start, _)| start.tokens)
     }
 
     /// How many prompts each target likely has cached that no later one went on from.
@@ -240,6 +248,34 @@ mod tests {
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 2);
         prefixes.note("go/glm", &[short, system], t0 + 2 * LIFE);
         assert_eq!(prefixes.prompts(t0 + 2 * LIFE).get("go/kimi"), None, "dropped");
+    }
+
+    #[test]
+    fn a_start_of_prompts_more_than_twice_as_long_counts_for_none() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let start = |hash, tokens| Start { hash, tokens };
+        let (system, long, longer) = (start(1, 10_000), start(2, 60_000), start(3, 61_000));
+        let prefixes = Prefixes::default();
+        prefixes.note("go/kimi", &[system, long], t0);
+        prefixes.note("go/kimi", &[system, long, longer], t0);
+        // The next turn, and a prompt that keeps half of the conversation.
+        assert_eq!(
+            prefixes.cached("go/kimi", &[system, long, longer, start(4, 62_000)], t0),
+            61_000
+        );
+        assert_eq!(prefixes.cached("go/kimi", &[system, start(5, 30_500)], t0), 10_000);
+        // A summary of the conversation in its place, and a new one with the same system
+        // prompt.
+        assert_eq!(
+            prefixes.cached("go/kimi", &[system, start(6, 25_000)], t0),
+            0,
+            "compacted"
+        );
+        assert_eq!(prefixes.cached("go/kimi", &[system, start(7, 10_100)], t0), 0, "new");
+        // Once the long prompts left the cache, the start counts again.
+        let later = t0 + LIFE;
+        prefixes.note("go/kimi", &[system, start(8, 12_000)], later);
+        assert_eq!(prefixes.cached("go/kimi", &[system, start(9, 11_000)], later), 10_000);
     }
 
     #[test]
