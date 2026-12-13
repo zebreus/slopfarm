@@ -24,7 +24,7 @@ use slopfarm_core::{
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, ConfiguredModel,
     CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow,
-    ProviderRow, RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, WindowRow,
+    ProviderRow, RecommendedView, RequestDetail, RequestRow, SecretRow, Setup, Totals, VerdictRow, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -265,6 +265,7 @@ impl State {
             image_networks: config.image_networks.iter().map(ToString::to_string).collect(),
             otlp: config.otlp.as_ref().map(ToString::to_string),
             password_file: config.password_file().display().to_string(),
+            judge: config.judge.as_ref().map(|judge| judge.model.clone()),
             clients: config
                 .clients
                 .iter()
@@ -437,6 +438,19 @@ impl State {
                 age: status.fetched.map(|at| secs(at, now)),
                 error: status.error,
             }),
+            verdicts: (self
+                .store
+                .verdicts(now - Duration::from_secs(7 * 24 * 60 * 60))
+                .await?
+                .into_iter())
+            .map(|(target, [refuses, objects, unable, complies])| VerdictRow {
+                target,
+                refuses,
+                objects,
+                unable,
+                complies,
+            })
+            .collect(),
             cooling: self
                 .limits
                 .cooldowns()
@@ -494,6 +508,7 @@ impl State {
                     status: a.status,
                     error: a.error,
                     code: a.code,
+                    verdict: a.verdict.map(|v| v.to_string()),
                     duration_ms: ms(a.duration),
                     cost: a.cost,
                     charged: a.charged,

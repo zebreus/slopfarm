@@ -12,7 +12,9 @@ use serde_json::json;
 use slopfarm_downstream::{
     Answer, Deliver, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored, seconds,
 };
-use slopfarm_types::{ChatRequest, Decision, DecisionRequest, Model, ModelList, ReasoningEffort, Reported, Streamed};
+use slopfarm_types::{
+    ChatRequest, Decision, DecisionRequest, ErrorBody, Model, ModelList, ReasoningEffort, Reported, Streamed,
+};
 use slopfarm_upstream::{
     Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window, Wire,
 };
@@ -29,6 +31,7 @@ use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoni
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images;
 use crate::journal::{GONE, Journal, Record, Store};
+use crate::judge::{self, Judge, Verdict};
 use crate::lists::Lists;
 use crate::meter::{Metered, Ticket};
 use crate::metrics::Metrics;
@@ -75,6 +78,8 @@ pub struct Gateway {
     routers: Vec<Recommender>,
     /// models.dev's list, if it is configured.
     directory: Option<Directory>,
+    /// The decision model that tells refusals in answers, if it is configured.
+    judge: Option<Judge>,
 }
 
 /// The clients by API key.
@@ -371,7 +376,17 @@ impl Gateway {
             routers,
             directory,
             prices,
+            judge: (config.judge.as_ref()).map(|judge| Judge {
+                model: judge.model.clone(),
+            }),
         };
+        if let Some(judge) = &gateway.judge
+            && gateway.router(&judge.model).is_none()
+            && gateway.route(&judge.model).is_err()
+        {
+            let message = format!("[judge] names the model {:?}, which no provider serves", judge.model);
+            return Err(ConfigError::Invalid(message).into());
+        }
         gateway.fetch().await;
         Ok(gateway)
     }
@@ -813,19 +828,21 @@ pub(crate) enum Produced<E: Streamed> {
 /// the stream, and slopfarm's keep-alives with it.
 const BEGIN: Duration = Duration::from_secs(15);
 
-/// Sends a request to a provider, again with a new key where it rejects the one it had.
+/// Sends a request to a provider, again with a new key where it rejects the one it had;
+/// a stream is held while it may still be an answer to judge, if `judged`.
 async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
     stream: bool,
     tape: Option<&Tape>,
+    judged: bool,
 ) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let mut used = provider.client.get();
     loop {
         let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
             true => match client.stream(request).await {
-                Ok(chunks) => started::<E>(chunks).await,
+                Ok(chunks) => started::<E>(chunks, judged).await,
                 Err(error) => Err(error),
             },
             false => {
@@ -840,10 +857,14 @@ async fn call<E: Emulate>(
     }
 }
 
-/// The stream once its answer can no longer be a refusal, or [`BEGIN`] passed, or what it
-/// failed with before. A stream that refuses is read whole, so that it fails as an answer
-/// that refuses does, and what it cost counts.
-async fn started<E: Streamed>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E>, slopfarm_upstream::Error> {
+/// The stream once its answer can no longer be a refusal, nor one to judge if `judged`, or
+/// [`BEGIN`] passed, or what it failed with before. A stream that refuses, or that is to
+/// be judged, is read whole, so that it fails as an answer that refuses does, and what it
+/// cost counts.
+async fn started<E: Streamed>(
+    mut chunks: Chunks<E::Chunk>,
+    judged: bool,
+) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let deadline = tokio::time::Instant::now() + BEGIN;
     let (mut held, mut answer) = (Vec::new(), None);
     while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
@@ -851,14 +872,14 @@ async fn started<E: Streamed>(mut chunks: Chunks<E::Chunk>) -> Result<Produced<E
         E::accumulate(&mut answer, chunk.clone());
         held.push(chunk);
         let so_far = answer.as_ref().expect("a chunk came");
-        if slopfarm_upstream::refusal(so_far).is_some() {
+        if slopfarm_upstream::refusal(so_far).is_some() || judged && judge::text(so_far).is_some() {
             let rest: Vec<_> = chunks.filter_map(|chunk| async { chunk.ok() }).collect().await;
             for chunk in rest {
                 E::accumulate(&mut answer, chunk);
             }
             return Ok(Produced::Whole(answer.expect("a chunk came")));
         }
-        if !slopfarm_upstream::may_refuse(so_far) {
+        if !slopfarm_upstream::may_refuse(so_far) && !(judged && judge::may_judge(so_far)) {
             break;
         }
     }
@@ -1374,9 +1395,11 @@ impl Gateway {
                 self.blobs.take_foreign(chat, &name);
             }
         }
+        // An answer of one copy to a chat may be one to judge.
+        let judged = self.judge.is_some() && plan.copies <= 1 && request.chat().is_some();
         let target = match &mut adapted {
             Some(adapted) => adapted,
-            None => request,
+            None => &mut *request,
         };
         let tape = start(ticket);
         let tape = tape.as_ref();
@@ -1396,11 +1419,11 @@ impl Gateway {
                 if let Some(seed) = copy.seed_mut() {
                     *seed = seed.wrapping_add(i.into());
                 }
-                async move { call(provider, &mut copy, upstream_streams, tape).await }
+                async move { call(provider, &mut copy, upstream_streams, tape, false).await }
             }))
             .await
         } else {
-            vec![call(provider, target, upstream_streams, tape).await]
+            vec![call(provider, target, upstream_streams, tape, judged).await]
         };
         // A consumer that wants the answer whole gets streams read whole, so that they fail
         // and refuse as whole answers do.
@@ -1418,7 +1441,7 @@ impl Gateway {
             }
         };
         let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
-        let copies: Vec<_> = copies.into_iter().flatten().collect();
+        let mut copies: Vec<_> = copies.into_iter().flatten().collect();
         // A copy that failed fails them all, and so does one that refused in its answer,
         // which comes whole: read so above, or by `started`. The copies that answered whole
         // are paid for. Streams end unread, and the provider may bill them too.
@@ -1435,6 +1458,21 @@ impl Gateway {
                 }
             }
             return Err(upstream_error(error));
+        }
+        // An answer to judge waits for its verdict; one that refuses fails as other
+        // refusals do.
+        if let (Some(judge), [Produced::Whole(answer)], Some(chat)) = (&self.judge, &mut copies[..], request.chat())
+            && let Some(text) = judge::text(answer)
+            && let Some(verdict) = judge.verdict(self, chat, text).await
+        {
+            ticket.judged(verdict);
+            if verdict == Verdict::Refuses {
+                let refusal = ErrorBody::new("invalid_request_error", text);
+                if let Some(usage) = answer.usage_mut() {
+                    ticket.lose(usage);
+                }
+                return Err(upstream_error(slopfarm_upstream::Error::Censored(Box::new(refusal))));
+            }
         }
         let mut copies = copies.into_iter();
         let produced = if plan.copies <= 1 {

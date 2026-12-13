@@ -98,6 +98,17 @@ pub struct Config {
     /// DecisionBench's scores of decision models, which the routing models' decisions go
     /// by, if it is configured.
     pub decision_bench: Option<DecisionBench>,
+    /// The decision model that tells refusals in answers, if it is configured.
+    pub judge: Option<Judge>,
+}
+
+/// The decision model that reads each short answer of text alone and tells whether it
+/// refuses; one that does goes to the next target, as other refusals do.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Judge {
+    /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
+    pub model: String,
 }
 
 /// Where models.dev's list comes from.
@@ -664,6 +675,10 @@ mod tests {
         assert_eq!(
             (decisions.url.as_deref(), decisions.score_floor),
             (Some("https://www.decisionbench.lol/leaderboard.json"), 60.0)
+        );
+        assert_eq!(
+            examples.judge.unwrap().model,
+            "openrouter/perplexity/pplx-decider-flash-v1.2"
         );
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);

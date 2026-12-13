@@ -248,6 +248,20 @@ base_url = "http://127.0.0.1:11434/v1"
 # url = "https://www.decisionbench.lol/leaderboard.json"  # default
 # score_floor = 60  # default: 60
 
+# A decision model that judges answers. Models also refuse in their own words, at
+# length and with offers of other help, which no pattern catches. With a judge, each
+# finished answer of one choice with text alone and at most 2,000 characters goes to the
+# decision model before the consumer gets it, with the end of the user's last message: it
+# tells whether the answer refuses, objects (does it, but voices ethical, legal or safety
+# concerns), cannot for other reasons, or complies. An answer that refuses goes to the
+# next target, abliterated ones first, as other refusals do; the journal and the
+# dashboard keep every verdict. A stream is held while it may still be such an answer, up
+# to 15 seconds. The decision takes the path of any request, without a client: routing,
+# budgets and the journal count it. Without a verdict within 10 seconds, the answer
+# passes. Judging costs about 0.000003 USD an answer on Perplexity's Decider Flash.
+# [judge]
+# model = "openrouter/perplexity/pplx-decider-flash-v1.2"
+
 # models.dev's list of every provider's models with their prices (https://models.dev/),
 # mirrored for later use, such as to tell which providers serve a model and at what list
 # price; nothing routes by it yet. The dashboard shows how much it lists. It is fetched

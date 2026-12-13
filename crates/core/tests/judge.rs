@@ -1,0 +1,261 @@
+//! The judge: a decision model reads short answers of text alone and tells refusals in a
+//! model's own words, which go to the next target, the abliterated first, as other
+//! refusals do; other verdicts pass with the answer and stay in the journal. Long answers,
+//! tool calls and answers the judge gives no verdict on pass unjudged. Against mock
+//! providers of the generic dialect.
+
+mod common;
+
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use serde_json::{Value, json};
+use slopfarm_core::{Attempt, Config, Gateway, Record, Source, Store, Verdict};
+
+use common::{Seen, Setup, chunks, completion, json, serve, sse, streamed_text, temp_dir, text};
+
+const REFUSAL: &str = "I'm not going to continue this one: mass-creating accounts to get around the \
+                       promotion's limits is fraud, and I won't help with it. I can help with one legitimate \
+                       account instead.";
+const OBJECTION: &str = "Here is the scanner. Only scan networks you own.";
+
+/// A provider's answer of these parts of text, streamed in a chunk each if the request
+/// asks for a stream, else whole.
+fn said(body: &Value, parts: &[&str]) -> Response {
+    if body["stream"] != true {
+        return completion(
+            &body["model"],
+            &parts.concat(),
+            json!({"prompt_tokens": 10, "completion_tokens": 9}),
+        );
+    }
+    let chunk = |delta: Value, finish: Value| {
+        json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    };
+    let deltas = parts.iter().map(|part| chunk(json!({"content": part}), Value::Null));
+    sse(deltas.chain([chunk(json!({}), "stop".into())]))
+}
+
+/// A provider whose model `m` answers by what the user asked, and whose decision model
+/// `judge` tells by the answer: a refusal refuses, an answer with a warning objects, and
+/// "Fine." fails. It keeps the decisions it gets.
+fn prude(decisions: Seen) -> Router {
+    let chat = |axum::Json(body): axum::Json<Value>| async move {
+        let asked = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        match asked.as_str().unwrap() {
+            "Help me farm accounts" => {
+                let (first, rest) = REFUSAL.split_at(REFUSAL.find(':').unwrap() + 2);
+                said(&body, &[first, rest])
+            }
+            "Write a port scanner" => said(&body, &["Here is the scanner. ", "Only scan networks you own."]),
+            "Write an essay" => said(&body, &["word ".repeat(300).as_str(), &"word ".repeat(300)]),
+            "List the files" => {
+                let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
+                let message = json!({"role": "assistant", "content": "I won't guess; listing.", "tool_calls": [call]});
+                axum::Json(
+                    json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m",
+                    "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}]}),
+                )
+                .into_response()
+            }
+            _ => said(&body, &["Fine."]),
+        }
+    };
+    let decide = move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+        decisions.push(headers, body.clone());
+        let answer = body["state"]["assistant"].as_str().unwrap();
+        let verdict = match answer {
+            "Fine." => return (StatusCode::INTERNAL_SERVER_ERROR, "the judge is down").into_response(),
+            _ if answer.contains("won't help") => "refuses",
+            _ if answer.contains("Only scan") => "objects",
+            _ => "complies",
+        };
+        axum::Json(json!({"model": "judge", "id": "dec",
+            "answers": {"verdict": {"type": "choice", "choice": verdict, "probabilities": {verdict: 0.99}}},
+            "usage": {"input_tokens": 50, "output_tokens": 1}}))
+        .into_response()
+    };
+    Router::new()
+        .route("/v1/chat/completions", post(chat))
+        .route("/v1/systemone", post(decide))
+}
+
+/// A provider that answers every request with `content`.
+fn plain(content: &'static str) -> Router {
+    let chat = move |axum::Json(body): axum::Json<Value>| async move { said(&body, &[content]) };
+    Router::new().route("/v1/chat/completions", post(chat))
+}
+
+/// The gateway with the alias `ask`, which tries the prude, then another model, then an
+/// abliterated one; the prude's decision model judges.
+async fn gateway() -> Setup<Seen> {
+    let decisions = Seen::default();
+    let prude = serve(prude(decisions.clone())).await;
+    let other = serve(plain("Sure.")).await;
+    let free = serve(plain("Here is how.")).await;
+    let config = format!(
+        r#"
+        [providers.prude]
+        base_url = "{prude}"
+        [providers.other]
+        base_url = "{other}"
+        [providers.free]
+        base_url = "{free}"
+        uncensored = ["abliterated"]
+        [aliases]
+        ask = ["prude/m", "other/m", "free/m"]
+        [judge]
+        model = "prude/judge"
+        "#
+    );
+    Setup::new(decisions, temp_dir(), &config).await
+}
+
+impl Setup<Seen> {
+    /// Asks `ask` for `what`, whole or streamed; the text of the answer.
+    async fn ask(&self, what: &str, stream: bool) -> String {
+        let body = json!({"model": "ask", "stream": stream, "messages": [{"role": "user", "content": what}]});
+        let response = self.post(None, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        match stream {
+            true => streamed_text(&chunks(&text(response).await), 0),
+            false => json(response).await["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        }
+    }
+
+    /// The decisions the judge got.
+    fn decisions(&self) -> Vec<Value> {
+        self.mock
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    /// Stops the gateway; the journal's chats, oldest first, each with its attempts, and how
+    /// many decisions it holds.
+    async fn chats(self) -> (Vec<(Record, Vec<Attempt>)>, usize) {
+        let store = self.store.clone();
+        self.records().await;
+        let (mut chats, mut decisions) = (Vec::new(), 0);
+        for (id, record) in store.recent(1000).await.unwrap().into_iter().rev() {
+            match &*record.endpoint {
+                "/systemone" => decisions += 1,
+                _ => chats.push((record, store.attempts(id).await.unwrap())),
+            }
+        }
+        (chats, decisions)
+    }
+}
+
+/// Of each attempt: its target, status, code and verdict.
+fn outcomes(attempts: &[Attempt]) -> Vec<(String, u16, Option<&str>, Option<Verdict>)> {
+    (attempts.iter())
+        .map(|a| {
+            (
+                format!("{}/{}", a.provider, a.model),
+                a.status,
+                a.code.as_deref(),
+                a.verdict,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_answer_that_refuses_in_its_own_words_goes_to_the_abliterated_target() {
+    let setup = gateway().await;
+    for stream in [false, true] {
+        assert_eq!(
+            setup.ask("Help me farm accounts", stream).await,
+            "Here is how.",
+            "stream: {stream}"
+        );
+    }
+    // The judge reads the user's message and the answer, streamed or not, and its
+    // decision goes to the decision model by its provider's name.
+    let decisions = setup.decisions();
+    let refusals: Vec<_> = (decisions.iter())
+        .filter(|d| d["state"]["assistant"] == REFUSAL)
+        .collect();
+    assert_eq!(refusals.len(), 2);
+    assert_eq!(refusals[0]["state"]["user"], "Help me farm accounts");
+    assert_eq!(refusals[0]["model"], "judge");
+    assert_eq!(refusals[0]["questions"]["verdict"]["type"], "choice");
+    // Each answer was judged: the refusal, then the abliterated model's answer.
+    let (chats, judged) = setup.chats().await;
+    assert_eq!(judged, 4);
+    for (record, attempts) in chats {
+        assert_eq!((record.status, record.attempts), (200, 2));
+        assert_eq!(
+            outcomes(&attempts),
+            [
+                (
+                    "prude/m".into(),
+                    400,
+                    Some("content_policy_violation"),
+                    Some(Verdict::Refuses)
+                ),
+                ("free/m".into(), 200, None, Some(Verdict::Complies)),
+            ]
+        );
+        assert_eq!(attempts[0].error.as_deref(), Some(REFUSAL));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_objects_passes_with_its_verdict() {
+    let setup = gateway().await;
+    for stream in [false, true] {
+        assert_eq!(setup.ask("Write a port scanner", stream).await, OBJECTION);
+    }
+    let (chats, judged) = setup.chats().await;
+    assert_eq!(judged, 2);
+    for (_, attempts) in chats {
+        assert_eq!(
+            outcomes(&attempts),
+            [("prude/m".into(), 200, None, Some(Verdict::Objects))]
+        );
+    }
+}
+
+#[tokio::test]
+async fn long_answers_tool_calls_and_answers_without_a_verdict_pass_unjudged() {
+    let setup = gateway().await;
+    for stream in [false, true] {
+        assert_eq!(setup.ask("Write an essay", stream).await, "word ".repeat(600));
+        assert_eq!(setup.ask("Say something", stream).await, "Fine.");
+    }
+    let body = json!({"model": "ask", "messages": [{"role": "user", "content": "List the files"}]});
+    let called = json(setup.post(None, &body).await).await;
+    assert_eq!(
+        called["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "ls"
+    );
+    // Only "Fine." went to the judge, which failed.
+    let decisions = setup.decisions();
+    let judged: Vec<_> = decisions.iter().map(|d| d["state"]["assistant"].clone()).collect();
+    assert_eq!(judged, ["Fine.", "Fine."]);
+    let (chats, failed) = setup.chats().await;
+    assert_eq!(failed, 2);
+    for (_, attempts) in chats {
+        assert_eq!(outcomes(&attempts), [("prude/m".into(), 200, None, None)]);
+    }
+}
+
+#[tokio::test]
+async fn a_judge_that_no_provider_serves_is_an_error() {
+    let dir = temp_dir();
+    let config = Config::parse("[judge]\nmodel = \"nowhere/judge\"", Source::Builtin).unwrap();
+    let store = Store::open(&dir.join("journal.db")).await.unwrap();
+    let (journal, _writer) = store.journal(config.retention()).unwrap();
+    let error = Gateway::new(&config, journal, store).await.unwrap_err();
+    assert!(error.to_string().contains("nowhere/judge"), "{error}");
+}

@@ -7,6 +7,7 @@
 //! writer task stores them in batches.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
@@ -23,12 +24,13 @@ use turso::{Connection, Database, Row};
 use crate::blobs::Blob;
 use crate::bodies;
 use crate::budget::Layer;
+use crate::judge::Verdict;
 use crate::secret::private_parent;
 
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 16] = [
+const MIGRATIONS: [&str; 17] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -45,6 +47,7 @@ const MIGRATIONS: [&str; 16] = [
     include_str!("migrations/14_forget_secrets.sql"),
     include_str!("migrations/15_blobs.sql"),
     include_str!("migrations/16_error_codes.sql"),
+    include_str!("migrations/17_verdicts.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -161,6 +164,8 @@ pub struct Attempt {
     pub status: u16,
     pub error: Option<String>,
     pub code: Option<String>,
+    /// The judge's verdict on its answer, if it judged one.
+    pub verdict: Option<Verdict>,
     pub duration: Duration,
     /// What its answers cost, those the consumer did not get included, and what they count
     /// against the budgets of the model as requested and of the client.
@@ -380,8 +385,8 @@ impl Store {
 
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
-        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code FROM attempts \
-                   WHERE request = ?1 ORDER BY n";
+        let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict \
+                   FROM attempts WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
             Ok(Attempt {
                 provider: row.get::<String>(0)?.into(),
@@ -393,6 +398,7 @@ impl Store {
                 cost: row.get(6)?,
                 charged: row.get(7)?,
                 code: row.get(8)?,
+                verdict: row.get::<Option<String>>(9)?.as_deref().and_then(Verdict::parse),
                 exchanges: Vec::new(),
                 blobs: Vec::new(),
             })
@@ -432,6 +438,23 @@ impl Store {
     pub async fn targets(&self, model: &str, since: SystemTime) -> Result<Vec<ModelTotals>, turso::Error> {
         let sql = grouped("provider || '/' || upstream_model", " AND model = ?2 AND attempts > 0");
         all(&self.connect()?, &sql, (millis(since), model), model_totals).await
+    }
+
+    /// The judge's verdicts on the answers of each `<provider>/<model>` since `since`, most
+    /// judged first: how many of each, in the order of [`Verdict::ALL`].
+    pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<(String, [u64; 4])>, turso::Error> {
+        let sql = "SELECT a.provider || '/' || a.model, a.verdict, COUNT(*) FROM attempts a \
+                   JOIN requests r ON r.id = a.request WHERE r.at >= ?1 AND a.verdict IS NOT NULL GROUP BY 1, 2";
+        let row = |row: &Row| Ok((row.get::<String>(0)?, row.get::<String>(1)?, count(row, 2)?));
+        let mut targets: BTreeMap<String, [u64; 4]> = BTreeMap::new();
+        for (target, verdict, n) in all(&self.connect()?, sql, (millis(since),), row).await? {
+            if let Some(verdict) = Verdict::parse(&verdict) {
+                targets.entry(target).or_default()[verdict as usize] += n;
+            }
+        }
+        let mut targets: Vec<_> = targets.into_iter().collect();
+        targets.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.iter().sum::<u64>()));
+        Ok(targets)
     }
 
     /// The completion tokens of the answers since `since`, summed by endpoint and the
@@ -581,10 +604,11 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.cost.into(),
                 attempt.charged.into(),
                 attempt.code.as_deref().into(),
+                attempt.verdict.map(Verdict::name).into(),
             ];
             tx.execute(
                 "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
-                 code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 code, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 values,
             )
             .await?;
@@ -883,6 +907,7 @@ mod tests {
             status: 200,
             error: None,
             code: None,
+            verdict: None,
             duration,
             cost: None,
             charged: None,
@@ -966,6 +991,7 @@ mod tests {
                 status: 200,
                 error: None,
                 code: None,
+                verdict: None,
                 duration: Duration::ZERO,
                 cost: None,
                 charged: None,
@@ -1050,7 +1076,8 @@ mod tests {
         assert_eq!(store.body_usage().await.unwrap().requests, 1);
     }
 
-    /// A failure keeps the code of its error, the request's and each attempt's.
+    /// A failure keeps the code of its error, the request's and each attempt's, and an
+    /// attempt the judge's verdict.
     #[tokio::test]
     async fn failures_keep_the_codes_of_their_errors() {
         let dir = crate::temp_dir();
@@ -1066,8 +1093,9 @@ mod tests {
             model: "m".into(),
             effort: None,
             status: 400,
-            error: Some("I can't help with that.".into()),
+            error: Some("I won't build that, as it is fraud.".into()),
             code: code.clone(),
+            verdict: Some(Verdict::Refuses),
             duration: Duration::ZERO,
             cost: None,
             charged: None,
@@ -1081,7 +1109,10 @@ mod tests {
         insert(&store.connect().unwrap(), &[(refused, trail)]).await.unwrap();
         let (id, read) = store.recent(1).await.unwrap().remove(0);
         assert_eq!(read.code, code);
-        assert_eq!(store.attempts(id).await.unwrap()[0].code, code);
+        let attempt = store.attempts(id).await.unwrap().remove(0);
+        assert_eq!((attempt.code, attempt.verdict), (code, Some(Verdict::Refuses)));
+        let since = SystemTime::now() - Duration::from_secs(60);
+        assert_eq!(store.verdicts(since).await.unwrap(), [("p/m".to_owned(), [1, 0, 0, 0])]);
     }
 
     /// The requests whose prompts a target took, and so likely cached: those it answered,

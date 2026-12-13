@@ -24,6 +24,7 @@ mod gateway;
 mod hiding;
 mod images;
 mod journal;
+mod judge;
 mod lists;
 mod meter;
 mod metrics;
@@ -40,7 +41,7 @@ pub use bodies::{BodyCount, BodyUsage, Place};
 pub use budget::{BudgetStatus, BudgetWindow, Spending};
 pub use config::{
     ArtificialAnalysis, BUILTIN, Budget, Budgets, Client, Config, ConfigError, CostMultiplier, Database, DecisionBench,
-    ModelsDev, Provider, Source, Targets, standard_paths,
+    Judge, ModelsDev, Provider, Source, Targets, standard_paths,
 };
 pub use cooldown::Cooldown;
 pub use cost::{FetchedPrices, ListedPrice, Pricing, ProviderPrices, Quote, Tier};
@@ -49,6 +50,7 @@ pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;
 pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals};
+pub use judge::Verdict;
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
 pub use recommend::{
     Candidate, CandidateStatus, Pool, RecommendedStatus, Recommender, RoutingModel, Scoring, Usability,

@@ -22,6 +22,8 @@ pub struct Dashboard {
     pub directory: Option<DirectoryView>,
     /// The targets that cool down after failing.
     pub cooling: Vec<CoolingRow>,
+    /// The judge's verdicts of the last 7 days by target, most judged first.
+    pub verdicts: Vec<VerdictRow>,
     /// The benchmarks of Artificial Analysis, if it is configured.
     pub benchmarks: Option<BenchmarksView>,
     /// The routing models that some provider names, if the benchmarks are configured.
@@ -57,6 +59,8 @@ pub struct Setup {
     pub otlp: Option<String>,
     /// The file with the password of the dashboard.
     pub password_file: String,
+    /// The decision model that tells refusals in answers, if one is configured.
+    pub judge: Option<String>,
 }
 
 /// What models cost, in USD per million tokens.
@@ -229,6 +233,17 @@ pub struct CandidateRow {
     /// How many blobs of encrypted reasoning that slopfarm knows it wrote, which it alone
     /// gets back.
     pub blobs: usize,
+}
+
+/// How often the judge gave each verdict on a target's answers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerdictRow {
+    /// The `<provider>/<model>`.
+    pub target: String,
+    pub refuses: u64,
+    pub objects: u64,
+    pub unable: u64,
+    pub complies: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -432,6 +447,8 @@ pub struct AttemptRow {
     pub status: u16,
     pub error: Option<String>,
     pub code: Option<String>,
+    /// The judge's verdict on its answer, such as `objects`, if it judged one.
+    pub verdict: Option<String>,
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,

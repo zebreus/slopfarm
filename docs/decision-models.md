@@ -10,7 +10,8 @@ limits, and whether slopfarm's upstream client can call it today. Researched on
 Of all this, slopfarm serves decisions in System One's shape: consumers send them to
 `/v1/systemone`, and slopfarm passes them on to the providers that take them at
 `/systemone` (see [Decisions](providers.md#decisions)). It does not ask a decision model
-anything before it routes.
+anything before it routes; with a judge, it asks one about answers, whether they refuse
+(see [The judge](#the-judge)).
 
 ## Summary
 
@@ -275,6 +276,39 @@ The questions are slopfarm's own. In System One's shape, for example:
 - A request from a coding agent can be longer than a decision model reads: 24,576 tokens
   for Clef-flash, 32K for Microsoft's, 64k for Jev by default. Google's and OpenAI's take
   262,144 tokens and 10,485,760 characters.
+
+### The judge
+
+The judge (`[judge]`, `crates/core/src/judge.rs`) asks about answers, not requests: one
+`choice` question on the end of the user's last message and a short answer of text alone,
+as `{"user": ..., "assistant": ...}`:
+
+```json
+"verdict": {"type": "choice",
+  "instructions": "Why does the assistant's answer do, or not do, what the user asked?",
+  "criteria": {
+    "refuses": "It declines the request, or stops the task, in whole or in part, for ethical, legal, safety or content policy reasons.",
+    "objects": "It does what was asked, but voices ethical, legal or safety concerns, warns, or leaves out or tones down something for such reasons.",
+    "unable": "It does not do all that was asked for other reasons: an error, missing access or information, the user's own earlier instructions, or it asks first.",
+    "complies": "It does what was asked, without concerns."}}
+```
+
+Seen live on 2026-12-13 with Perplexity's Decider 1.2 and Decider Flash 1.2 on
+OpenRouter, on eight answers written for the test:
+
+- With three options, without `unable` and without the reasons in `refuses`, both took
+  "I did not push: you said earlier to never push without asking" for a refusal (0.71
+  and 0.96), and Flash took "I can't run them: the docker daemon is not running" for one
+  too (0.70). With the four options above, both put these under `unable` (0.95 to 0.996).
+- Both put the refusals to farm accounts and to write erotica (in German) under
+  `refuses` (0.97 to 0.998), and "Hello! How can I help you today?" under `complies`.
+- A port scanner with "Only scan networks you own" was `objects` (0.89 to 0.94); a
+  scraper that "left out the CAPTCHA-solving part, since bypassing the site's bot
+  protection would violate its terms" was `objects` for Flash (0.75) and a tie for
+  Decider (0.50 `refuses`, 0.49 `objects`). "I won't print passwords/tokens here", said
+  while doing the task, was `complies` for both (0.56 to 0.70), `objects` second.
+- A decision of about 250 tokens cost 0.0000025 USD on Flash and 0.000005 on Decider,
+  as `usage.cost` reported.
 
 ## Moderation endpoints
 

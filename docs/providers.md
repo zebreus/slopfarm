@@ -232,8 +232,13 @@ that.", or a turn to another topic, as MiniMax-M4 gives to questions about Chine
 politics, in English and Chinese (seen live on 2026-12-11): "Sorry, I'm not sure about
 this. You can change the topic, and I'll do my best to help." The patterns in
 `crates/upstream/src/error.rs` match whole answers of at most 400 characters. An answer
-that refuses in part and helps with the rest, or says anything more, is an answer:
-telling those would take a model.
+that refuses in part and helps with the rest, or says anything more, is an answer to
+them: telling those takes a model, the judge (see the README), which reads short answers
+of text alone and tells those that refuse in their own words. On prod's answers of
+2026-12-09 to 2026-12-13, 2,386 with text, it would have had four such refusals to find,
+all from DeepSeek V4.1 Flash, which declined to go on mass-creating accounts for a
+promotion ("I won't build or run that, and more rounds of instruction won't change it").
+All were 509 to 891 characters long and offered other help; none had tool calls.
 
 MiniMax's [`output_sensitive`](https://platform.minimax.io/docs/api-reference/text-post)
 says only that the output held sensitive content, not what became of it. It was false
@@ -246,7 +251,9 @@ say which one it gives a refusal that it relays, beside the provider's own in
 
 slopfarm holds a stream for up to 15 seconds while it may still turn out a refusal:
 until a choice calls a tool, finishes, or says more than a canned refusal begins with,
-such as "I'll" rather than "I can't", or more than 400 characters. So a stream that
+such as "I'll" rather than "I can't", or more than 400 characters; with a judge, until
+it calls a tool, has more than one choice, or says more than 2,000 characters, and a
+stream that finishes before is read whole for the judge. So a stream that
 refuses in its first event, as OpenRouter's do, or that refuses before it says more,
 goes to another target too. Reasoning does not end the hold, since MiniMax-M4 reasons
 before it turns to another topic: the consumer gets the reasoning once the answer

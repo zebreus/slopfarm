@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use crate::api::{
     self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow, Dashboard,
     DirectoryView, DonationRow, FetchedRow, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow, RecommendedView,
-    RequestRow, SecretRow, Setup, Totals,
+    RequestRow, SecretRow, Setup, Totals, VerdictRow,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -77,6 +77,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         fetched,
         directory,
         cooling,
+        verdicts,
         benchmarks,
         routing_models,
         hidden,
@@ -99,6 +100,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             Models { models }
             for view in routing_models {
                 RoutingModel { key: "{view.name}", view }
+            }
+            if let Some(model) = setup.judge.clone() {
+                Judge { model, verdicts }
             }
             if !budgets.is_empty() {
                 Budgets { budgets }
@@ -418,7 +422,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A request goes to the model whose provider likely has the longest start of it cached: the tools with the messages up to one, from 1,250 tokens on, for as long after the last prompt that had it as the model's cache likely keeps one (Cache): as the configuration says, else as slopfarm saw live, else 10 minutes; unless the model cannot answer. Where several have that start, the pick is among them. "
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
                 "Encrypted reasoning that a request carries goes back only to the model that wrote it (Blobs), and counts as the reasoning tokens it holds; the others get the request without it. "
-                "A request that a model refuses, by a content filter or a policy, in an error or in its answer, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
+                "A request that a model refuses, by a content filter or a policy, in an error or in its answer, also in its own words as the judge tells, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
                 "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
@@ -555,6 +559,40 @@ fn Benchmarks(view: BenchmarksView) -> Element {
                                 td { class: "num", {b.intelligence.map_or("–".into(), |i| format!("{i:.1}"))} }
                                 td { class: "num", {b.cost_per_task.map_or("–".into(), usd)} }
                                 td { class: "num", {b.time_per_task.map_or("–".into(), |s| age(s.round() as u64))} }
+                            }
+                        }
+                    }
+                }
+            }
+            {more}
+        }
+    }
+}
+
+/// The decision model that tells refusals in answers, and its verdicts by target.
+#[component]
+fn Judge(model: String, verdicts: Vec<VerdictRow>) -> Element {
+    let (verdicts, more) = use_more(verdicts);
+    rsx! {
+        section { class: "card",
+            h2 { "Judge" }
+            p { class: "muted",
+                code { "{model}" }
+                " reads each finished answer of one choice with text alone and at most 2,000 characters, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, or comply? "
+                "One that refuses goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
+                "The judge's decisions are requests of their own, without a client. Verdicts of the last 7 days:"
+            }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Target" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } } }
+                    tbody {
+                        for v in verdicts {
+                            tr { key: "{v.target}",
+                                td { code { "{v.target}" } }
+                                td { class: "num", "{v.refuses}" }
+                                td { class: "num", "{v.objects}" }
+                                td { class: "num", "{v.unable}" }
+                                td { class: "num", "{v.complies}" }
                             }
                         }
                     }
@@ -1072,7 +1110,13 @@ fn Trail(r: RequestRow) -> Element {
                         td { class: "muted", "attempt {n}" }
                         td { code { "{a.provider}/{a.model}" } }
                         td { {a.effort.unwrap_or_default()} }
-                        td { Status { status: a.status, code: a.code, error: a.error } }
+                        td {
+                            Status { status: a.status, code: a.code, error: a.error }
+                            if let Some(verdict) = a.verdict {
+                                " "
+                                span { class: "chip", title: "the judge's verdict on the answer", "{verdict}" }
+                            }
+                        }
                         td { class: "num", "{millis(a.duration_ms)}" }
                         td { class: "num", {a.cost.map_or("–".into(), usd)} }
                         td { class: "num", {a.charged.map_or("–".into(), usd)} }
