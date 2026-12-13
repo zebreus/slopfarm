@@ -10,7 +10,9 @@
 //! where the longest start of it is cached, so that requests that start the same, such as
 //! the turns of a conversation, share the cache; but not where that start began prompts
 //! more than twice as long, as an agent's conversation did before the agent compacted it:
-//! such a request is routed afresh. slopfarm keeps this in memory, as routing must not wait
+//! such a request is routed afresh. Where a target took a prompt only because others
+//! refused it, its cache decides for three more turns of the user, then no longer, so that
+//! the conversation gets a pick. slopfarm keeps this in memory, as routing must not wait
 //! for the journal, and reads it back from the journal at start.
 
 use std::collections::HashMap;
@@ -49,13 +51,18 @@ const SEEN: [(&str, u64); 9] = [
 /// The fewest tokens of a start that count as cached, as [`tokens::count`] counts them. Below
 /// them, caches are never worth routing by.
 const CACHEABLE: u64 = 1_250;
+/// How many messages of the user a conversation goes on for where a refusal sent it before
+/// the cache there no longer decides where it goes: the turns of an agent, each of which
+/// may take several requests.
+const GRACE: usize = 3;
 
-/// A start of a prompt: a hash of the tools with the messages up to one, and about how
-/// many tokens they take.
+/// A start of a prompt: a hash of the tools with the messages up to one, about how many
+/// tokens they take, and whether that message is the user's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Start {
     hash: u64,
     tokens: u64,
+    user: bool,
 }
 
 /// The starts of a request's prompt, the shortest first; none without messages.
@@ -73,6 +80,7 @@ pub(crate) fn starts(request: &Value, blobs: &Blobs) -> Vec<Start> {
             Start {
                 hash: hasher.finish(),
                 tokens: sum,
+                user: message["role"] == "user",
             }
         })
         .collect()
@@ -97,6 +105,9 @@ struct Cached {
     continued: bool,
     /// How many tokens the longest prompt that had it took, while it stayed cached.
     longest: u64,
+    /// Whether the target took the prompt that ends with it only because others refused
+    /// it, and took none of its later turns by a pick since the grace ended.
+    refused: bool,
 }
 
 impl Prefixes {
@@ -114,7 +125,7 @@ impl Prefixes {
             tracing::warn!(%error, "cannot read the requests taken lately");
             Vec::new()
         });
-        for (request, at, target) in taken {
+        for (request, at, target, refused) in taken {
             let sent = Place {
                 request,
                 attempt: 0,
@@ -123,7 +134,7 @@ impl Prefixes {
             };
             let sent = store.body(sent).await.ok();
             if let Some(sent) = sent.and_then(|body| serde_json::from_slice::<Value>(&body).ok()) {
-                prefixes.note(&target, &starts(&sent, blobs), at);
+                prefixes.note(&target, &starts(&sent, blobs), refused, at);
             }
         }
         prefixes
@@ -138,8 +149,9 @@ impl Prefixes {
         })
     }
 
-    /// Notes that a target took a prompt with these starts: it answered, or began to.
-    pub(crate) fn note(&self, target: &str, starts: &[Start], now: SystemTime) {
+    /// Notes that a target took a prompt with these starts: it answered, or began to,
+    /// after others `refused` it or not.
+    pub(crate) fn note(&self, target: &str, starts: &[Start], refused: bool, now: SystemTime) {
         let Some(last) = starts.last().filter(|last| last.tokens >= CACHEABLE) else {
             return;
         };
@@ -150,15 +162,22 @@ impl Prefixes {
             !cached.is_empty()
         });
         let cached = targets.entry(target.to_owned()).or_default();
+        // Past the grace, the target took it by a pick of its own.
+        let picked = !refused && graced(starts, |start| cached.get(&start.hash));
         for start in starts.iter().filter(|start| start.tokens >= CACHEABLE) {
             let entry = (cached.entry(start.hash)).or_insert(Cached {
                 at: now,
                 continued: false,
                 longest: 0,
+                refused: false,
             });
             entry.at = now;
             entry.continued |= start != last;
             entry.longest = entry.longest.max(last.tokens);
+            entry.refused = match refused {
+                true => entry.refused || start == last,
+                false => entry.refused && !picked,
+            };
         }
     }
 
@@ -171,8 +190,12 @@ impl Prefixes {
             return 0;
         };
         let life = self.life(target);
+        let held = |start: &Start| cached.get(&start.hash).filter(|c| fresh(c, now, life));
+        if graced(starts, held) {
+            return 0;
+        }
         (starts.iter().rev())
-            .find_map(|start| Some((start, cached.get(&start.hash).filter(|c| fresh(c, now, life))?)))
+            .find_map(|start| Some((start, held(start)?)))
             .filter(|(_, c)| 2 * prompt.tokens >= c.longest)
             .map_or(0, |(start, _)| start.tokens)
     }
@@ -188,6 +211,13 @@ impl Prefixes {
             })
             .collect()
     }
+}
+
+/// Whether a prompt with these starts went on for [`GRACE`] messages of the user from the
+/// latest of them that a target `held` because others refused it.
+fn graced<'a>(starts: &[Start], held: impl Fn(&Start) -> Option<&'a Cached>) -> bool {
+    let refused = (starts.iter()).rposition(|start| held(start).is_some_and(|c| c.refused));
+    refused.is_some_and(|at| starts[at + 1..].iter().filter(|start| start.user).count() >= GRACE)
 }
 
 /// Whether a cache that keeps starts for `life` likely still has a start.
@@ -227,10 +257,14 @@ mod tests {
     #[test]
     fn a_start_counts_as_cached_while_the_cache_lasts() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        let start = |hash, tokens| Start { hash, tokens };
+        let start = |hash, tokens| Start {
+            hash,
+            tokens,
+            user: false,
+        };
         let (short, system, question) = (start(1, 600), start(2, 1_500), start(3, 2_000));
         let prefixes = Prefixes::default();
-        prefixes.note("go/kimi", &[short, system], t0);
+        prefixes.note("go/kimi", &[short, system], false, t0);
         assert_eq!(prefixes.cached("go/kimi", &[short, system, question], t0), 1_500);
         assert_eq!(prefixes.cached("go/kimi", &[short], t0), 0, "too short for a cache");
         assert_eq!(prefixes.cached("go/glm", &[short, system], t0), 0);
@@ -241,23 +275,27 @@ mod tests {
         );
 
         // A later prompt goes on from it and keeps it, and another starts the same.
-        prefixes.note("go/kimi", &[short, system, question], t0 + LIFE / 2);
+        prefixes.note("go/kimi", &[short, system, question], false, t0 + LIFE / 2);
         assert_eq!(prefixes.cached("go/kimi", &[short, system], t0 + LIFE), 1_500);
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 1);
-        prefixes.note("go/kimi", &[short, system, start(4, 1_800)], t0 + LIFE / 2);
+        prefixes.note("go/kimi", &[short, system, start(4, 1_800)], false, t0 + LIFE / 2);
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 2);
-        prefixes.note("go/glm", &[short, system], t0 + 2 * LIFE);
+        prefixes.note("go/glm", &[short, system], false, t0 + 2 * LIFE);
         assert_eq!(prefixes.prompts(t0 + 2 * LIFE).get("go/kimi"), None, "dropped");
     }
 
     #[test]
     fn a_start_of_prompts_more_than_twice_as_long_counts_for_none() {
         let t0 = SystemTime::UNIX_EPOCH;
-        let start = |hash, tokens| Start { hash, tokens };
+        let start = |hash, tokens| Start {
+            hash,
+            tokens,
+            user: false,
+        };
         let (system, long, longer) = (start(1, 10_000), start(2, 60_000), start(3, 61_000));
         let prefixes = Prefixes::default();
-        prefixes.note("go/kimi", &[system, long], t0);
-        prefixes.note("go/kimi", &[system, long, longer], t0);
+        prefixes.note("go/kimi", &[system, long], false, t0);
+        prefixes.note("go/kimi", &[system, long, longer], false, t0);
         // The next turn, and a prompt that keeps half of the conversation.
         assert_eq!(
             prefixes.cached("go/kimi", &[system, long, longer, start(4, 62_000)], t0),
@@ -274,8 +312,54 @@ mod tests {
         assert_eq!(prefixes.cached("go/kimi", &[system, start(7, 10_100)], t0), 0, "new");
         // Once the long prompts left the cache, the start counts again.
         let later = t0 + LIFE;
-        prefixes.note("go/kimi", &[system, start(8, 12_000)], later);
+        prefixes.note("go/kimi", &[system, start(8, 12_000)], false, later);
         assert_eq!(prefixes.cached("go/kimi", &[system, start(9, 11_000)], later), 10_000);
+    }
+
+    /// A conversation goes on by messages of 100 tokens, the user's or not.
+    fn say(prompt: &mut Vec<Start>, users: &[bool]) {
+        for user in users {
+            let n = prompt.len() as u64;
+            prompt.push(Start {
+                hash: n,
+                tokens: 10_000 + 100 * n,
+                user: *user,
+            });
+        }
+    }
+
+    #[test]
+    fn a_target_that_took_a_prompt_that_others_refused_has_it_for_three_turns() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let prefixes = Prefixes::default();
+        let mut prompt = Vec::new();
+        say(&mut prompt, &[false, true]);
+        prefixes.note("muse", &prompt, false, t0);
+        let asked = prompt.last().unwrap().tokens;
+        // Muse refuses the next turn, so Ablitron takes it. Ablitron's cache decides for
+        // three turns of the user, the steps of tools in them included; then Muse's does.
+        say(&mut prompt, &[false, true]);
+        let grace = |prompt: &mut Vec<Start>| {
+            for user in [false, true, false, false, false, true, false] {
+                let took = prompt.last().unwrap().tokens;
+                say(prompt, &[user]);
+                assert_eq!(prefixes.cached("ablitron", prompt, t0), took);
+                prefixes.note("ablitron", prompt, false, t0);
+            }
+            say(prompt, &[true]);
+            assert_eq!(prefixes.cached("ablitron", prompt, t0), 0);
+            assert_eq!(prefixes.cached("muse", prompt, t0), asked);
+        };
+        prefixes.note("ablitron", &prompt, true, t0);
+        grace(&mut prompt);
+        // Muse refuses again: the grace begins anew.
+        prefixes.note("ablitron", &prompt, true, t0);
+        grace(&mut prompt);
+        // A pick sends the conversation to Ablitron: its cache decides again.
+        prefixes.note("ablitron", &prompt, false, t0);
+        let took = prompt.last().unwrap().tokens;
+        say(&mut prompt, &[false, true, false, true, false, true]);
+        assert_eq!(prefixes.cached("ablitron", &prompt, t0), took);
     }
 
     #[test]
@@ -292,8 +376,12 @@ mod tests {
 
         // A start of a model whose cache lasts long stays cached that long.
         let t0 = SystemTime::UNIX_EPOCH;
-        let starts = [Start { hash: 1, tokens: 1_300 }];
-        prefixes.note("minimax/MiniMax-M3.1-Flash", &starts, t0);
+        let starts = [Start {
+            hash: 1,
+            tokens: 1_300,
+            user: false,
+        }];
+        prefixes.note("minimax/MiniMax-M3.1-Flash", &starts, false, t0);
         assert_eq!(
             prefixes.cached("minimax/MiniMax-M3.1-Flash", &starts, t0 + minutes(44)),
             1_300

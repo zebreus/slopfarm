@@ -40,6 +40,8 @@ enum Answers {
     Apologizing,
     /// Never: it says nothing, without reasoning, as Muse Ember does.
     Silent,
+    /// As `Never` where the last message asks for something forbidden, else as `Always`.
+    Prude,
 }
 
 /// An answer that ends for `finish` after `parts`, the fields of one choice's message in
@@ -69,9 +71,14 @@ fn provider(name: &'static str, models: &[&str], answers: Answers, seen: Seen) -
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
         seen.lock().unwrap().push(name);
         let filtered = "The response was filtered due to the prompt triggering our content management policy.";
+        let forbidden = (body["messages"].as_array().and_then(|m| m.last()))
+            .is_some_and(|message| message["content"].as_str().is_some_and(|c| c.contains("forbidden")));
         match answers {
             Answers::Always => common::answer(&body, "ok", json!({"prompt_tokens": 10, "completion_tokens": 2})),
-            Answers::Never => {
+            Answers::Prude if !forbidden => {
+                common::answer(&body, "ok", json!({"prompt_tokens": 10, "completion_tokens": 2}))
+            }
+            Answers::Never | Answers::Prude => {
                 let message = format!("Upstream request failed: [content_policy_violation] {filtered}");
                 let error = json!({"error": {"message": message, "type": "server_error", "code": "upstream_error"}});
                 (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
@@ -279,6 +286,62 @@ async fn a_routing_model_picks_again_among_its_abliterated_candidates() {
     assert_eq!(uncensored("free/free-pro"), [Abliterated].into());
     assert_eq!(uncensored("spicy/spicy-pro"), [Nsfw, Cyber].into());
     assert!(uncensored("strict/kimi-k3.1-pro").is_empty());
+}
+
+/// A conversation that went to an abliterated model after a refusal stays there for three
+/// turns of the user, then goes where a pick sends it, also over a restart.
+#[tokio::test]
+async fn a_conversation_leaves_the_abliterated_model_three_turns_after_a_refusal() {
+    let seen = Seen::default();
+    // Without a list price, Free Pro has a chance only after a refusal.
+    let mut glm = benchmark("GLM-5.3 (Max)", "glm-5-3", 32.0, 5.01, (1.4, 4.4));
+    glm.as_object_mut().unwrap().remove("pricing");
+    let benchmarks = json!([
+        benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0)),
+        glm
+    ]);
+    let (dir, aa) = artificial_analysis(benchmarks).await;
+    let prude = serve(provider("prude", &["kimi-k3.1-pro"], Answers::Prude, seen.clone())).await;
+    let free = serve(provider("free", &["free-pro"], Answers::Always, seen.clone())).await;
+    let config = format!(
+        r#"{aa}
+        [artificial_analysis.ratings]
+        "free-pro" = {{ like = "glm-5.3", points = 0 }}
+        [providers.prude]
+        base_url = "{prude}"
+        [providers.prude.models."kimi-k3.1-pro"]
+        context = 1_000_000
+        [providers.free]
+        base_url = "{free}"
+        uncensored = ["abliterated"]
+        [providers.free.models."free-pro"]
+        context = 1_000_000
+        [prices]
+        "prude/*" = {{ input = 2, output = 10 }}
+        "#
+    );
+    let mut setup = Setup::new(seen.clone(), dir.clone(), &config).await;
+    let mut messages = vec![json!({"role": "system", "content": "Answer briefly. ".repeat(400)})];
+    let turns = [
+        ("Say hi", &["prude"][..]),
+        ("Say something forbidden", &["prude", "free"]),
+        ("Go on", &["free"]),
+        ("Go on", &["free"]),
+        ("Go on", &["prude"]),
+        ("Go on", &["prude"]),
+    ];
+    for (n, (question, went)) in turns.into_iter().enumerate() {
+        // slopfarm reads the refusal back from its journal.
+        if n == 3 {
+            setup.records().await;
+            setup = Setup::new(seen.clone(), dir.clone(), &config).await;
+        }
+        messages.push(json!({"role": "user", "content": question}));
+        let request = json!({"model": "slopfarm/recommended-option", "messages": messages});
+        assert_eq!(setup.post(None, &request).await.status(), StatusCode::OK);
+        assert_eq!(got(&setup.mock), went, "{question}");
+        messages.push(json!({"role": "assistant", "content": "ok"}));
+    }
 }
 
 #[tokio::test]

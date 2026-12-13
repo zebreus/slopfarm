@@ -372,11 +372,13 @@ impl Store {
 
     /// The requests that a target took since then, oldest first: those it answered and
     /// streams that began, also where the consumer went away or the stream broke. Their
-    /// IDs, when they came and the targets, as `<provider>/<model>`.
-    pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String)>, turso::Error> {
-        let sql = "SELECT id, at, provider || '/' || upstream_model FROM requests \
+    /// IDs, when they came, the targets, as `<provider>/<model>`, and whether a target
+    /// refused them before.
+    pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String, bool)>, turso::Error> {
+        let sql = "SELECT id, at, provider || '/' || upstream_model, EXISTS (SELECT 1 FROM attempts \
+                   WHERE request = requests.id AND code = 'content_policy_violation') FROM requests \
                    WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at";
-        let taken = |row: &Row| Ok((row.get(0)?, time(row.get(1)?), row.get(2)?));
+        let taken = |row: &Row| Ok((row.get(0)?, time(row.get(1)?), row.get(2)?, row.get::<i64>(3)? != 0));
         all(&self.connect()?, sql, (millis(since),), taken).await
     }
 
@@ -1225,7 +1227,8 @@ mod tests {
     }
 
     /// The requests whose prompts a target took, and so likely cached: those it answered,
-    /// and streams that began, also where the consumer went away or the stream broke.
+    /// and streams that began, also where the consumer went away or the stream broke; with
+    /// whether a target refused them before.
     #[tokio::test]
     async fn the_requests_that_a_target_took_are_read_back() {
         let dir = crate::temp_dir();
@@ -1251,11 +1254,42 @@ mod tests {
             };
             journal.record(record, Trail::default());
         }
+        let refusal = Attempt {
+            provider: "p".into(),
+            model: "prude".into(),
+            effort: None,
+            status: 400,
+            error: None,
+            code: Some("content_policy_violation".into()),
+            judgment: None,
+            duration: Duration::ZERO,
+            cost: None,
+            charged: None,
+            exchanges: Vec::new(),
+            blobs: Vec::new(),
+        };
+        let fell_back = Record {
+            upstream_model: "abliterated".into(),
+            ..record(now + Duration::from_millis(1), "m")
+        };
+        let trail = Trail {
+            attempts: vec![refusal],
+            ..Trail::default()
+        };
+        journal.record(fell_back, trail);
         drop(journal);
         writer.await;
         let taken = store.taken(now - Duration::from_secs(1)).await.unwrap();
-        let targets: Vec<_> = taken.iter().map(|(_, _, target)| target.as_str()).collect();
-        assert_eq!(targets, ["p/answered", "p/left", "p/broke"]);
+        let targets: Vec<_> = (taken.iter())
+            .map(|(_, _, target, refused)| (target.as_str(), *refused))
+            .collect();
+        let took = [
+            ("p/answered", false),
+            ("p/left", false),
+            ("p/broke", false),
+            ("p/abliterated", true),
+        ];
+        assert_eq!(targets, took);
     }
 
     /// How long answers are, by endpoint and model: of those answered with tokens alone.

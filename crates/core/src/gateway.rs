@@ -1200,7 +1200,9 @@ impl<E: Serve> Generate<E> for Gateway {
             let error = match E::attempt(self, provider, &capabilities, &mut request, stream, &mut ticket, start).await
             {
                 Ok((produced, mut ignored)) => {
-                    self.prefixes.note(&target, &starts, SystemTime::now());
+                    // Once a target refused, the others took it only for that.
+                    self.prefixes
+                        .note(&target, &starts, uncensored.is_none(), SystemTime::now());
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another or for none, as with a budget of thinking
                     // tokens, or the provider left it out.

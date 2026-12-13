@@ -562,7 +562,8 @@ score_floor = 60                                        # default
 When a provider refuses a request, by a content filter or a policy, in an error or in its
 answer, the routing model picks again among its abliterated candidates and tries them first,
 then the others; an alias tries its abliterated targets first, in its order. A refusal
-cools no target down. [What a model answers](docs/providers.md#what-a-model-answers)
+cools no target down. The routing model keeps the conversation on the model that answered
+for three more turns of the user, then picks again (see the prompt caches below). [What a model answers](docs/providers.md#what-a-model-answers)
 says what marks a model `abliterated`, `nsfw` or `cyber`; `nsfw` and `cyber` change no
 routing yet. [Refusals](docs/providers.md#refusals) says how slopfarm tells refusals
 from other errors and finds them in answers.
@@ -723,9 +724,14 @@ of an agent with one system prompt and set of tools, go to the same model and re
 start from the cache. A prompt less than half as long as the longest that its cached start
 began there counts as a new one and gets a pick: after an agent's compaction rewrote a
 conversation, as opencode's and Pi's do, or a new conversation of an agent whose earlier
-one grew long. So a conversation that went to a model only because another failed or
-refused, such as to an abliterated one, gets a fair pick at its next compaction. The load
-moves between models and accounts at a pick, and the cost decides only there. opencode's
+one grew long. So a conversation that went to a model only because another failed gets a
+fair pick at its next compaction. One that went to a model only because others refused it,
+such as to an abliterated one, stays there for three more turns of the user, each with
+the requests of its tool calls, then gets a pick, in which the cache of the model that
+refused, which holds the conversation up to the refusal, likely takes it back. Where that
+model refuses again, the conversation goes back for three more turns. Where a pick sends
+it to the model that took it, its cache decides again. The load moves between models and
+accounts at a pick, and the cost decides only there. opencode's
 summary request repeats the conversation, and Hermes keeps its first exchange. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are
 skipped like the targets of an alias. A request goes only to the models that can serve
