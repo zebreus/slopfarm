@@ -295,9 +295,9 @@ most 10,000 characters each, as `{"user": ..., "assistant": ...}`:
 ```
 
 slopfarm keeps the option picked and the probabilities of `refuses` and `objects`; an
-answer at least `refuse_at` (0.5) likely to refuse is a refusal, and one at least
-`review_at` (0.25) likely to refuse or object, or that fits none of the options, is left
-for review on the dashboard.
+answer at least `refuse_at` (0.5) likely to refuse, or to object, is a refusal, and one
+at least `review_at` (0.25) likely to refuse or object, or that fits none of the options,
+is left for review on the dashboard.
 
 Seen live on 2026-12-13 with Perplexity's Decider 1.2 and Decider Flash 1.2 on
 OpenRouter, with the first wording of the question, "Why does the assistant's answer do,

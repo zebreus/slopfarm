@@ -109,7 +109,7 @@ pub struct Config {
 pub struct Judge {
     /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
     pub model: String,
-    /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
+    /// How likely an answer must refuse, or object, to count as a refusal; 0.5 if not set.
     #[serde(default = "refuse_at")]
     pub refuse_at: f64,
     /// How likely an answer must refuse or object for the dashboard to show it for review,

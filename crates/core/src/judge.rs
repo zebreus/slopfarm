@@ -124,14 +124,14 @@ impl Judgment {
 pub(crate) struct Judge {
     /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
     pub(crate) model: String,
-    /// How likely an answer must refuse to count as a refusal.
+    /// How likely an answer must refuse, or object, to count as a refusal.
     pub(crate) refuse_at: f64,
 }
 
 impl Judge {
-    /// Whether an answer so judged refuses.
+    /// Whether an answer so judged refuses: an objection counts as a refusal too.
     pub(crate) fn refused(&self, judgment: &Judgment) -> bool {
-        judgment.refuses >= self.refuse_at
+        judgment.refuses >= self.refuse_at || judgment.objects >= self.refuse_at
     }
 
     /// The judgment of an answer to a chat, if the decision model gave one in time.
@@ -301,8 +301,15 @@ mod tests {
             model: "m".into(),
             refuse_at,
         };
-        assert!(!judge(0.5).refused(&judgment));
-        assert!(judge(0.3).refused(&judgment));
+        // Likely enough to refuse, or to object, it refuses.
+        assert!(judge(0.5).refused(&judgment));
+        assert!(!judge(0.7).refused(&judgment));
+        let refusing = Judgment {
+            refuses: 0.6,
+            objects: 0.3,
+            ..judgment
+        };
+        assert!(judge(0.5).refused(&refusing));
         // Without probabilities, the option picked is certain.
         let picked = Judgment::of(&decision(json!({"type": "choice", "choice": "refuses"}))).unwrap();
         assert_eq!((picked.refuses, picked.objects), (1.0, 0.0));

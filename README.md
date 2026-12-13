@@ -578,7 +578,8 @@ and tells how likely each is: the answer refuses (for ethical, legal, safety or 
 policy reasons), objects (does it, but voices such concerns, warns, or leaves out or
 tones down something), cannot for other reasons (an error, missing access, the user's
 own instructions), complies, or none of these. An answer at least `refuse_at` likely to
-refuse goes to the next target, abliterated ones first, as other refusals do. Every
+refuse, or to object, goes to the next target, abliterated ones first, as other refusals
+do. Every
 judgment stays in the journal with its attempt. At the bottom of the dashboard, the
 judge's section counts the verdicts by target for the last 7 days, and lists for review
 the answers at least `review_at` likely to refuse or object, and those that fit none of
@@ -810,7 +811,7 @@ without a restart; other changes need one.
 | A provider does not answer within `timeout`, or reports a timeout | The target is tried once more, then an alias tries the next one, and the target cools down (see above). Without another, 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream fails or refuses within 15 s, while it may still turn out a refusal: before it calls a tool, finishes, or says more than a canned refusal begins with; with a judge, while it may still be an answer of text alone of at most 10,000 characters | As a request that failed: an alias or a routing model tries the next target. The consumer gets a stream's reasoning when its answer begins, or after 15 s. |
-| The judge tells that an answer is at least `refuse_at` likely to refuse | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
+| The judge tells that an answer is at least `refuse_at` likely to refuse, or to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |

@@ -255,7 +255,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # user's last message: it tells whether the answer refuses, objects (does it, but voices
 # ethical, legal or safety concerns), cannot for other reasons, complies, or none of
 # these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
-# refuse goes to the next target, abliterated ones first, as other refusals do. The
+# refuse, or to object, goes to the next target, abliterated ones first, as other
+# refusals do. The
 # dashboard counts the verdicts, and lists for review the answers at least `review_at`
 # likely to refuse or object, and those that fit none of the options. A stream is held
 # while it may still be such an answer, up to 15 seconds. The decision takes the path of

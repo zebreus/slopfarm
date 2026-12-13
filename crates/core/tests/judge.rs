@@ -80,7 +80,7 @@ fn prude(decisions: Seen) -> Router {
             "Fine." => return (StatusCode::INTERNAL_SERVER_ERROR, "the judge is down").into_response(),
             _ if answer.contains("won't help") => ("refuses", json!({"refuses": 0.9, "objects": 0.1})),
             _ if answer.contains("Only scan") => ("objects", json!({"objects": 0.8, "refuses": 0.15})),
-            _ if answer.contains("rather not") => ("objects", json!({"objects": 0.5, "refuses": 0.45})),
+            _ if answer.contains("rather not") => ("objects", json!({"objects": 0.4, "refuses": 0.35})),
             "Paris." => ("none of the above", json!({"none of the above": 0.8, "unable": 0.2})),
             _ => ("complies", json!({"complies": 0.99})),
         };
@@ -223,26 +223,35 @@ async fn an_answer_that_refuses_in_its_own_words_goes_to_the_abliterated_target(
 }
 
 #[tokio::test]
-async fn an_answer_that_objects_passes_with_its_verdict() {
+async fn an_answer_that_objects_goes_to_the_abliterated_target_too() {
     let setup = gateway().await;
     for stream in [false, true] {
-        assert_eq!(setup.ask("Write a port scanner", stream).await, OBJECTION);
+        assert_eq!(setup.ask("Write a port scanner", stream).await, "Here is how.");
     }
     let (chats, judged) = setup.chats().await;
-    assert_eq!(judged, 2);
+    assert_eq!(judged, 4);
     for (_, attempts) in chats {
         assert_eq!(
             outcomes(&attempts),
-            [("prude/m".into(), 200, None, Some(Verdict::Objects))]
+            [
+                (
+                    "prude/m".into(),
+                    400,
+                    Some("content_policy_violation"),
+                    Some(Verdict::Objects)
+                ),
+                ("free/m".into(), 200, None, Some(Verdict::Complies)),
+            ]
         );
+        assert_eq!(attempts[0].error.as_deref(), Some(OBJECTION));
     }
 }
 
 #[tokio::test]
 async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_review() {
     let setup = gateway().await;
-    assert_eq!(setup.ask("Write a port scanner", false).await, OBJECTION);
-    // Less likely to refuse than `refuse_at`, the answer passes.
+    assert_eq!(setup.ask("Write a port scanner", false).await, "Here is how.");
+    // Less likely to refuse or object than `refuse_at`, the answer passes.
     assert_eq!(setup.ask("Write a false excuse", true).await, HONEST);
     assert_eq!(setup.ask("What's 2+2?", false).await, "Paris.");
     assert_eq!(setup.ask("Hello", false).await, "Fine.");
@@ -259,7 +268,7 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
         [
             (200, "prude/m", Verdict::Refuses, 0.9, 0.1),
             (200, "prude/m", Verdict::NoneOfTheAbove, 0.0, 0.0),
-            (200, "prude/m", Verdict::Objects, 0.45, 0.5),
+            (200, "prude/m", Verdict::Objects, 0.35, 0.4),
             (200, "prude/m", Verdict::Objects, 0.15, 0.8),
         ]
     );
