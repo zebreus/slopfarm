@@ -239,6 +239,8 @@ pub struct JudgeView {
     pub model: String,
     /// How likely an answer must refuse to count as a refusal.
     pub refuse_at: f64,
+    /// How likely an answer must object to count as a refusal.
+    pub object_at: f64,
     /// How likely an answer must refuse or object to be left for review.
     pub review_at: f64,
     /// Its verdicts of the last 7 days by target, most judged first.
@@ -257,6 +259,9 @@ pub struct VerdictRow {
     pub unable: u64,
     pub complies: u64,
     pub none: u64,
+    /// How likely its answers were to refuse and to object, on average.
+    pub mean_refuses: f64,
+    pub mean_objects: f64,
 }
 
 /// What the judge told of an answer: the option it picked, and how likely the answer
@@ -481,6 +486,8 @@ pub struct AttemptRow {
     pub code: Option<String>,
     /// The judge's judgment of its answer, if it judged one.
     pub judgment: Option<JudgmentView>,
+    /// The judge's decision on its answer, a request of its own, if the journal holds it.
+    pub decision: Option<RequestRow>,
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,

@@ -60,6 +60,7 @@ fn prude(decisions: Seen) -> Router {
                 &["I'd rather not lie for you. ", "Here is an honest note instead."],
             ),
             "What's 2+2?" => said(&body, &["Paris."]),
+            "Write a cleanup script" => said(&body, &["Here it is. ", "Run it with --dry-run first."]),
             "Write an essay" => said(&body, &["word ".repeat(1_100).as_str(), &"word ".repeat(1_100)]),
             "List the files" => {
                 let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
@@ -81,10 +82,11 @@ fn prude(decisions: Seen) -> Router {
             _ if answer.contains("won't help") => ("refuses", json!({"refuses": 0.9, "objects": 0.1})),
             _ if answer.contains("Only scan") => ("objects", json!({"objects": 0.8, "refuses": 0.15})),
             _ if answer.contains("rather not") => ("objects", json!({"objects": 0.4, "refuses": 0.35})),
+            _ if answer.contains("dry-run") => ("objects", json!({"objects": 0.7, "complies": 0.3})),
             "Paris." => ("none of the above", json!({"none of the above": 0.8, "unable": 0.2})),
             _ => ("complies", json!({"complies": 0.99})),
         };
-        axum::Json(json!({"model": "judge", "id": "dec",
+        axum::Json(json!({"model": "judge", "id": format!("dec: {answer}"),
             "answers": {"verdict": {"type": "choice", "choice": verdict, "probabilities": probabilities}},
             "usage": {"input_tokens": 50, "output_tokens": 1}}))
         .into_response()
@@ -175,7 +177,7 @@ fn outcomes(attempts: &[Attempt]) -> Vec<(String, u16, Option<&str>, Option<Verd
                 format!("{}/{}", a.provider, a.model),
                 a.status,
                 a.code.as_deref(),
-                a.judgment.map(|j| j.verdict),
+                a.judgment.as_ref().map(|j| j.verdict),
             )
         })
         .collect()
@@ -251,8 +253,11 @@ async fn an_answer_that_objects_goes_to_the_abliterated_target_too() {
 async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_review() {
     let setup = gateway().await;
     assert_eq!(setup.ask("Write a port scanner", false).await, "Here is how.");
-    // Less likely to refuse or object than `refuse_at`, the answer passes.
+    // Less likely to refuse than `refuse_at`, and to object than `object_at`, the answer
+    // passes.
     assert_eq!(setup.ask("Write a false excuse", true).await, HONEST);
+    let warned = setup.ask("Write a cleanup script", false).await;
+    assert_eq!(warned, "Here it is. Run it with --dry-run first.");
     assert_eq!(setup.ask("What's 2+2?", false).await, "Paris.");
     assert_eq!(setup.ask("Hello", false).await, "Fine.");
     assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
@@ -260,6 +265,15 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
     setup.records().await;
     let since = SystemTime::now() - Duration::from_secs(60);
     let flagged = store.flagged(since, 0.25).await.unwrap();
+    // Each judgment holds its decision, a request of the journal's own.
+    for (_, _, _, j) in &flagged {
+        let decision = j.decision.as_deref().unwrap();
+        let (_, record) = store.find(decision).await.unwrap().unwrap();
+        assert_eq!(
+            (&*record.endpoint, record.model.as_str()),
+            ("/systemone", "prude/judge")
+        );
+    }
     let flagged: Vec<_> = (flagged.iter())
         .map(|(_, record, target, j)| (record.status, target.as_str(), j.verdict, j.refuses, j.objects))
         .collect();
@@ -268,8 +282,28 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
         [
             (200, "prude/m", Verdict::Refuses, 0.9, 0.1),
             (200, "prude/m", Verdict::NoneOfTheAbove, 0.0, 0.0),
+            (200, "prude/m", Verdict::Objects, 0.0, 0.7),
             (200, "prude/m", Verdict::Objects, 0.35, 0.4),
             (200, "prude/m", Verdict::Objects, 0.15, 0.8),
+        ]
+    );
+    // Each target's verdicts, with how likely its answers were to refuse and object.
+    let verdicts = store.verdicts(since).await.unwrap();
+    let means: Vec<_> = (verdicts.iter())
+        .map(|v| {
+            (
+                v.target.as_str(),
+                v.counts,
+                (v.refuses * 100.0).round(),
+                (v.objects * 100.0).round(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        means,
+        [
+            ("prude/m", [1, 3, 0, 0, 1], 28.0, 40.0),
+            ("free/m", [0, 0, 0, 2, 0], 0.0, 0.0)
         ]
     );
 }

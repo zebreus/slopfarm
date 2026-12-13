@@ -109,9 +109,12 @@ pub struct Config {
 pub struct Judge {
     /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
     pub model: String,
-    /// How likely an answer must refuse, or object, to count as a refusal; 0.5 if not set.
+    /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
     #[serde(default = "refuse_at")]
     pub refuse_at: f64,
+    /// How likely an answer must object to count as a refusal; 0.75 if not set.
+    #[serde(default = "object_at")]
+    pub object_at: f64,
     /// How likely an answer must refuse or object for the dashboard to show it for review,
     /// as it shows those that fit none of the options; 0.25 if not set.
     #[serde(default = "review_at")]
@@ -582,6 +585,10 @@ fn refuse_at() -> f64 {
     0.5
 }
 
+fn object_at() -> f64 {
+    0.75
+}
+
 fn review_at() -> f64 {
     0.25
 }
@@ -693,8 +700,8 @@ mod tests {
         );
         let judge = examples.judge.unwrap();
         assert_eq!(
-            (judge.model.as_str(), judge.refuse_at, judge.review_at),
-            ("openrouter/perplexity/pplx-decider-v1.2", 0.5, 0.25)
+            (judge.model.as_str(), judge.refuse_at, judge.object_at, judge.review_at),
+            ("openrouter/perplexity/pplx-decider-flash-v1.2", 0.5, 0.75, 0.25)
         );
         assert_eq!(examples.budgets.free_again, Some(0.1));
         assert_eq!(examples.budgets.upstream.len(), 3);

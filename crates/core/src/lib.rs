@@ -49,7 +49,7 @@ pub use directory::{Directory, DirectoryStatus};
 pub use donations::Donation;
 pub use gateway::{Caller, Gateway, StartError};
 pub use hiding::HiddenSecret;
-pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals};
+pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Totals, Verdicts};
 pub use judge::{Judgment, Verdict};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
 pub use recommend::{

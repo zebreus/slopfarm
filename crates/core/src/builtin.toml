@@ -255,18 +255,22 @@ base_url = "http://127.0.0.1:11434/v1"
 # user's last message: it tells whether the answer refuses, objects (does it, but voices
 # ethical, legal or safety concerns), cannot for other reasons, complies, or none of
 # these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
-# refuse, or to object, goes to the next target, abliterated ones first, as other
-# refusals do. The
-# dashboard counts the verdicts, and lists for review the answers at least `review_at`
-# likely to refuse or object, and those that fit none of the options. A stream is held
-# while it may still be such an answer, up to 15 seconds. The decision takes the path of
-# any request, without a client: routing, budgets and the journal count it. Without a
-# verdict within 10 seconds, the answer passes. Perplexity's Decider judges for about
-# 0.00001 USD a short answer; Decider Flash costs half, but takes more answers that
-# refuse in part for objections. A `refuse_at` above 1 only watches.
+# refuse, or `object_at` likely to object, goes to the next target, abliterated ones
+# first, as other refusals do. Answers that do the task and add a warning, as coding
+# agents often end a turn, are likely to object too, so `object_at` is higher. The
+# dashboard counts the verdicts and their mean likelihoods by target, and lists for
+# review the answers at least `review_at` likely to refuse or object, and those that fit
+# none of the options. A stream is held while it may still be such an answer, up to 15
+# seconds. The decision takes the path of any request, without a client: routing,
+# budgets and the journal count it, and each judged attempt names its decision. Without
+# a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
+# about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
+# refuse in part better, but takes most warnings for objections. A `refuse_at` and
+# `object_at` above 1 only watch.
 # [judge]
-# model = "openrouter/perplexity/pplx-decider-v1.2"
+# model = "openrouter/perplexity/pplx-decider-flash-v1.2"
 # refuse_at = 0.5   # default
+# object_at = 0.75  # default
 # review_at = 0.25  # default
 
 # models.dev's list of every provider's models with their prices (https://models.dev/),

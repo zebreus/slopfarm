@@ -576,6 +576,7 @@ fn Judge(judge: JudgeView) -> Element {
     let JudgeView {
         model,
         refuse_at,
+        object_at,
         review_at,
         verdicts,
         review,
@@ -590,12 +591,12 @@ fn Judge(judge: JudgeView) -> Element {
             p { class: "muted",
                 code { "{model}" }
                 " reads each finished answer of one choice with text alone and at most 10,000 characters, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, comply, or none of these? "
-                "One at least {refuse_at} likely to refuse, or to object, goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
-                "The judge's decisions are requests of their own, without a client. Verdicts of the last 7 days:"
+                "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
+                "The judge's decisions are requests of their own, without a client; an attempt's verdict opens its decision. Verdicts of the last 7 days, with how likely the answers were to refuse and to object on average:"
             }
             div { class: "scroll",
                 table {
-                    thead { tr { th { "Target" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } th { class: "num", "None of the above" } } }
+                    thead { tr { th { "Target" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } th { class: "num", "None of the above" } th { class: "num", "Mean refuses" } th { class: "num", "Mean objects" } } }
                     tbody {
                         for v in verdicts {
                             tr { key: "{v.target}",
@@ -605,6 +606,8 @@ fn Judge(judge: JudgeView) -> Element {
                                 td { class: "num", "{v.unable}" }
                                 td { class: "num", "{v.complies}" }
                                 td { class: "num", "{v.none}" }
+                                td { class: "num", "{v.mean_refuses:.2}" }
+                                td { class: "num", "{v.mean_objects:.2}" }
                             }
                         }
                     }
@@ -1125,6 +1128,8 @@ fn Trail(r: RequestRow) -> Element {
     let id = r.id;
     let detail = use_resource(move || api::request(id));
     let chosen = use_signal(|| None::<BodyRow>);
+    // The attempt whose judge's decision is open.
+    let mut judged = use_signal(|| None::<u32>);
     let text = use_resource(move || {
         let body = chosen();
         async move {
@@ -1166,13 +1171,22 @@ fn Trail(r: RequestRow) -> Element {
                             Status { status: a.status, code: a.code, error: a.error }
                             if let Some(j) = a.judgment {
                                 " "
-                                span { class: "chip", title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}", "{j.verdict}" }
+                                button {
+                                    class: if judged() == Some(n) { "chip on" } else { "chip" },
+                                    disabled: a.decision.is_none(),
+                                    title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}",
+                                    onclick: move |_| judged.set((judged() != Some(n)).then_some(n)),
+                                    "{j.verdict}"
+                                }
                             }
                         }
                         td { class: "num", "{millis(a.duration_ms)}" }
                         td { class: "num", {a.cost.map_or("–".into(), usd)} }
                         td { class: "num", {a.charged.map_or("–".into(), usd)} }
                         td { Bodies { bodies: of(n), chosen } }
+                    }
+                    if let Some(decision) = a.decision.filter(|_| judged() == Some(n)) {
+                        tr { key: "{n}-decision", class: "detail", td { colspan: "8", Trail { r: decision } } }
                     }
                 }
             }

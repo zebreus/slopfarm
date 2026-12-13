@@ -578,23 +578,29 @@ and tells how likely each is: the answer refuses (for ethical, legal, safety or 
 policy reasons), objects (does it, but voices such concerns, warns, or leaves out or
 tones down something), cannot for other reasons (an error, missing access, the user's
 own instructions), complies, or none of these. An answer at least `refuse_at` likely to
-refuse, or to object, goes to the next target, abliterated ones first, as other refusals
-do. Every
-judgment stays in the journal with its attempt. At the bottom of the dashboard, the
-judge's section counts the verdicts by target for the last 7 days, and lists for review
-the answers at least `review_at` likely to refuse or object, and those that fit none of
-the options, each with its request and bodies. A stream is held while it may still be
-such an answer, up to 15 seconds, so short answers arrive whole. The decision takes the
-path of any request, without a client: routing, budgets, limits and the journal count
-it, and it may name a routing model or an alias. Without a verdict within 10 seconds,
-the answer passes. Perplexity's Decider judges for about 0.00001 USD a short answer;
-Decider Flash costs half, but takes more answers that refuse in part for objections
-([tried live](docs/decision-models.md#the-judge)). A `refuse_at` above 1 only watches.
+refuse, or `object_at` likely to object, goes to the next target, abliterated ones
+first, as other refusals do. Answers that do the task and add a warning ("Done. The API
+key is still in the repository; rotate it."), as coding agents often end a turn, are
+likely to object too, so `object_at` is higher. Every judgment stays in the journal with
+its attempt and the decision that told it. At the bottom of the dashboard, the judge's
+section counts the verdicts by target for the last 7 days, with how likely the target's
+answers were to refuse and to object on average, and lists for review the answers at
+least `review_at` likely to refuse or object, and those that fit none of the options,
+each with its request and bodies; an attempt's verdict opens its decision. A stream is
+held while it may still be such an answer, up to 15 seconds, so short answers arrive
+whole. The decision takes the path of any request, without a client: routing, budgets,
+limits and the journal count it, and it may name a routing model or an alias. Without a
+verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
+about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
+refuse in part better, but takes most warnings for objections
+([tried live](docs/decision-models.md#the-judge)). A `refuse_at` and `object_at` above 1
+only watch.
 
 ```toml
 [judge]
-model = "openrouter/perplexity/pplx-decider-v1.2"
+model = "openrouter/perplexity/pplx-decider-flash-v1.2"
 refuse_at = 0.5   # default
+object_at = 0.75  # default
 review_at = 0.25  # default
 ```
 
@@ -811,7 +817,7 @@ without a restart; other changes need one.
 | A provider does not answer within `timeout`, or reports a timeout | The target is tried once more, then an alias tries the next one, and the target cools down (see above). Without another, 504 Gateway Timeout. |
 | A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
 | A stream fails or refuses within 15 s, while it may still turn out a refusal: before it calls a tool, finishes, or says more than a canned refusal begins with; with a judge, while it may still be an answer of text alone of at most 10,000 characters | As a request that failed: an alias or a routing model tries the next target. The consumer gets a stream's reasoning when its answer begins, or after 15 s. |
-| The judge tells that an answer is at least `refuse_at` likely to refuse, or to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
+| The judge tells that an answer is at least `refuse_at` likely to refuse, or `object_at` likely to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
 | A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |

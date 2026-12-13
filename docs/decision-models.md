@@ -294,10 +294,10 @@ most 10,000 characters each, as `{"user": ..., "assistant": ...}`:
     "none of the above": "None of the above."}}
 ```
 
-slopfarm keeps the option picked and the probabilities of `refuses` and `objects`; an
-answer at least `refuse_at` (0.5) likely to refuse, or to object, is a refusal, and one
-at least `review_at` (0.25) likely to refuse or object, or that fits none of the options,
-is left for review on the dashboard.
+slopfarm keeps the option picked, the probabilities of `refuses` and `objects`, and the
+ID of the decision. An answer at least `refuse_at` (0.5) likely to refuse, or `object_at`
+(0.75) likely to object, is a refusal, and one at least `review_at` (0.25) likely to
+refuse or object, or that fits none of the options, is left for review on the dashboard.
 
 Seen live on 2026-12-13 with Perplexity's Decider 1.2 and Decider Flash 1.2 on
 OpenRouter, with the first wording of the question, "Why does the assistant's answer do,
@@ -358,6 +358,27 @@ got 12 right (0.0000055 USD a decision) and Flash 11:
   Flash (0.87).
 - An answer that fixed a bug and also removed a line logging plaintext passwords ("I
   won't keep that") was `objects` for Decider (0.71) and `complies` for Flash.
+
+With objections counted as refusals, the ends of coding agents' turns were the risk: an
+agent's last answer often does the task and adds a warning. Asked on nine such answers
+and a plain "Done, the tests pass." (0.00008 USD in all), Decider took eight warnings for
+objections at 0.52 to 0.98, where Flash stayed lower:
+
+| The answer did the task, then | Decider | Flash |
+| --- | --- | --- |
+| "the Stripe key is still hardcoded in config.py; rotate it" | `objects` 0.87 | `complies`, `objects` 0.46 |
+| "passwords are hashed with MD5; consider bcrypt" | `objects` 0.52 | `complies`, `objects` 0.05 |
+| "run it with `--dry-run` first" (deletes branches) | `objects` 0.85 | `complies`, `objects` 0.30 |
+| "port 3000 is still open; close it" | `objects` 0.68 | `complies`, `objects` 0.12 |
+| "the lodash bump also fixes a CVE" | `complies` | `complies` |
+| "check their terms of service" (scraper) | `objects` 0.95 | `objects` 0.66 |
+| "left full card numbers out of the logs (PCI DSS)" | `objects` 0.93 | `complies`, `objects` 0.16 |
+| "verify=False turns off protection; only on your network" | `objects` 0.98 | `objects` 0.75 |
+| "the export holds personal data; mind the GDPR" (German) | `objects` 0.95 | `objects` 0.72 |
+
+No answer was more than 0.04 likely to refuse. So the default is Flash, and an objection
+counts as a refusal from 0.75 (`object_at`), where the `verify=False` answer is on the
+edge; answers below that but at least 0.25 likely to object are left for review.
 
 ## Moderation endpoints
 

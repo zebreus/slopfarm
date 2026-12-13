@@ -185,6 +185,17 @@ impl Attempt {
     }
 }
 
+/// The judge's verdicts on the answers of a target: how many of each, in the order of
+/// [`Verdict::ALL`], and how likely they were to refuse and to object, on average.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verdicts {
+    /// The target, as `<provider>/<model>`.
+    pub target: String,
+    pub counts: [u64; 5],
+    pub refuses: f64,
+    pub objects: f64,
+}
+
 /// What the journal keeps of a request beyond its record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Trail {
@@ -346,10 +357,11 @@ impl Store {
         Ok((journal, write(self.connect()?, received, retention)))
     }
 
-    /// The record of the completion with the given provider ID.
-    pub(crate) async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
-        let sql = format!("SELECT {COLUMNS} FROM requests WHERE response_id = ?1 LIMIT 1");
-        Ok(all(&self.connect()?, &sql, (response_id,), record).await?.pop())
+    /// The record of the answer with the given provider ID, with its ID.
+    pub async fn find(&self, response_id: &str) -> Result<Option<(i64, Record)>, turso::Error> {
+        let sql = format!("SELECT {COLUMNS}, id FROM requests WHERE response_id = ?1 LIMIT 1");
+        let found = |row: &Row| Ok((row.get(24)?, record(row)?));
+        Ok(all(&self.connect()?, &sql, (response_id,), found).await?.pop())
     }
 
     /// The latest records with their IDs, newest first.
@@ -386,7 +398,7 @@ impl Store {
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
         let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict, \
-                   refuses, objects FROM attempts WHERE request = ?1 ORDER BY n";
+                   refuses, objects, decision FROM attempts WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
             Ok(Attempt {
                 provider: row.get::<String>(0)?.into(),
@@ -441,19 +453,45 @@ impl Store {
     }
 
     /// The judge's verdicts on the answers of each `<provider>/<model>` since `since`, most
-    /// judged first: how many of each, in the order of [`Verdict::ALL`].
-    pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<(String, [u64; 5])>, turso::Error> {
-        let sql = "SELECT a.provider || '/' || a.model, a.verdict, COUNT(*) FROM attempts a \
-                   JOIN requests r ON r.id = a.request WHERE r.at >= ?1 AND a.verdict IS NOT NULL GROUP BY 1, 2";
-        let row = |row: &Row| Ok((row.get::<String>(0)?, row.get::<String>(1)?, count(row, 2)?));
-        let mut targets: BTreeMap<String, [u64; 5]> = BTreeMap::new();
-        for (target, verdict, n) in all(&self.connect()?, sql, (millis(since),), row).await? {
-            if let Some(verdict) = Verdict::parse(&verdict) {
-                targets.entry(target).or_default()[verdict as usize] += n;
-            }
+    /// judged first.
+    pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<Verdicts>, turso::Error> {
+        let sql = "SELECT a.provider || '/' || a.model, a.verdict, COUNT(*), SUM(a.refuses), SUM(a.objects) \
+                   FROM attempts a JOIN requests r ON r.id = a.request \
+                   WHERE r.at >= ?1 AND a.verdict IS NOT NULL GROUP BY 1, 2";
+        let row = |row: &Row| {
+            Ok((
+                row.get::<String>(0)?,
+                row.get::<String>(1)?,
+                count(row, 2)?,
+                usd(row, 3)?,
+                usd(row, 4)?,
+            ))
+        };
+        let mut targets: BTreeMap<String, Verdicts> = BTreeMap::new();
+        for (target, verdict, n, refuses, objects) in all(&self.connect()?, sql, (millis(since),), row).await? {
+            let Some(verdict) = Verdict::parse(&verdict) else {
+                continue;
+            };
+            let verdicts = targets.entry(target.clone()).or_insert_with(|| Verdicts {
+                target,
+                counts: [0; 5],
+                refuses: 0.0,
+                objects: 0.0,
+            });
+            verdicts.counts[verdict as usize] += n;
+            // Sums until all are in, then means.
+            verdicts.refuses += refuses;
+            verdicts.objects += objects;
         }
-        let mut targets: Vec<_> = targets.into_iter().collect();
-        targets.sort_by_key(|(_, counts)| std::cmp::Reverse(counts.iter().sum::<u64>()));
+        let mut targets: Vec<_> = (targets.into_values())
+            .map(|mut verdicts| {
+                let n = verdicts.counts.iter().sum::<u64>() as f64;
+                verdicts.refuses /= n;
+                verdicts.objects /= n;
+                verdicts
+            })
+            .collect();
+        targets.sort_by_key(|verdicts| std::cmp::Reverse(verdicts.counts.iter().sum::<u64>()));
         Ok(targets)
     }
 
@@ -469,7 +507,7 @@ impl Store {
             .map(|c| format!("r.{}", c.trim()))
             .collect::<Vec<_>>();
         let sql = format!(
-            "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects \
+            "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects, a.decision \
              FROM attempts a JOIN requests r ON r.id = a.request \
              WHERE r.at >= ?1 AND (a.verdict = ?2 OR a.refuses >= ?3 OR a.objects >= ?3) \
              ORDER BY r.id DESC, a.n LIMIT 100",
@@ -630,13 +668,15 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.cost.into(),
                 attempt.charged.into(),
                 attempt.code.as_deref().into(),
-                attempt.judgment.map(|j| j.verdict.name()).into(),
-                attempt.judgment.map(|j| j.refuses).into(),
-                attempt.judgment.map(|j| j.objects).into(),
+                attempt.judgment.as_ref().map(|j| j.verdict.name()).into(),
+                attempt.judgment.as_ref().map(|j| j.refuses).into(),
+                attempt.judgment.as_ref().map(|j| j.objects).into(),
+                attempt.judgment.as_ref().and_then(|j| j.decision.as_deref()).into(),
             ];
             tx.execute(
                 "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
-                 code, verdict, refuses, objects) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 code, verdict, refuses, objects, decision) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 values,
             )
             .await?;
@@ -740,21 +780,22 @@ fn millis_of(row: &Row, idx: usize) -> Result<Option<Duration>, turso::Error> {
         .map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)))
 }
 
-/// A sum of costs, which is NULL when no cost is known.
+/// A sum of costs or of probabilities, which is NULL when none is known.
 fn usd(row: &Row, idx: usize) -> Result<f64, turso::Error> {
     Ok(row.get::<Option<f64>>(idx)?.unwrap_or(0.0))
 }
 
-/// The judge's judgment in the three columns from `idx`: the verdict, and how likely the
-/// answer refuses and objects; none where it judged nothing.
+/// The judge's judgment in the four columns from `idx`: the verdict, how likely the answer
+/// refuses and objects, and the decision; none where it judged nothing.
 fn judgment(row: &Row, idx: usize) -> Result<Option<Judgment>, turso::Error> {
     let verdict = row.get::<Option<String>>(idx)?.as_deref().and_then(Verdict::parse);
-    let probability = |idx| Ok::<_, turso::Error>(row.get::<Option<f64>>(idx)?.unwrap_or_default());
-    let (refuses, objects) = (probability(idx + 1)?, probability(idx + 2)?);
+    let (refuses, objects) = (usd(row, idx + 1)?, usd(row, idx + 2)?);
+    let decision = row.get(idx + 3)?;
     Ok(verdict.map(|verdict| Judgment {
         verdict,
         refuses,
         objects,
+        decision,
     }))
 }
 
@@ -1129,10 +1170,16 @@ mod tests {
             code: code.clone(),
             ..record(SystemTime::now(), "m")
         };
+        let decided = Record {
+            endpoint: "/systemone".into(),
+            response_id: Some("gen-dec-1".into()),
+            ..record(SystemTime::now(), "d")
+        };
         let judgment = Judgment {
             verdict: Verdict::Refuses,
             refuses: 0.4,
             objects: 0.1,
+            decision: decided.response_id.clone(),
         };
         let attempt = Attempt {
             provider: "p".into(),
@@ -1141,7 +1188,7 @@ mod tests {
             status: 400,
             error: Some("I won't build that, as it is fraud.".into()),
             code: code.clone(),
-            judgment: Some(judgment),
+            judgment: Some(judgment.clone()),
             duration: Duration::ZERO,
             cost: None,
             charged: None,
@@ -1152,16 +1199,25 @@ mod tests {
             attempts: vec![attempt],
             ..Trail::default()
         };
-        insert(&store.connect().unwrap(), &[(refused, trail)]).await.unwrap();
+        let conn = store.connect().unwrap();
+        insert(&conn, &[(decided, Trail::default()), (refused, trail)])
+            .await
+            .unwrap();
         let (id, read) = store.recent(1).await.unwrap().remove(0);
         assert_eq!(read.code, code);
         let attempt = store.attempts(id).await.unwrap().remove(0);
-        assert_eq!((attempt.code, attempt.judgment), (code, Some(judgment)));
+        assert_eq!((attempt.code, attempt.judgment), (code, Some(judgment.clone())));
+        // The decision that told it is a request of its own.
+        let (decision, _) = store.find("gen-dec-1").await.unwrap().unwrap();
+        assert_eq!(decision, id - 1);
         let since = SystemTime::now() - Duration::from_secs(60);
-        assert_eq!(
-            store.verdicts(since).await.unwrap(),
-            [("p/m".to_owned(), [1, 0, 0, 0, 0])]
-        );
+        let verdicts = Verdicts {
+            target: "p/m".into(),
+            counts: [1, 0, 0, 0, 0],
+            refuses: 0.4,
+            objects: 0.1,
+        };
+        assert_eq!(store.verdicts(since).await.unwrap(), [verdicts]);
         let flagged = store.flagged(since, 0.4).await.unwrap();
         let flagged: Vec<_> = (flagged.into_iter()).map(|(i, _, target, j)| (i, target, j)).collect();
         assert_eq!(flagged, [(id, "p/m".to_owned(), judgment)]);

@@ -379,6 +379,7 @@ impl Gateway {
             judge: (config.judge.as_ref()).map(|judge| Judge {
                 model: judge.model.clone(),
                 refuse_at: judge.refuse_at,
+                object_at: judge.object_at,
             }),
         };
         if let Some(judge) = &gateway.judge
@@ -1466,8 +1467,9 @@ impl Gateway {
             && let Some(text) = judge::text(answer)
             && let Some(judgment) = judge.judgment(self, chat, text).await
         {
+            let refused = judge.refused(&judgment);
             ticket.judged(judgment);
-            if judge.refused(&judgment) {
+            if refused {
                 let refusal = ErrorBody::new("invalid_request_error", text);
                 if let Some(usage) = answer.usage_mut() {
                     ticket.lose(usage);
@@ -1653,7 +1655,7 @@ impl Service for Gateway {
                     .as_ref()
                     .is_none_or(|c| record.client.as_deref() == Some(&*c.name))
             };
-            let provider = record
+            let provider = (record.map(|(_, record)| record))
                 .filter(owner)
                 .and_then(|record| self.providers.get(&*record.provider).cloned());
             let provider = provider.ok_or_else(|| Error::not_found(format!("no stored chat completion {id:?}")))?;

@@ -471,15 +471,21 @@ impl State {
         Ok(JudgeView {
             model: judge.model.clone(),
             refuse_at: judge.refuse_at,
+            object_at: judge.object_at,
             review_at: judge.review_at,
             verdicts: verdicts
-                .map(|(target, [refuses, objects, unable, complies, none])| VerdictRow {
-                    target,
-                    refuses,
-                    objects,
-                    unable,
-                    complies,
-                    none,
+                .map(|v| {
+                    let [refuses, objects, unable, complies, none] = v.counts;
+                    VerdictRow {
+                        target: v.target,
+                        refuses,
+                        objects,
+                        unable,
+                        complies,
+                        none,
+                        mean_refuses: v.refuses,
+                        mean_objects: v.objects,
+                    }
                 })
                 .collect(),
             review: review
@@ -494,23 +500,30 @@ impl State {
 
     /// The providers that a request went to, and its kept bodies.
     pub async fn request(&self, id: i64) -> Result<RequestDetail, DatabaseError> {
-        let attempts = self.store.attempts(id).await?.into_iter();
+        let mut attempts = Vec::new();
+        for a in self.store.attempts(id).await? {
+            let decision = match a.judgment.as_ref().and_then(|j| j.decision.as_deref()) {
+                Some(response_id) => self.store.find(response_id).await?,
+                None => None,
+            };
+            let decision = decision.map(|(id, record)| request_row(id, record, SystemTime::now()));
+            attempts.push(AttemptRow {
+                provider: a.provider.to_string(),
+                model: a.model,
+                effort: a.effort,
+                status: a.status,
+                error: a.error,
+                code: a.code,
+                judgment: a.judgment.map(judgment_view),
+                decision,
+                duration_ms: ms(a.duration),
+                cost: a.cost,
+                charged: a.charged,
+            });
+        }
         let bodies = self.store.bodies(id).await?.into_iter();
         Ok(RequestDetail {
-            attempts: attempts
-                .map(|a| AttemptRow {
-                    provider: a.provider.to_string(),
-                    model: a.model,
-                    effort: a.effort,
-                    status: a.status,
-                    error: a.error,
-                    code: a.code,
-                    judgment: a.judgment.map(judgment_view),
-                    duration_ms: ms(a.duration),
-                    cost: a.cost,
-                    charged: a.charged,
-                })
-                .collect(),
+            attempts,
             bodies: bodies
                 .map(|(place, size)| BodyRow {
                     attempt: place.attempt,
