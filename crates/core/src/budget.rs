@@ -58,23 +58,14 @@ struct Ledger {
     spent: Mutex<Spent>,
 }
 
-/// What the requests of a budget cost, and what that left in each window.
+/// What the requests of a budget cost, and whether that used up each window.
 #[derive(Debug)]
 struct Spent {
     /// What requests cost and when they finished, oldest first, as far back as the
     /// longest window.
     costs: VecDeque<(SystemTime, f64)>,
-    /// Of each window, what the last cost left in it.
-    tallies: Vec<Tally>,
-}
-
-/// What a cost left in a window.
-#[derive(Debug, Clone, Default)]
-struct Tally {
-    /// How many of the newest costs the window counted, and what they add up to.
-    counted: usize,
-    total: f64,
-    used_up: bool,
+    /// Whether each window was used up when the last cost came.
+    used_up: Vec<bool>,
 }
 
 /// How a budget that is used up answers: at a pace, one request at a time.
@@ -338,7 +329,7 @@ impl Ledger {
         };
         let spent = Spent {
             costs: VecDeque::new(),
-            tallies: vec![Tally::default(); limits.len()],
+            used_up: vec![false; limits.len()],
         };
         Ok(Self {
             layer,
@@ -365,20 +356,14 @@ impl Ledger {
     /// the longest window is forgotten.
     fn charge(&self, finished: SystemTime, usd: f64) {
         let mut spent = lock(&self.spent);
-        let Spent { costs, tallies } = &mut *spent;
-        for ((_, window, limit), tally) in self.limits.iter().zip(tallies) {
-            while let Some(&(at, cost)) = costs.get(costs.len() - tally.counted)
-                && at + *window <= finished
-            {
-                tally.counted -= 1;
-                tally.total -= cost;
-            }
-            tally.used_up = self.used_up(tally.used_up, tally.total, *limit);
-            tally.counted += 1;
-            tally.total += usd;
-            tally.used_up = self.used_up(tally.used_up, tally.total, *limit);
+        let Spent { costs, used_up } = &mut *spent;
+        for ((_, window, limit), used_up) in self.limits.iter().zip(used_up) {
+            let total = recent(costs, *window, finished).fold(0.0, |total, (_, cost)| total + cost);
+            *used_up = self.used_up(self.used_up(*used_up, total, *limit), total + usd, *limit);
         }
-        costs.push_back((finished, usd));
+        // Requests may finish in another order than they are charged.
+        let at = costs.partition_point(|(at, _)| *at <= finished);
+        costs.insert(at, (finished, usd));
         let horizon = self.horizon();
         while costs.front().is_some_and(|(at, _)| *at + horizon <= finished) {
             costs.pop_front();
@@ -401,13 +386,13 @@ impl Ledger {
     /// Each window as it stands.
     fn windows(&self, now: SystemTime) -> Vec<BudgetWindow> {
         let spent = lock(&self.spent);
-        (self.limits.iter().zip(&spent.tallies))
-            .map(|((text, window, limit), tally)| {
-                let recent = || spent.costs.iter().filter(|(at, _)| *at + *window > now);
+        (self.limits.iter().zip(&spent.used_up))
+            .map(|((text, window, limit), was)| {
+                let recent = || recent(&spent.costs, *window, now);
                 // From +0.0: a sum of no floats is -0.0, which consumers would see.
                 let total = recent().fold(0.0, |total, (_, cost)| total + cost);
                 // Since the last cost, spending only aged out, which may leave it free again.
-                let used_up = self.used_up(tally.used_up, total, *limit);
+                let used_up = self.used_up(*was, total, *limit);
                 // More is free once enough of the oldest costs age out: any cost while the
                 // window is not used up, else enough that it is free again.
                 let free = if used_up { self.again(*limit) } else { total };
@@ -459,6 +444,15 @@ impl Ledger {
                 throttle: self.throttle.clone(),
             })
     }
+}
+
+/// The costs that a window counts at `now`, oldest first.
+fn recent(
+    costs: &VecDeque<(SystemTime, f64)>,
+    window: Duration,
+    now: SystemTime,
+) -> impl Iterator<Item = &(SystemTime, f64)> {
+    costs.iter().filter(move |(at, _)| *at + window > now)
 }
 
 /// Calls `each` with every text of an answer or a chunk, and whether it is reasoning.
@@ -762,6 +756,19 @@ mod tests {
             (exceeded.window.as_str(), exceeded.retry),
             ("10m", Duration::from_secs(310))
         );
+    }
+
+    #[test]
+    fn costs_count_by_when_they_finished_whatever_their_order() {
+        let budgets = budgets(&[("smart", &[("1m", 1.0)])]);
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let at = |seconds: u64| t0 + Duration::from_secs(seconds);
+        budgets.charge(Layer::Downstream, "smart", at(30), 0.5);
+        // A request that finished earlier is charged after a later one; a minute on, it has
+        // left the window, which holds 0.95 of 1 USD.
+        budgets.charge(Layer::Downstream, "smart", at(5), 0.4);
+        budgets.charge(Layer::Downstream, "smart", at(66), 0.45);
+        assert!(budgets.admit([(Layer::Downstream, "smart")], at(66)).is_ok());
     }
 
     #[test]
