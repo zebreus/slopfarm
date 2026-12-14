@@ -22,7 +22,7 @@ use slopfarm_upstream::{
 use crate::benchmarks::Benchmarks;
 use crate::blobs::Blobs;
 use crate::budget::{Budgets, Exceeded, Layer, Pace, Paced, Spending};
-use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, capture, instant, matches};
+use crate::config::{self, Config, ConfigError, CostMultiplier, INTERNAL, Judge, capture, instant, matches};
 use crate::cooldown::Cooldowns;
 use crate::cost::{FetchedPrices, Prices, Pricing};
 use crate::decisionbench::DecisionBench;
@@ -31,7 +31,7 @@ use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoni
 use crate::hiding::{Hidden, Revealed, Secrets};
 use crate::images;
 use crate::journal::{GONE, Journal, Record, Store};
-use crate::judge::{self, Judge};
+use crate::judge;
 use crate::lists::Lists;
 use crate::meter::{Asked, Metered, Ticket, Within};
 use crate::metrics::Metrics;
@@ -380,11 +380,7 @@ impl Gateway {
             routers,
             directory,
             prices,
-            judge: (config.judge.as_ref()).map(|judge| Judge {
-                model: judge.model.clone(),
-                refuse_at: judge.refuse_at,
-                object_at: judge.object_at,
-            }),
+            judge: config.judge.clone(),
         };
         if let Some(judge) = &gateway.judge
             && gateway.router(&judge.model).is_none()
@@ -1067,6 +1063,12 @@ impl Gateway {
         // the prompt depends on the request as it came.
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
         let (starts, tokens) = (prefixes::starts(&sent, &self.blobs), tokens::count(&sent, &self.blobs));
+        // A request within another was let in with it, and the budgets of the other's client
+        // and model count what it costs.
+        let (nested, client, counted) = match &within {
+            Some(within) => (true, within.client.clone(), within.model.clone()),
+            None => (false, caller.as_ref().map(|caller| caller.name.clone()), model.clone()),
+        };
         let asked = match within {
             Some(within) => Asked::Within(within),
             None => Asked::Consumer((self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes())),
@@ -1100,7 +1102,7 @@ impl Gateway {
             let (targets, uncensored, asked) = match self.router(&model) {
                 Some(router) => {
                     let asked = request.chat().and_then(take_reasoning);
-                    let budgeted = self.budgeted(caller.as_deref());
+                    let budgeted = self.budgeted(client.as_deref());
                     let effort = asked.clone().flatten();
                     let (targets, route, uncensored) =
                         router.route(&request, stream, tokens, &starts, effort, budgeted)?;
@@ -1119,13 +1121,20 @@ impl Gateway {
                     (targets, uncensored, None)
                 }
             };
-            let pace = self.admit(caller.as_deref(), &model, &targets).await?;
+            let pace = match nested {
+                true => None,
+                false => self.admit(client.as_deref(), &model, &targets).await?,
+            };
             // Secrets never reach a provider, nor a search provider; the answer gets them back.
             let hidden = match &self.secrets {
                 Some(secrets) => (secrets.hide(&mut request))
                     .map_err(|e| Error::internal(format!("cannot hide the secrets of the request: {e}")))?,
                 None => Hidden::default(),
             };
+            // The judge reads what the user asked, without what the search adds.
+            if let (Some(_), Some(chat)) = (&self.judge, request.chat()) {
+                ticket.asks(judge::question(chat));
+            }
             if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {
                 let started = SystemTime::now();
                 let searched = searcher.answer(chat, options).await;
@@ -1158,7 +1167,7 @@ impl Gateway {
             let retry = next.clone();
             let target = next.name();
             let pricing = self.pricing(&next);
-            let uncounted = self.uncounted(caller.as_deref(), &model, &next, &pricing);
+            let uncounted = self.uncounted(client.as_deref(), &counted, &next, &pricing);
             let Target {
                 provider,
                 model: upstream_model,
@@ -1288,20 +1297,20 @@ impl Gateway {
     }
 
     /// Whether a budget limits what a client's requests are charged.
-    fn budgeted(&self, caller: Option<&Caller>) -> bool {
-        caller.is_some_and(|caller| self.budgets.limit(Layer::Client, &caller.name))
+    fn budgeted(&self, client: Option<&str>) -> bool {
+        client.is_some_and(|client| self.budgets.limit(Layer::Client, client))
     }
 
     /// Whether a budget counts what a client's requests for a model are charged: one of
     /// the model as requested, or of the client.
-    fn charged(&self, caller: Option<&Caller>, model: &str) -> bool {
-        self.budgets.limit(Layer::Downstream, model) || self.budgeted(caller)
+    fn charged(&self, client: Option<&str>, model: &str) -> bool {
+        self.budgets.limit(Layer::Downstream, model) || self.budgeted(client)
     }
 
     /// Whether a budget would count what a target costs, but slopfarm cannot tell: a budget
     /// counts a target at its price, or at the cost its provider reports.
-    fn uncounted(&self, caller: Option<&Caller>, model: &str, target: &Target, pricing: &Pricing) -> bool {
-        pricing.costless() && (self.charged(caller, model) || self.budgets.limit(Layer::Upstream, &target.name()))
+    fn uncounted(&self, client: Option<&str>, model: &str, target: &Target, pricing: &Pricing) -> bool {
+        pricing.costless() && (self.charged(client, model) || self.budgets.limit(Layer::Upstream, &target.name()))
     }
 
     /// Lets a request go ahead if the budgets of its model and of its client have money
@@ -1310,14 +1319,13 @@ impl Gateway {
     /// when it is tried, and a routing model leaves out what the budgets cannot count. Past
     /// a budget that throttles, the request waits for its turn and gets the pace to answer
     /// at.
-    async fn admit(&self, caller: Option<&Caller>, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
+    async fn admit(&self, client: Option<&str>, model: &str, targets: &[Target]) -> Result<Option<Pace>, Error> {
         let unknown =
-            |t: &&Target| !t.provider.dialect.publishes_prices() && self.uncounted(caller, model, t, &self.pricing(t));
+            |t: &&Target| !t.provider.dialect.publishes_prices() && self.uncounted(client, model, t, &self.pricing(t));
         if let Some(t) = targets.iter().find(unknown) {
             return Err(unpriced(model, &t.name(), "give it a price under [prices]"));
         }
-        let names =
-            || (caller.map(|caller| (Layer::Client, &*caller.name)).into_iter()).chain([(Layer::Downstream, model)]);
+        let names = || (client.map(|client| (Layer::Client, client)).into_iter()).chain([(Layer::Downstream, model)]);
         let Err(exceeded) = self.budgets.admit(names(), SystemTime::now()) else {
             return Ok(None);
         };
@@ -1482,11 +1490,12 @@ impl Gateway {
         }
         // An answer to judge waits for its judgment; one that refuses fails as other
         // refusals do. The decision is part of the attempt.
-        if let (Some(judge), [Produced::Whole(answer)], Some(chat)) = (&self.judge, &mut copies[..], request.chat())
+        if let (Some(judge), [Produced::Whole(answer)], Some(question)) =
+            (&self.judge, &mut copies[..], ticket.question())
             && let Some(text) = judge::text(answer)
         {
             let decision = ticket.within();
-            let judgment = judge.judgment(self, decision.clone(), chat, text).await;
+            let judgment = judge.judgment(self, decision.clone(), &question, text).await;
             let refused = judgment.as_ref().is_some_and(|judgment| judge.refused(judgment));
             ticket.judged(judgment, &decision);
             if refused {
@@ -1586,7 +1595,7 @@ impl Service for Gateway {
             .filter(|model| permit(caller.as_ref(), &model.id).is_ok())
             .collect();
         aliases.iter_mut().for_each(|alias| self.describe(alias));
-        let budgeted = self.budgeted(caller.as_deref());
+        let budgeted = self.budgeted(caller.as_ref().map(|caller| &*caller.name));
         let routers = self.routers.iter().map(|router| router.listed(budgeted));
         let aliases = aliases.into_iter().chain(routers);
         // Internal clients, and all without clients, see each provider's models under
@@ -1630,7 +1639,7 @@ impl Service for Gateway {
     async fn model(&self, caller: Self::Caller, id: String) -> Result<Model, Error> {
         permit(caller.as_ref(), &id)?;
         if let Some(router) = self.router(&id) {
-            return Ok(router.listed(self.budgeted(caller.as_deref())));
+            return Ok(router.listed(self.budgeted(caller.as_ref().map(|caller| &*caller.name))));
         }
         let mut model = match self.aliases.contains_key(&id) {
             true => Model::new(id, "slopfarm"),
@@ -1675,9 +1684,7 @@ impl Service for Gateway {
                     .as_ref()
                     .is_none_or(|c| record.client.as_deref() == Some(&*c.name))
             };
-            let provider = (record.map(|(_, record)| record))
-                .filter(owner)
-                .and_then(|record| self.providers.get(&*record.provider).cloned());
+            let provider = (record.filter(owner)).and_then(|record| self.providers.get(&*record.provider).cloned());
             let provider = provider.ok_or_else(|| Error::not_found(format!("no stored chat completion {id:?}")))?;
             let query = request.query.map(|q| format!("?{q}")).unwrap_or_default();
             (provider, format!("{}{query}", request.path))

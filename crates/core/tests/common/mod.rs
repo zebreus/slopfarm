@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Config, FetchedPrices, Gateway, Limits, Recommender, Record, Source, Store};
+use slopfarm_core::{Attempt, Config, FetchedPrices, Gateway, Limits, Recommender, Record, Source, Store};
 use tower::ServiceExt;
 
 /// Serves a mock provider on a free port; its base URL.
@@ -361,6 +361,19 @@ impl<M> Setup<M> {
         self.writer.await.unwrap();
         let records = self.store.recent(1000).await.unwrap();
         records.into_iter().rev().map(|(_, record)| record).collect()
+    }
+
+    /// Stops the gateway; the journal's requests, oldest first, each with its attempts as
+    /// the journal numbers them: the attempt's number, the one it judged if it is the
+    /// judge's, and the attempt.
+    pub async fn requests(self) -> Vec<(Record, Vec<(u32, Option<u32>, Attempt)>)> {
+        let store = self.store.clone();
+        self.records().await;
+        let mut requests = Vec::new();
+        for (id, record) in store.recent(1000).await.unwrap().into_iter().rev() {
+            requests.push((record, store.attempts(id).await.unwrap()));
+        }
+        requests
     }
 }
 

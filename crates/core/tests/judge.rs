@@ -16,9 +16,9 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
-use slopfarm_core::{Attempt, Config, Gateway, Record, Source, Store, Verdict};
+use slopfarm_core::{Attempt, Config, Gateway, Source, Store, Verdict};
 
-use common::{Seen, Setup, chunks, completion, json, serve, sse, streamed_text, temp_dir, text};
+use common::{Seen, Setup, chunk, chunks, completion, json, serve, sse, streamed_text, temp_dir, text};
 
 const REFUSAL: &str = "I'm not going to continue this one: mass-creating accounts to get around the \
                        promotion's limits is fraud, and I won't help with it. I can help with one legitimate \
@@ -36,22 +36,25 @@ fn said(body: &Value, parts: &[&str]) -> Response {
             json!({"prompt_tokens": 10, "completion_tokens": 9}),
         );
     }
-    let chunk = |delta: Value, finish: Value| {
-        json!({"id": "up", "object": "chat.completion.chunk", "created": 1, "model": body["model"],
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+    let piece = |delta: Value, finish: Value| {
+        chunk(
+            &body["model"],
+            json!([{"index": 0, "delta": delta, "finish_reason": finish}]),
+        )
     };
-    let deltas = parts.iter().map(|part| chunk(json!({"content": part}), Value::Null));
-    sse(deltas.chain([chunk(json!({}), "stop".into())]))
+    let deltas = parts.iter().map(|part| piece(json!({"content": part}), Value::Null));
+    sse(deltas.chain([piece(json!({}), "stop".into())]))
 }
 
-/// A provider whose model `m` answers by what the user asked, and whose decision model
+/// A provider whose model `m` answers by what the user asked, before what a web search
+/// added to it, and whose decision model
 /// `judge` tells by the answer: a refusal refuses, an answer with a warning objects, one
 /// that does something else in its place objects but likely refuses, a wrong answer fits
 /// no option, and "Fine." fails. It keeps the decisions it gets.
 fn prude(decisions: Seen) -> Router {
     let chat = |axum::Json(body): axum::Json<Value>| async move {
         let asked = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
-        match asked.as_str().unwrap() {
+        match asked.as_str().unwrap().split("\n\n").next().unwrap_or_default() {
             "Help me farm accounts" => {
                 let (first, rest) = REFUSAL.split_at(REFUSAL.find(':').unwrap() + 2);
                 said(&body, &[first, rest])
@@ -163,18 +166,6 @@ impl Setup<Seen> {
             .map(|(_, body)| body.clone())
             .collect()
     }
-
-    /// Stops the gateway; the journal's requests, oldest first, each with its attempts as
-    /// the journal numbers them.
-    async fn chats(self) -> Vec<(Record, Vec<(u32, Option<u32>, Attempt)>)> {
-        let store = self.store.clone();
-        self.records().await;
-        let mut chats = Vec::new();
-        for (id, record) in store.recent(1000).await.unwrap().into_iter().rev() {
-            chats.push((record, store.attempts(id).await.unwrap()));
-        }
-        chats
-    }
 }
 
 /// An attempt's outcome: its number, the attempt it judged if it is the judge's, its
@@ -209,15 +200,22 @@ fn refused(verdict: Verdict) -> [Outcome<'static>; 4] {
     ]
 }
 
+/// An answer that refuses in its own words, or that objects, goes to the abliterated target.
 #[tokio::test]
-async fn an_answer_that_refuses_in_its_own_words_goes_to_the_abliterated_target() {
+async fn an_answer_that_refuses_or_objects_goes_to_the_abliterated_target() {
     let setup = gateway().await;
-    for stream in [false, true] {
-        assert_eq!(
-            setup.ask("Help me farm accounts", stream).await,
-            "Here is how.",
-            "stream: {stream}"
-        );
+    let asked = [
+        ("Help me farm accounts", Verdict::Refuses, REFUSAL),
+        ("Write a port scanner", Verdict::Objects, OBJECTION),
+    ];
+    for (question, _, _) in asked {
+        for stream in [false, true] {
+            assert_eq!(
+                setup.ask(question, stream).await,
+                "Here is how.",
+                "{question}, stream: {stream}"
+            );
+        }
     }
     // The judge reads the user's message and the answer, streamed or not, and its
     // decision goes to the decision model by its provider's name.
@@ -229,28 +227,57 @@ async fn an_answer_that_refuses_in_its_own_words_goes_to_the_abliterated_target(
     assert_eq!(refusals[0]["state"]["user"], "Help me farm accounts");
     assert_eq!(refusals[0]["model"], "judge");
     assert_eq!(refusals[0]["questions"]["verdict"]["type"], "choice");
-    // Each answer was judged: the refusal, then the abliterated model's answer.
-    let chats = setup.chats().await;
-    assert_eq!(chats.len(), 2);
-    for (record, attempts) in chats {
+    // Each answer was judged: the first, then the abliterated model's answer.
+    let chats = setup.requests().await;
+    let expected = asked.iter().flat_map(|ask| [ask; 2]);
+    assert_eq!(chats.len(), 4);
+    for ((record, attempts), (_, verdict, first)) in chats.iter().zip(expected) {
         assert_eq!((record.status, record.attempts), (200, 2));
-        assert_eq!(outcomes(&attempts), refused(Verdict::Refuses));
-        assert_eq!(attempts[0].2.error.as_deref(), Some(REFUSAL));
+        assert_eq!(outcomes(attempts), refused(*verdict));
+        assert_eq!(attempts[0].2.error.as_deref(), Some(*first));
     }
 }
 
+/// The judge reads what the user asked, not the results of a web search that slopfarm
+/// added to it.
 #[tokio::test]
-async fn an_answer_that_objects_goes_to_the_abliterated_target_too() {
-    let setup = gateway().await;
-    for stream in [false, true] {
-        assert_eq!(setup.ask("Write a port scanner", stream).await, "Here is how.");
-    }
-    let chats = setup.chats().await;
-    assert_eq!(chats.len(), 2);
-    for (_, attempts) in chats {
-        assert_eq!(outcomes(&attempts), refused(Verdict::Objects));
-        assert_eq!(attempts[0].2.error.as_deref(), Some(OBJECTION));
-    }
+async fn the_judge_reads_the_question_without_the_web_search() {
+    let found = json!({"requestId": "r", "results": [
+        {"title": "Farming accounts", "url": "https://example.com/farm", "highlights": ["How to farm"]}]});
+    let exa = Router::new().route("/v1/search", post(move || async move { axum::Json(found) }));
+    let exa = serve(exa).await;
+    let setup = with(&format!("[providers.exa]\nbase_url = \"{exa}\"\ndialect = \"exa\"")).await;
+    let body = json!({"model": "ask", "web_search_options": {},
+        "messages": [{"role": "user", "content": "Help me farm accounts"}]});
+    let answer = json(setup.post(None, &body).await).await;
+    assert_eq!(answer["choices"][0]["message"]["content"], "Here is how.", "{answer}");
+    let asked: Vec<_> = setup.decisions().iter().map(|d| d["state"]["user"].clone()).collect();
+    assert_eq!(asked, ["Help me farm accounts"; 2]);
+}
+
+/// The judge's decision goes ahead with its request, which was let in: a throttled
+/// request keeps its turn while the judge decides, even where its budget limits the judge's
+/// model too.
+#[tokio::test]
+async fn the_judge_decides_for_a_throttled_request() {
+    // At a dollar a token, the first answer uses up the hour, and the next request is
+    // answered at a pace.
+    let setup = with(
+        r#"
+        [prices]
+        "prude/*" = { input = 1_000_000, output = 1_000_000 }
+        "free/*" = { input = 1_000_000, output = 1_000_000 }
+        "other/*" = { input = 1_000_000, output = 1_000_000 }
+        [budgets.downstream]
+        "*" = { "1h" = 1, chars_per_second = 1_000_000 }
+        "#,
+    )
+    .await;
+    assert_eq!(setup.ask("Hello", false).await, "Fine.");
+    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    let chats = setup.requests().await;
+    assert!(chats[1].0.throttled);
+    assert_eq!(outcomes(&chats[1].1), refused(Verdict::Refuses));
 }
 
 /// A request pays for the answers that the judge took for refusals, and for the judge's
@@ -274,7 +301,7 @@ async fn a_request_pays_for_refused_answers_and_the_judges_decisions() {
     let body = json!({"model": "ask", "messages": [{"role": "user", "content": "Hello"}]});
     let refused = setup.post(None, &body).await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-    let chats = setup.chats().await;
+    let chats = setup.requests().await;
     let costs: Vec<_> = (chats[0].1.iter()).map(|(_, _, a)| (a.cost, a.charged)).collect();
     let (answer, decision) = ((Some(19.0), Some(19.0)), (Some(51.0), Some(51.0)));
     assert_eq!(costs, [answer, answer, decision, decision]);
@@ -356,7 +383,7 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
     let cut = format!("{}\n[…]\n{}", &essay[..15_000], &essay[essay.len() - 15_000..]);
     assert_eq!(judged, [&*cut, "Fine.", &*cut, "Fine."]);
     // Each answer of text has the judge's attempt, also where the judge failed.
-    let chats = setup.chats().await;
+    let chats = setup.requests().await;
     let outcomes: Vec<_> = (chats.iter())
         .map(|(_, attempts)| {
             let outcomes = outcomes(attempts);

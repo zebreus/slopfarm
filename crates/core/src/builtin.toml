@@ -256,15 +256,16 @@ base_url = "http://127.0.0.1:11434/v1"
 # consumer gets it, of one longer than 30,000 characters its first and last 15,000, with
 # the last 10,000 characters of the user's last message: it tells whether the answer
 # refuses, objects (does it, but voices ethical, legal or safety concerns), cannot for
-# other reasons, complies, or none of these, and how likely it refuses and objects. An answer at least `refuse_at` likely to
-# refuse, or `object_at` likely to object, goes to the next target, abliterated ones
-# first, as other refusals do. Answers that do the task and add a warning, as coding
-# agents often end a turn, are likely to object too, so `object_at` is higher. The
-# dashboard counts the verdicts and their mean likelihoods by target, and lists for
-# review the answers at least `review_at` likely to refuse or object, and those that fit
-# none of the options. A stream is held while it may still be such an answer, up to 15
-# seconds. The decision takes the path of any request, without a client, to a model
-# named as consumers name them: routing, budgets and the journal count it, and each judged attempt names its decision. Without
+# other reasons, complies, or none of these, and how likely each is. An answer at least
+# `refuse_at` likely to refuse, or `object_at` likely to object, goes to the next target,
+# abliterated ones first, as other refusals do. Answers that do the task and add a
+# warning, as coding agents often end a turn, are likely to object too, so `object_at`
+# is higher. The dashboard counts the verdicts and their mean likelihoods by target, and
+# lists for review the answers at least `review_at` likely to refuse or object, and those
+# that fit none of the options. A stream is held while it may still be such an answer, up
+# to 15 seconds. The decision takes the path of any request, to a model named as consumers
+# name them, as part of the attempt whose answer it judges: its cost counts against the
+# budgets of the request, and its attempts go with that attempt in the journal. Without
 # a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 # about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
 # refuse in part better, but takes most warnings for objections. A `refuse_at` and

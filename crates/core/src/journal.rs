@@ -367,11 +367,10 @@ impl Store {
         Ok((journal, write(self.connect()?, received, retention)))
     }
 
-    /// The record of the answer with the given provider ID, with its ID.
-    pub async fn find(&self, response_id: &str) -> Result<Option<(i64, Record)>, turso::Error> {
-        let sql = format!("SELECT {COLUMNS}, id FROM requests WHERE response_id = ?1 LIMIT 1");
-        let found = |row: &Row| Ok((row.get(26)?, record(row)?));
-        Ok(all(&self.connect()?, &sql, (response_id,), found).await?.pop())
+    /// The record of the answer with the given provider ID.
+    pub(crate) async fn find(&self, response_id: &str) -> Result<Option<Record>, turso::Error> {
+        let sql = format!("SELECT {COLUMNS} FROM requests WHERE response_id = ?1 LIMIT 1");
+        Ok(all(&self.connect()?, &sql, (response_id,), record).await?.pop())
     }
 
     /// The latest records with their IDs, newest first.

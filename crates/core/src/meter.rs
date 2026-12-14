@@ -37,12 +37,15 @@ pub(crate) enum Asked {
 }
 
 /// A request that slopfarm asks on behalf of another's attempt, such as the judge's
-/// decision on its answer. Its attempts go to that attempt, which the other's record keeps
-/// and whose costs count against the other's budgets, and its spans under the other's.
+/// decision on its answer. It goes ahead with the other, which was let in: its attempts go
+/// to that attempt, which the other's record keeps and whose costs count against the
+/// budgets of the other's client and model, and its spans under the other's.
 #[derive(Debug, Clone)]
 pub(crate) struct Within {
     trace: Parent,
     attempts: Arc<Mutex<Vec<Attempt>>>,
+    pub(crate) client: Option<Arc<str>>,
+    pub(crate) model: String,
 }
 
 /// A request in progress. It completes its record when the request finishes, or
@@ -79,6 +82,8 @@ pub(crate) struct Ticket {
     watching: Option<Watching>,
     /// Where the attempts go of a request on behalf of another's attempt.
     within: Option<Arc<Mutex<Vec<Attempt>>>>,
+    /// What the user asked, for the judge, before slopfarm added to it.
+    question: Option<String>,
 }
 
 impl Ticket {
@@ -98,7 +103,7 @@ impl Ticket {
                 trail.consumer.request = sent.unwrap_or_default().into();
                 (None, None)
             }
-            Asked::Within(Within { trace, attempts }) => (Some(trace), Some(attempts)),
+            Asked::Within(Within { trace, attempts, .. }) => (Some(trace), Some(attempts)),
         };
         Self {
             journal,
@@ -117,6 +122,7 @@ impl Ticket {
             trying: None,
             watching: None,
             within,
+            question: None,
         }
     }
 
@@ -157,11 +163,25 @@ impl Ticket {
         self.trace.searched(started, result.map(|(provider, _)| &**provider));
     }
 
+    /// Notes what the user asked, for the judge, before slopfarm adds to it, such as the
+    /// results of a web search.
+    pub(crate) fn asks(&mut self, question: String) {
+        self.question = Some(question);
+    }
+
+    /// What the user asked, if noted.
+    pub(crate) fn question(&self) -> Option<String> {
+        self.question.clone()
+    }
+
     /// Where a request on behalf of the attempt in progress goes.
     pub(crate) fn within(&self) -> Within {
+        let record = self.record.as_ref();
         Within {
             trace: self.trace.parent(),
             attempts: Arc::default(),
+            client: record.and_then(|record| record.client.clone()),
+            model: record.map(|record| record.model.clone()).unwrap_or_default(),
         }
     }
 

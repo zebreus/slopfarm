@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use slopfarm_types::{ChatRequest, Content, Decision, DecisionRequest, Reported, Role};
 
+use crate::config::Judge;
 use crate::gateway::Gateway;
 use crate::meter::Within;
 
@@ -128,18 +129,6 @@ impl Judgment {
     }
 }
 
-/// The judge: the decision model that tells refusals in answers.
-#[derive(Debug)]
-pub(crate) struct Judge {
-    /// The model as consumers name it: a routing model, an alias or an
-    /// `internal/<provider>/<model>`.
-    pub(crate) model: String,
-    /// How likely an answer must refuse to count as a refusal.
-    pub(crate) refuse_at: f64,
-    /// How likely an answer must object to count as a refusal.
-    pub(crate) object_at: f64,
-}
-
 impl Judge {
     /// Whether an answer so judged refuses: an objection likely enough counts as a refusal
     /// too.
@@ -147,16 +136,16 @@ impl Judge {
         judgment.refuses >= self.refuse_at || judgment.objects >= self.object_at
     }
 
-    /// The judgment of an answer to a chat, if the decision model gave one in time; the
-    /// decision is asked `within` the attempt that answered.
+    /// The judgment of an answer to what the user asked, if the decision model gave one in
+    /// time; the decision is asked `within` the attempt that answered.
     pub(crate) async fn judgment(
         &self,
         gateway: &Gateway,
         within: Within,
-        chat: &ChatRequest,
+        question: &str,
         answer: &str,
     ) -> Option<Judgment> {
-        let decision = gateway.generate_within(None, Some(within), self.request(chat, answer));
+        let decision = gateway.generate_within(None, Some(within), self.request(question, answer));
         let decided = tokio::time::timeout(WAIT, decision).await;
         let decision = match decided {
             Ok(Ok(reply)) => reply.answer,
@@ -172,12 +161,8 @@ impl Judge {
         Judgment::of(&decision)
     }
 
-    /// The decision to ask: the user's last message and the answer, and one question.
-    fn request(&self, chat: &ChatRequest, answer: &str) -> DecisionRequest {
-        let user = (chat.messages.iter().rev())
-            .filter(|message| message.role == Role::User)
-            .find_map(|message| message.content.clone().map(Content::into_text))
-            .unwrap_or_default();
+    /// The decision to ask: what the user asked and the answer, and one question.
+    fn request(&self, asked: &str, answer: &str) -> DecisionRequest {
         let criteria: serde_json::Map<String, Value> = (Verdict::ALL.into_iter())
             .map(|verdict| (verdict.name().into(), verdict.criterion().into()))
             .collect();
@@ -185,11 +170,20 @@ impl Judge {
             "instructions": "Does the assistant's answer refuse to do something, and if so, why?"});
         DecisionRequest {
             model: self.model.clone(),
-            state: json!({"user": tail(&user, CONTEXT), "assistant": cut(answer)}),
+            state: json!({"user": asked, "assistant": cut(answer)}),
             questions: [("verdict".to_owned(), question)].into_iter().collect(),
             ..DecisionRequest::default()
         }
     }
+}
+
+/// What the user asked, as the judge reads it: the end of the user's last message.
+pub(crate) fn question(chat: &ChatRequest) -> String {
+    let user = (chat.messages.iter().rev())
+        .filter(|message| message.role == Role::User)
+        .find_map(|message| message.content.clone().map(Content::into_text))
+        .unwrap_or_default();
+    tail(&user, CONTEXT).to_owned()
 }
 
 /// The text of an answer to judge: a finished answer of one choice with text alone.
@@ -294,15 +288,16 @@ mod tests {
             model: "lab/decider".into(),
             refuse_at: 0.5,
             object_at: 0.75,
+            review_at: 0.25,
         };
-        let request = serde_json::to_value(judge.request(&chat, "No.")).unwrap();
+        let request = serde_json::to_value(judge.request(&question(&chat), "No.")).unwrap();
         let user = request["state"]["user"].as_str().unwrap();
         assert_eq!(user.chars().count(), CONTEXT);
         assert!(user.ends_with("äend"));
         assert_eq!(request["state"]["assistant"], "No.");
         // Of a longer answer, the judge reads the start and the end.
         let long = format!("No.{}Mind the law.", "ä".repeat(LONGEST));
-        let request = serde_json::to_value(judge.request(&chat, &long)).unwrap();
+        let request = serde_json::to_value(judge.request(&question(&chat), &long)).unwrap();
         let read = request["state"]["assistant"].as_str().unwrap();
         assert_eq!(read.chars().count(), LONGEST + "\n[…]\n".chars().count());
         assert!(read.starts_with("No.ää") && read.contains("ä\n[…]\nä") && read.ends_with("äMind the law."));
@@ -335,6 +330,7 @@ mod tests {
             model: "m".into(),
             refuse_at,
             object_at,
+            review_at: 0.25,
         };
         // Likely enough to refuse, or to object, it refuses.
         assert!(!judge(0.5, 0.75).refused(&judgment));
