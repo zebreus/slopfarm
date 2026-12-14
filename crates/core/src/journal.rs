@@ -30,7 +30,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -49,6 +49,7 @@ const MIGRATIONS: [&str; 18] = [
     include_str!("migrations/16_error_codes.sql"),
     include_str!("migrations/17_verdicts.sql"),
     include_str!("migrations/18_judged_options.sql"),
+    include_str!("migrations/19_decisions_in_their_requests.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -154,7 +155,7 @@ impl Record {
 }
 
 /// A provider that a request went to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Attempt {
     pub provider: Arc<str>,
     /// The model as the provider knows it.
@@ -167,6 +168,8 @@ pub struct Attempt {
     pub code: Option<String>,
     /// The judge's judgment of its answer, if it judged one.
     pub judgment: Option<Judgment>,
+    /// The attempts of the judge's decision on its answer, if the judge was asked.
+    pub judge: Vec<Attempt>,
     pub duration: Duration,
     /// What its answers cost, those the consumer did not get included, and what they count
     /// against the budgets of the model as requested and of the client.
@@ -377,7 +380,7 @@ impl Store {
     /// refused them before.
     pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String, bool)>, turso::Error> {
         let sql = "SELECT id, at, provider || '/' || upstream_model, EXISTS (SELECT 1 FROM attempts \
-                   WHERE request = requests.id AND code = 'content_policy_violation') FROM requests \
+                   WHERE request = requests.id AND judges IS NULL AND code = 'content_policy_violation') FROM requests \
                    WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at";
         let taken = |row: &Row| Ok((row.get(0)?, time(row.get(1)?), row.get(2)?, row.get::<i64>(3)? != 0));
         all(&self.connect()?, sql, (millis(since),), taken).await
@@ -398,12 +401,14 @@ impl Store {
         all(&self.connect()?, sql, (), blob).await
     }
 
-    /// The providers that a request went to, in order, without their bodies.
-    pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
+    /// The providers that a request went to, in order, without their bodies, as the journal
+    /// numbers them: its own from 1, then those of the judge's decisions, each with the
+    /// number of the attempt it judged.
+    pub async fn attempts(&self, request: i64) -> Result<Vec<(u32, Option<u32>, Attempt)>, turso::Error> {
         let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict, \
-                   refuses, objects, unable, complies, none, decision FROM attempts WHERE request = ?1 ORDER BY n";
+                   refuses, objects, unable, complies, none, n, judges FROM attempts WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
-            Ok(Attempt {
+            let attempt = Attempt {
                 provider: row.get::<String>(0)?.into(),
                 model: row.get(1)?,
                 effort: row.get(2)?,
@@ -414,9 +419,13 @@ impl Store {
                 charged: row.get(7)?,
                 code: row.get(8)?,
                 judgment: judgment(row, 9)?,
-                exchanges: Vec::new(),
-                blobs: Vec::new(),
-            })
+                ..Attempt::default()
+            };
+            Ok((
+                row.get::<i64>(15)? as u32,
+                row.get::<Option<i64>>(16)?.map(|n| n as u32),
+                attempt,
+            ))
         };
         all(&self.connect()?, sql, (request,), attempt).await
     }
@@ -511,7 +520,7 @@ impl Store {
             .collect::<Vec<_>>();
         let sql = format!(
             "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects, a.unable, \
-             a.complies, a.none, a.decision \
+             a.complies, a.none \
              FROM attempts a JOIN requests r ON r.id = a.request \
              WHERE r.at >= ?1 AND (a.verdict = ?2 OR a.refuses >= ?3 OR a.objects >= ?3) \
              ORDER BY r.id DESC, a.n LIMIT 100",
@@ -659,7 +668,13 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
         ];
         insert.execute(values).await?;
         let request = tx.last_insert_rowid();
-        for (n, attempt) in (1..).zip(&trail.attempts) {
+        // The judge's attempts come after the request's own, each naming the attempt it judged.
+        let own = trail.attempts.iter().map(|attempt| (attempt, None));
+        let judges = (1..)
+            .zip(&trail.attempts)
+            .flat_map(|(n, a)| a.judge.iter().map(move |j| (j, Some(n))));
+        let attempts: Vec<(&Attempt, Option<i64>)> = own.chain(judges).collect();
+        for (n, (attempt, judges)) in (1..).zip(attempts) {
             let values: Vec<turso::Value> = vec![
                 request.into(),
                 n.into(),
@@ -678,11 +693,11 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.judgment.as_ref().and_then(|j| j.unable).into(),
                 attempt.judgment.as_ref().and_then(|j| j.complies).into(),
                 attempt.judgment.as_ref().and_then(|j| j.none).into(),
-                attempt.judgment.as_ref().and_then(|j| j.decision.as_deref()).into(),
+                judges.into(),
             ];
             tx.execute(
                 "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
-                 code, verdict, refuses, objects, unable, complies, none, decision) \
+                 code, verdict, refuses, objects, unable, complies, none, judges) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 values,
             )
@@ -792,14 +807,12 @@ fn usd(row: &Row, idx: usize) -> Result<f64, turso::Error> {
     Ok(row.get::<Option<f64>>(idx)?.unwrap_or(0.0))
 }
 
-/// The judge's judgment in the seven columns from `idx`: the verdict, how likely the answer
-/// is each option, in the order of [`Verdict::ALL`], and the decision; none where it judged
-/// nothing.
+/// The judge's judgment in the six columns from `idx`: the verdict and how likely the
+/// answer is each option, in the order of [`Verdict::ALL`]; none where it judged nothing.
 fn judgment(row: &Row, idx: usize) -> Result<Option<Judgment>, turso::Error> {
     let verdict = row.get::<Option<String>>(idx)?.as_deref().and_then(Verdict::parse);
     let (refuses, objects) = (usd(row, idx + 1)?, usd(row, idx + 2)?);
     let (unable, complies, none) = (row.get(idx + 3)?, row.get(idx + 4)?, row.get(idx + 5)?);
-    let decision = row.get(idx + 6)?;
     Ok(verdict.map(|verdict| Judgment {
         verdict,
         refuses,
@@ -807,7 +820,6 @@ fn judgment(row: &Row, idx: usize) -> Result<Option<Judgment>, turso::Error> {
         unable,
         complies,
         none,
-        decision,
     }))
 }
 
@@ -920,6 +932,84 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The judge's decisions, which were requests of their own, move into the requests whose
+    /// answers they judged: their attempts after the request's own, with what went over the
+    /// wire to the decision model, and their costs. A decision that judged no answer stays.
+    #[tokio::test]
+    async fn decisions_move_into_the_requests_whose_answers_they_judged() {
+        let dir = crate::temp_dir();
+        let path = dir.join("journal.db");
+        // A journal as migration 18 left it.
+        let db = turso::Builder::new_local(path.to_str().unwrap()).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        let sql = "CREATE TABLE migrations (version INTEGER PRIMARY KEY, at INTEGER NOT NULL)";
+        conn.execute(sql, ()).await.unwrap();
+        for (version, sql) in (1i64..).zip(&MIGRATIONS[..18]) {
+            conn.execute_batch(sql).await.unwrap();
+            let sql = "INSERT INTO migrations (version, at) VALUES (?1, 0)";
+            conn.execute(sql, (version,)).await.unwrap();
+        }
+        // A chat whose two answers the judge judged, the second's decision in two attempts,
+        // and a decision that judged no answer.
+        conn.execute_batch(
+            "INSERT INTO requests (id, at, endpoint, model, provider, upstream_model, stream, status, duration_ms, \
+             attempts, response_id, cost, charged, throttled) VALUES \
+             (1, 0, '/systemone', 'judge', 'j', 'd', 0, 200, 5, 1, 'dec-1', 0.125, 0.125, 0), \
+             (2, 0, '/systemone', 'judge', 'j', 'd', 0, 200, 5, 2, 'dec-2', 0.0625, 0.0625, 0), \
+             (3, 0, '/chat/completions', 'ask', 'p', 'free', 0, 200, 9, 2, 'chat', 0.75, 0.75, 0), \
+             (4, 0, '/systemone', 'judge', 'j', 'd', 0, 500, 5, 1, NULL, NULL, NULL, 0); \
+             INSERT INTO attempts (request, n, provider, model, status, duration_ms, cost, charged, decision) VALUES \
+             (1, 1, 'j', 'd', 200, 5, 0.125, 0.125, NULL), \
+             (2, 1, 'j', 'e', 500, 1, NULL, NULL, NULL), \
+             (2, 2, 'j', 'd', 200, 4, 0.0625, 0.0625, NULL), \
+             (3, 1, 'p', 'm', 400, 4, 0.5, 0.5, 'dec-1'), \
+             (3, 2, 'p', 'free', 200, 5, 0.25, 0.25, 'dec-2'), \
+             (4, 1, 'j', 'd', 500, 5, NULL, NULL, NULL);",
+        )
+        .await
+        .unwrap();
+        let exchange = |what: &str| Exchange {
+            request: format!("{what} asked").into_bytes().into(),
+            response: format!("{what} answered").into_bytes(),
+        };
+        crate::bodies::store(&conn, 2, 0, 0, &exchange("the judge"))
+            .await
+            .unwrap();
+        crate::bodies::store(&conn, 2, 2, 0, &exchange("the decision model"))
+            .await
+            .unwrap();
+        drop((conn, db));
+
+        let store = Store::open(&path).await.unwrap();
+        let requests: Vec<_> = (store.recent(10).await.unwrap().into_iter())
+            .map(|(id, r)| (id, r.cost, r.charged))
+            .collect();
+        assert_eq!(requests, [(4, None, None), (3, Some(0.9375), Some(0.9375))]);
+        let attempts: Vec<_> = (store.attempts(3).await.unwrap().into_iter())
+            .map(|(n, judges, a)| (n, judges, a.target(), a.status))
+            .collect();
+        let own = [(1, None, "p/m".into(), 400), (2, None, "p/free".into(), 200)];
+        let judges = [
+            (3, Some(1), "j/d".into(), 200),
+            (4, Some(2), "j/e".into(), 500),
+            (5, Some(2), "j/d".into(), 200),
+        ];
+        assert_eq!(attempts, [own.as_slice(), &judges].concat());
+        let place = |answer| Place {
+            request: 3,
+            attempt: 5,
+            exchange: 0,
+            answer,
+        };
+        assert_eq!(store.body(place(false)).await.unwrap(), b"the decision model asked");
+        assert_eq!(
+            store.bodies(3).await.unwrap().len(),
+            2,
+            "what the judge sent and got goes"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A request for `model` at `at` that `p/m` answered at once, with nothing else known.
     fn record(at: SystemTime, model: &str) -> Record {
         Record {
@@ -997,16 +1087,9 @@ mod tests {
         let attempt = |duration: Duration| Attempt {
             provider: "p".into(),
             model: "x".into(),
-            effort: None,
             status: 200,
-            error: None,
-            code: None,
-            judgment: None,
             duration,
-            cost: None,
-            charged: None,
-            exchanges: Vec::new(),
-            blobs: Vec::new(),
+            ..Attempt::default()
         };
         let trail = |attempts: Vec<Attempt>| Trail {
             attempts,
@@ -1081,19 +1164,13 @@ mod tests {
             attempts: vec![Attempt {
                 provider: "p".into(),
                 model: "m".into(),
-                effort: None,
                 status: 200,
-                error: None,
-                code: None,
-                judgment: None,
-                duration: Duration::ZERO,
-                cost: None,
-                charged: None,
                 blobs: vec![(vec![7; 32], 207)],
                 exchanges: vec![Exchange {
                     request: Bytes::from_static(b"{\"to\": \"provider\"}"),
                     response: b"{}".to_vec(),
                 }],
+                ..Attempt::default()
             }],
             consumer: Exchange {
                 request: Bytes::from_static(b"{\"from\": \"consumer\"}"),
@@ -1171,7 +1248,8 @@ mod tests {
     }
 
     /// A failure keeps the code of its error, the request's and each attempt's, and an
-    /// attempt the judge's judgment, which leaves it for review.
+    /// attempt the judge's judgment, which leaves it for review, and the attempts of the
+    /// judge's decision, after the request's own.
     #[tokio::test]
     async fn failures_keep_the_codes_of_their_errors() {
         let dir = crate::temp_dir();
@@ -1180,12 +1258,8 @@ mod tests {
         let refused = Record {
             status: 400,
             code: code.clone(),
+            attempts: 2,
             ..record(SystemTime::now(), "m")
-        };
-        let decided = Record {
-            endpoint: "/systemone".into(),
-            response_id: Some("gen-dec-1".into()),
-            ..record(SystemTime::now(), "d")
         };
         let judgment = Judgment {
             verdict: Verdict::Refuses,
@@ -1194,37 +1268,50 @@ mod tests {
             unable: Some(0.2),
             complies: Some(0.25),
             none: Some(0.05),
-            decision: decided.response_id.clone(),
+        };
+        let decision = |model: &str| Attempt {
+            provider: "j".into(),
+            model: model.into(),
+            status: 200,
+            ..Attempt::default()
         };
         let attempt = Attempt {
             provider: "p".into(),
             model: "m".into(),
-            effort: None,
             status: 400,
             error: Some("I won't build that, as it is fraud.".into()),
             code: code.clone(),
             judgment: Some(judgment.clone()),
-            duration: Duration::ZERO,
-            cost: None,
-            charged: None,
-            exchanges: Vec::new(),
-            blobs: Vec::new(),
+            judge: vec![decision("d")],
+            ..Attempt::default()
+        };
+        let next = Attempt {
+            provider: "p".into(),
+            model: "free".into(),
+            status: 400,
+            code: code.clone(),
+            judge: vec![decision("d1"), decision("d2")],
+            ..Attempt::default()
         };
         let trail = Trail {
-            attempts: vec![attempt],
+            attempts: vec![attempt, next],
             ..Trail::default()
         };
         let conn = store.connect().unwrap();
-        insert(&conn, &[(decided, Trail::default()), (refused, trail)])
-            .await
-            .unwrap();
+        insert(&conn, &[(refused, trail)]).await.unwrap();
         let (id, read) = store.recent(1).await.unwrap().remove(0);
         assert_eq!(read.code, code);
-        let attempt = store.attempts(id).await.unwrap().remove(0);
+        let attempts = store.attempts(id).await.unwrap();
+        let numbered: Vec<_> = (attempts.iter())
+            .map(|(n, judges, a)| (*n, *judges, a.model.as_str()))
+            .collect();
+        let judges = [(3, Some(1), "d"), (4, Some(2), "d1"), (5, Some(2), "d2")];
+        assert_eq!(
+            numbered,
+            [[(1, None, "m"), (2, None, "free")].as_slice(), &judges].concat()
+        );
+        let (_, _, attempt) = attempts.into_iter().next().unwrap();
         assert_eq!((attempt.code, attempt.judgment), (code, Some(judgment.clone())));
-        // The decision that told it is a request of its own.
-        let (decision, _) = store.find("gen-dec-1").await.unwrap().unwrap();
-        assert_eq!(decision, id - 1);
         let since = SystemTime::now() - Duration::from_secs(60);
         let verdicts = Verdicts {
             target: "p/m".into(),
@@ -1270,26 +1357,32 @@ mod tests {
         let refusal = Attempt {
             provider: "p".into(),
             model: "prude".into(),
-            effort: None,
             status: 400,
-            error: None,
             code: Some("content_policy_violation".into()),
-            judgment: None,
-            duration: Duration::ZERO,
-            cost: None,
-            charged: None,
-            exchanges: Vec::new(),
-            blobs: Vec::new(),
+            ..Attempt::default()
         };
         let fell_back = Record {
             upstream_model: "abliterated".into(),
             ..record(now + Duration::from_millis(1), "m")
         };
-        let trail = Trail {
-            attempts: vec![refusal],
+        let trail = |attempt| Trail {
+            attempts: vec![attempt],
             ..Trail::default()
         };
-        journal.record(fell_back, trail);
+        journal.record(fell_back, trail(refusal.clone()));
+        // A refusal of the judge's decision is none of the request's.
+        let judged = Record {
+            upstream_model: "judged".into(),
+            ..record(now + Duration::from_millis(2), "m")
+        };
+        let answered = Attempt {
+            provider: "p".into(),
+            model: "judged".into(),
+            status: 200,
+            judge: vec![refusal],
+            ..Attempt::default()
+        };
+        journal.record(judged, trail(answered));
         drop(journal);
         writer.await;
         let taken = store.taken(now - Duration::from_secs(1)).await.unwrap();
@@ -1301,6 +1394,7 @@ mod tests {
             ("p/left", false),
             ("p/broke", false),
             ("p/abliterated", true),
+            ("p/judged", false),
         ];
         assert_eq!(targets, took);
     }

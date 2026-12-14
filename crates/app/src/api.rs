@@ -481,6 +481,8 @@ pub struct RequestDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttemptRow {
+    /// Its number in the journal, which its bodies go by.
+    pub n: u32,
     pub provider: String,
     pub model: String,
     /// The effort that the routing model sent, if it picked the target.
@@ -490,8 +492,8 @@ pub struct AttemptRow {
     pub code: Option<String>,
     /// The judge's judgment of its answer, if it judged one.
     pub judgment: Option<JudgmentView>,
-    /// The judge's decision on its answer, a request of its own, if the journal holds it.
-    pub decision: Option<RequestRow>,
+    /// The attempts of the judge's decision on its answer.
+    pub judge: Vec<AttemptRow>,
     pub duration_ms: u64,
     /// What its answers cost, those the consumer did not get included.
     pub cost: Option<f64>,

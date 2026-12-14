@@ -1,7 +1,8 @@
 //! Measuring requests while they are answered.
 
+use std::iter;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,10 +20,29 @@ use crate::emulate::Piece;
 use crate::gateway::{Provider, Routed, upstream_error};
 use crate::journal::{Attempt, GONE, Journal, Record, Trail};
 use crate::judge::Judgment;
+use crate::lock;
 use crate::metrics::Metrics;
 use crate::quota::Watching;
 use crate::tokens::in_own_tokens;
-use crate::trace::{Settings, Trace};
+use crate::trace::{Parent, Settings, Trace};
+
+/// Who asks for a request.
+#[derive(Debug)]
+pub(crate) enum Asked {
+    /// A consumer, who sent this, if bodies are kept.
+    Consumer(Option<Vec<u8>>),
+    /// slopfarm, on behalf of another request's attempt.
+    Within(Within),
+}
+
+/// A request that slopfarm asks on behalf of another's attempt, such as the judge's
+/// decision on its answer. Its attempts go to that attempt, which the other's record keeps
+/// and whose costs count against the other's budgets, and its spans under the other's.
+#[derive(Debug, Clone)]
+pub(crate) struct Within {
+    trace: Parent,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
+}
 
 /// A request in progress. It completes its record when the request finishes, or
 /// when it is dropped because the consumer went away. It keeps the bodies on both
@@ -56,10 +76,12 @@ pub(crate) struct Ticket {
     trying: Option<(Instant, Option<Tape>)>,
     /// The attempt in progress, if it goes to a plan whose windows slopfarm watches.
     watching: Option<Watching>,
+    /// Where the attempts go of a request on behalf of another's attempt.
+    within: Option<Arc<Mutex<Vec<Attempt>>>>,
 }
 
 impl Ticket {
-    /// A ticket for a request; `sent` is what the consumer sent, if bodies are kept.
+    /// A ticket for a request.
     pub(crate) fn new(
         journal: Journal,
         budgets: Arc<Budgets>,
@@ -67,15 +89,21 @@ impl Ticket {
         blobs: Arc<Blobs>,
         metrics: Metrics,
         record: Record,
-        sent: Option<Vec<u8>>,
+        asked: Asked,
     ) -> Self {
         let mut trail = Trail::default();
-        trail.consumer.request = sent.unwrap_or_default().into();
+        let (parent, within) = match asked {
+            Asked::Consumer(sent) => {
+                trail.consumer.request = sent.unwrap_or_default().into();
+                (None, None)
+            }
+            Asked::Within(Within { trace, attempts }) => (Some(trace), Some(attempts)),
+        };
         Self {
             journal,
             budgets,
             cooldowns,
-            trace: Trace::new(metrics, &record),
+            trace: Trace::new(metrics, &record, parent),
             started: Instant::now(),
             pricing: Pricing::default(),
             routed: None,
@@ -87,6 +115,7 @@ impl Ticket {
             trail,
             trying: None,
             watching: None,
+            within,
         }
     }
 
@@ -106,15 +135,7 @@ impl Ticket {
             provider: provider.name.clone(),
             model: model.to_owned(),
             effort: effort.map(ToString::to_string),
-            status: 0,
-            error: None,
-            code: None,
-            judgment: None,
-            duration: Duration::ZERO,
-            cost: None,
-            charged: None,
-            exchanges: Vec::new(),
-            blobs: Vec::new(),
+            ..Attempt::default()
         };
         self.trace.attempt(provider, model);
         self.trail.attempts.push(attempt);
@@ -135,10 +156,20 @@ impl Ticket {
         self.trace.searched(started, result.map(|(provider, _)| &**provider));
     }
 
-    /// Notes the judge's judgment of the answer of the attempt in progress.
-    pub(crate) fn judged(&mut self, judgment: Judgment) {
+    /// Where a request on behalf of the attempt in progress goes.
+    pub(crate) fn within(&self) -> Within {
+        Within {
+            trace: self.trace.parent(),
+            attempts: Arc::default(),
+        }
+    }
+
+    /// Notes the judge's judgment of the answer of the attempt in progress, if it gave one,
+    /// and the attempts of its `decision`.
+    pub(crate) fn judged(&mut self, judgment: Option<Judgment>, decision: &Within) {
         if let Some(attempt) = self.trail.attempts.last_mut() {
-            attempt.judgment = Some(judgment);
+            attempt.judgment = judgment;
+            attempt.judge.append(&mut lock(&decision.attempts));
         }
     }
 
@@ -315,15 +346,20 @@ impl Ticket {
     fn end(&mut self, result: Result<(), &Error>) {
         self.close(result);
         let Some(mut record) = self.record.take() else { return };
+        if let Some(within) = &self.within {
+            lock(within).append(&mut self.trail.attempts);
+            return;
+        }
         record.duration = self.started.elapsed();
         (record.status, record.error, record.code) = outcome(result);
         if let Some(last) = self.trail.attempts.last() {
             (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
         }
         record.attempts = self.trail.attempts.len() as u32;
-        let attempts = &self.trail.attempts;
-        record.cost = attempts.iter().map(|a| a.cost).fold(None, sum);
-        record.charged = attempts.iter().map(|a| a.charged).fold(None, sum);
+        // With the judge's attempts, which count as the request's own.
+        let attempts = || (self.trail.attempts.iter()).flat_map(|a| iter::once(a).chain(&a.judge));
+        record.cost = attempts().map(|a| a.cost).fold(None, sum);
+        record.charged = attempts().map(|a| a.charged).fold(None, sum);
         let finished = record.at + record.duration;
         if let Some(usd) = record.charged {
             self.budgets.charge(Layer::Downstream, &record.model, finished, usd);
@@ -331,7 +367,7 @@ impl Ticket {
                 self.budgets.charge(Layer::Client, client, finished, usd);
             }
         }
-        for attempt in attempts {
+        for attempt in attempts() {
             if let Some(usd) = attempt.cost {
                 self.budgets.charge(Layer::Upstream, &attempt.target(), finished, usd);
             }

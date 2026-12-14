@@ -33,7 +33,7 @@ use crate::images;
 use crate::journal::{GONE, Journal, Record, Store};
 use crate::judge::{self, Judge};
 use crate::lists::Lists;
-use crate::meter::{Metered, Ticket};
+use crate::meter::{Asked, Metered, Ticket, Within};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
 use crate::quota::{Limits, Quotas};
@@ -1051,13 +1051,29 @@ fn entry(provider: &Provider, model: &Model, id: String) -> Model {
 
 impl<E: Serve> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
-    async fn generate(&self, caller: Option<Arc<Caller>>, mut request: E) -> Result<Reply<E>, Error> {
+    async fn generate(&self, caller: Option<Arc<Caller>>, request: E) -> Result<Reply<E>, Error> {
+        self.generate_within(caller, None, request).await
+    }
+}
+
+impl Gateway {
+    /// Answers a request of a consumer, or one that slopfarm asks `within` another's
+    /// attempt, trying the targets of the model in order.
+    pub(crate) async fn generate_within<E: Serve>(
+        &self,
+        caller: Option<Arc<Caller>>,
+        within: Option<Within>,
+        mut request: E,
+    ) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         // What the consumer sent, before routing changes it: what a provider has cached of
         // the prompt depends on the request as it came.
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
         let (starts, tokens) = (prefixes::starts(&sent, &self.blobs), tokens::count(&sent, &self.blobs));
-        let sent = (self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes());
+        let asked = match within {
+            Some(within) => Asked::Within(within),
+            None => Asked::Consumer((self.journal.keeps_bodies()).then(|| sent.to_string().into_bytes())),
+        };
         let stream = request.streams();
         let mut ticket = Ticket::new(
             self.journal.clone(),
@@ -1070,7 +1086,7 @@ impl<E: Serve> Generate<E> for Gateway {
                 stream,
                 ..Record::new(SystemTime::now(), E::PATH, model.clone())
             },
-            sent,
+            asked,
         );
         let prepared = async {
             permit(caller.as_ref(), &model)?;
@@ -1271,9 +1287,7 @@ impl<E: Serve> Generate<E> for Gateway {
         }
         unreachable!("every model has a target")
     }
-}
 
-impl Gateway {
     /// Whether a budget limits what a client's requests are charged.
     fn budgeted(&self, caller: Option<&Caller>) -> bool {
         caller.is_some_and(|caller| self.budgets.limit(Layer::Client, &caller.name))
@@ -1468,13 +1482,14 @@ impl Gateway {
             return Err(upstream_error(error));
         }
         // An answer to judge waits for its judgment; one that refuses fails as other
-        // refusals do.
+        // refusals do. The decision is part of the attempt.
         if let (Some(judge), [Produced::Whole(answer)], Some(chat)) = (&self.judge, &mut copies[..], request.chat())
             && let Some(text) = judge::text(answer)
-            && let Some(judgment) = judge.judgment(self, chat, text).await
         {
-            let refused = judge.refused(&judgment);
-            ticket.judged(judgment);
+            let decision = ticket.within();
+            let judgment = judge.judgment(self, decision.clone(), chat, text).await;
+            let refused = judgment.as_ref().is_some_and(|judgment| judge.refused(judgment));
+            ticket.judged(judgment, &decision);
             if refused {
                 let refusal = ErrorBody::new("invalid_request_error", text);
                 if let Some(usage) = answer.usage_mut() {

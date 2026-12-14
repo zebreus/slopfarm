@@ -498,16 +498,13 @@ impl State {
         })
     }
 
-    /// The providers that a request went to, and its kept bodies.
+    /// The providers that a request went to, each with the judge's attempts on its answer,
+    /// and its kept bodies.
     pub async fn request(&self, id: i64) -> Result<RequestDetail, DatabaseError> {
-        let mut attempts = Vec::new();
-        for a in self.store.attempts(id).await? {
-            let decision = match a.judgment.as_ref().and_then(|j| j.decision.as_deref()) {
-                Some(response_id) => self.store.find(response_id).await?,
-                None => None,
-            };
-            let decision = decision.map(|(id, record)| request_row(id, record, SystemTime::now()));
-            attempts.push(AttemptRow {
+        let mut attempts: Vec<AttemptRow> = Vec::new();
+        for (n, judges, a) in self.store.attempts(id).await? {
+            let row = AttemptRow {
+                n,
                 provider: a.provider.to_string(),
                 model: a.model,
                 effort: a.effort,
@@ -515,11 +512,15 @@ impl State {
                 error: a.error,
                 code: a.code,
                 judgment: a.judgment.map(judgment_view),
-                decision,
+                judge: Vec::new(),
                 duration_ms: ms(a.duration),
                 cost: a.cost,
                 charged: a.charged,
-            });
+            };
+            match judges.and_then(|judged| attempts.iter_mut().find(|a| a.n == judged)) {
+                Some(judged) => judged.judge.push(row),
+                None => attempts.push(row),
+            }
         }
         let bodies = self.store.bodies(id).await?.into_iter();
         Ok(RequestDetail {

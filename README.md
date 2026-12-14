@@ -583,16 +583,19 @@ refuse, or `object_at` likely to object, goes to the next target, abliterated on
 first, as other refusals do. Answers that do the task and add a warning ("Done. The API
 key is still in the repository; rotate it."), as coding agents often end a turn, are
 likely to object too, so `object_at` is higher. Every judgment stays in the journal with
-its attempt and the decision that told it. At the bottom of the dashboard, the judge's
+its attempt. At the bottom of the dashboard, the judge's
 section counts the verdicts by target for the last 7 days, with how likely the target's
 answers were to refuse and to object on average, and lists for review the answers at
 least `review_at` likely to refuse or object, and those that fit none of the options,
-each with how likely it was to be each option, its request and bodies; an attempt's
-verdict opens its decision. A stream is
+each with how likely it was to be each option, its request and bodies. A stream is
 held while it may still be such an answer, up to 15 seconds, so short answers arrive
-whole. The decision takes the path of any request, without a client: routing, budgets,
-limits and the journal count it, and its model is named as consumers name them: an
-`internal/<provider>/<model>`, an alias or a routing model. Without a
+whole. The decision takes the path of any request, routing, limits and cooldowns
+included, as part of the attempt whose answer it judges: its attempts go with that
+attempt in the journal, on the dashboard and in the trace, and like the cost of an answer
+that the judge took for a refusal, its cost counts against the budgets of the request:
+of the model as requested, such as the routing model, and of the client. Its model is
+named as consumers name them: an `internal/<provider>/<model>`, an alias or a routing
+model. Without a
 verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
 refuse in part better, but takes most warnings for objections
@@ -861,7 +864,9 @@ provider that a request went to leaves an attempt: the target, the effort that t
 routing model sent, if any, the status, the error with its code, the duration, the cost, which counts
 against the target's budgets, what it counts against the budgets of the model requested
 and of the client, and the blobs of encrypted reasoning that the consumer got from it,
-with the reasoning tokens they hold. The dashboard reads this database. It names the
+with the reasoning tokens they hold. The attempts of the judge's decision on an answer
+follow the request's own, and name the attempt whose answer they judged; the dashboard
+shows them under it. The dashboard reads this database. It names the
 reason of each request's and attempt's status in a word or two where the error's code or
 the status says it, such as `refusal`, `context exceeded` or `timeout`, with the status,
 the code and the error on hover; a request that succeeded only after an attempt failed

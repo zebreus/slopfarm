@@ -3,7 +3,7 @@
 //! each attempt as an inference client, in spans and metrics that share their attributes;
 //! the costs of attempts, and the budgets, the paces of plans and the cooldowns when metrics
 //! are collected. The request's log line carries its trace, and a web search for the model
-//! is a tool's span in it. The Grafana dashboard queries the metrics and their attributes
+//! is a tool's span in it, as the judge's decision on an answer is an inference span. The Grafana dashboard queries the metrics and their attributes
 //! by their names in Prometheus. A binary of its own, since the instruments come from the
 //! global providers.
 
@@ -51,7 +51,11 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
             "prompt_tokens_details": {"cached_tokens": 200_000, "cache_write_tokens": 100_000},
             "completion_tokens_details": {"reasoning_tokens": 300_000}}});
     let answer = move || async move { axum::Json(answer) };
-    let mock = serve(Router::new().route("/v1/chat/completions", post(answer))).await;
+    let decision = json!({"id": "dec", "model": "judge", "usage": {"input_tokens": 50, "output_tokens": 1},
+        "answers": {"verdict": {"type": "choice", "choice": "complies"}}});
+    let decide = move || async move { axum::Json(decision) };
+    let mock = (Router::new().route("/v1/chat/completions", post(answer))).route("/v1/systemone", post(decide));
+    let mock = serve(mock).await;
     let failing = || async { StatusCode::INTERNAL_SERVER_ERROR };
     let broken = serve(Router::new().route("/v1/chat/completions", post(failing))).await;
     let free = json!({"data": {"free_model_daily_requests": {"used": 5, "limit": 50, "remaining": 45}}});
@@ -245,6 +249,27 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     meters.force_flush().unwrap();
     let exported = exporter.get_finished_metrics().unwrap();
     assert_eq!(points(&exported, "gen_ai.execute_tool.duration"), [(tool.into(), 1.0)]);
+
+    // The judge's decision on an answer is part of its attempt: no request of its own, but
+    // an inference span under the request's, with the consumer's attributes.
+    let config = format!("[providers.mock]\nbase_url = \"{mock}\"\n[judge]\nmodel = \"internal/mock/judge\"");
+    let judged = Setup::new((), temp_dir(), &config).await;
+    text(judged.chat(None, "internal/mock/m", false).await).await;
+    let finished = spans.get_finished_spans().unwrap();
+    let request = (finished.iter().rev())
+        .find(|span| span.span_kind == SpanKind::Server)
+        .unwrap();
+    assert_eq!(request.name, "chat internal/mock/m");
+    let attempts: Vec<_> = (finished.iter())
+        .filter(|span| span.parent_span_id == request.span_context.span_id())
+        .map(|span| (span.name.as_ref(), label(span.attributes.iter())))
+        .collect();
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    let (name, decided) = &attempts[0];
+    assert_eq!((*name, attempts[1].0), ("decision judge", "chat m"));
+    let consumer = "gen_ai.gateway.request.model=internal/mock/m gen_ai.operation.name=decision";
+    assert!(decided.contains(consumer), "{decided}");
+    assert!(!finished.iter().any(|span| span.name.starts_with("decision internal")));
 
     // The dashboard queries only metrics and attributes that slopfarm exports.
     let mut names = HashSet::new();

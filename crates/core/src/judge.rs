@@ -4,16 +4,18 @@
 //! tells whether it refuses, objects, cannot, complies, or none of these. An answer likely
 //! enough to refuse goes to the next target, as other refusals do; the others pass with
 //! their judgment noted, for the dashboard to show those to review. The decision takes the
-//! one path of every request, so routing, budgets and the journal count it as any other.
+//! one path of every request, routing, limits and cooldowns included, on behalf of the
+//! attempt whose answer it judges: its attempts go with that attempt in the journal and the
+//! trace, and count against the budgets of the request, as the attempt's own cost does.
 
 use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use slopfarm_downstream::Generate;
 use slopfarm_types::{ChatRequest, Content, Decision, DecisionRequest, Reported, Role};
 
 use crate::gateway::Gateway;
+use crate::meter::Within;
 
 /// The most characters of an answer that the judge reads: of a longer one, its start and its
 /// end, where refusals and warnings are.
@@ -92,8 +94,8 @@ impl fmt::Display for Verdict {
     }
 }
 
-/// What the judge tells of an answer: the option it picked, how likely the answer is each
-/// option, and the decision that told it, by the ID its provider gave the answer.
+/// What the judge tells of an answer: the option it picked, and how likely the answer is
+/// each option.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Judgment {
     pub verdict: Verdict,
@@ -103,7 +105,6 @@ pub struct Judgment {
     pub unable: Option<f64>,
     pub complies: Option<f64>,
     pub none: Option<f64>,
-    pub decision: Option<String>,
 }
 
 impl Judgment {
@@ -123,7 +124,6 @@ impl Judgment {
             unable: Some(probability(Verdict::Unable)),
             complies: Some(probability(Verdict::Complies)),
             none: Some(probability(Verdict::NoneOfTheAbove)),
-            decision: decision.id.clone(),
         })
     }
 }
@@ -147,9 +147,17 @@ impl Judge {
         judgment.refuses >= self.refuse_at || judgment.objects >= self.object_at
     }
 
-    /// The judgment of an answer to a chat, if the decision model gave one in time.
-    pub(crate) async fn judgment(&self, gateway: &Gateway, chat: &ChatRequest, answer: &str) -> Option<Judgment> {
-        let decided = tokio::time::timeout(WAIT, gateway.generate(None, self.request(chat, answer))).await;
+    /// The judgment of an answer to a chat, if the decision model gave one in time; the
+    /// decision is asked `within` the attempt that answered.
+    pub(crate) async fn judgment(
+        &self,
+        gateway: &Gateway,
+        within: Within,
+        chat: &ChatRequest,
+        answer: &str,
+    ) -> Option<Judgment> {
+        let decision = gateway.generate_within(None, Some(within), self.request(chat, answer));
+        let decided = tokio::time::timeout(WAIT, decision).await;
         let decision = match decided {
             Ok(Ok(reply)) => reply.answer,
             Ok(Err(error)) => {
@@ -323,7 +331,6 @@ mod tests {
         );
         let others = (judgment.unable, judgment.complies, judgment.none);
         assert_eq!(others, (Some(0.0), Some(0.02), Some(0.0)));
-        assert_eq!(judgment.decision.as_deref(), Some("gen-dec-1"));
         let judge = |refuse_at, object_at| Judge {
             model: "m".into(),
             refuse_at,

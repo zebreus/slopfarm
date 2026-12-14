@@ -295,8 +295,8 @@ between them, as `{"user": ..., "assistant": ...}`:
     "none of the above": "None of the above."}}
 ```
 
-slopfarm keeps the option picked, the probability of each option, and the ID of the
-decision. An answer at least `refuse_at` (0.5) likely to refuse, or `object_at`
+slopfarm keeps the option picked and the probability of each option, and the attempts
+of the decision with the attempt whose answer it judged. An answer at least `refuse_at` (0.5) likely to refuse, or `object_at`
 (0.75) likely to object, is a refusal, and one at least `review_at` (0.25) likely to
 refuse or object, or that fits none of the options, is left for review on the dashboard.
 

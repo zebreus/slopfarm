@@ -222,7 +222,7 @@ async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
                 .await
                 .unwrap()
                 .into_iter()
-                .map(|a| a.effort)
+                .map(|(_, _, a)| a.effort)
                 .collect(),
         );
     }

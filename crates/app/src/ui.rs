@@ -6,8 +6,8 @@ use std::time::Duration;
 use dioxus::prelude::*;
 
 use crate::api::{
-    self, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow, Dashboard,
-    DirectoryView, DonationRow, FetchedRow, JudgeView, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow,
+    self, AttemptRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow,
+    Dashboard, DirectoryView, DonationRow, FetchedRow, JudgeView, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow,
     RecommendedView, RequestRow, ReviewRow, SecretRow, Setup, Totals,
 };
 
@@ -1131,8 +1131,6 @@ fn Trail(r: RequestRow) -> Element {
     let id = r.id;
     let detail = use_resource(move || api::request(id));
     let chosen = use_signal(|| None::<BodyRow>);
-    // The attempt whose judge's decision is open.
-    let mut judged = use_signal(|| None::<u32>);
     let text = use_resource(move || {
         let body = chosen();
         async move {
@@ -1165,31 +1163,10 @@ fn Trail(r: RequestRow) -> Element {
                     td { class: "num", {r.charged.map_or("–".into(), usd)} }
                     td { Bodies { bodies: of(0), chosen } }
                 }
-                for (n, a) in (1..).zip(detail.attempts) {
-                    tr { key: "{n}",
-                        td { class: "muted", "attempt {n}" }
-                        td { code { "{a.provider}/{a.model}" } }
-                        td { {a.effort.unwrap_or_default()} }
-                        td {
-                            Status { status: a.status, code: a.code, error: a.error }
-                            if let Some(j) = a.judgment {
-                                " "
-                                button {
-                                    class: if judged() == Some(n) { "chip on" } else { "chip" },
-                                    disabled: a.decision.is_none(),
-                                    title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}, unable {chance(j.unable)}, complies {chance(j.complies)}, none of the above {chance(j.none)}",
-                                    onclick: move |_| judged.set((judged() != Some(n)).then_some(n)),
-                                    "{j.verdict}"
-                                }
-                            }
-                        }
-                        td { class: "num", "{millis(a.duration_ms)}" }
-                        td { class: "num", {a.cost.map_or("–".into(), usd)} }
-                        td { class: "num", {a.charged.map_or("–".into(), usd)} }
-                        td { Bodies { bodies: of(n), chosen } }
-                    }
-                    if let Some(decision) = a.decision.filter(|_| judged() == Some(n)) {
-                        tr { key: "{n}-decision", class: "detail", td { colspan: "8", Trail { r: decision } } }
+                for a in detail.attempts {
+                    Tried { key: "{a.n}", label: "attempt {a.n}", bodies: of(a.n), chosen, a: a.clone() }
+                    for j in a.judge {
+                        Tried { key: "{j.n}", label: "↳ judge", bodies: of(j.n), chosen, a: j }
                     }
                 }
             }
@@ -1200,6 +1177,34 @@ fn Trail(r: RequestRow) -> Element {
                 Some(Err(error)) => rsx! { p { class: "muted", "Cannot load the body: {error}" } },
                 None => rsx! { p { class: "muted", "Loading…" } },
             }
+        }
+    }
+}
+
+/// An attempt in a request's trail: its target, how it ended, with the judge's verdict on
+/// its answer, what it cost and its bodies.
+#[component]
+fn Tried(label: String, a: AttemptRow, bodies: Vec<BodyRow>, chosen: Signal<Option<BodyRow>>) -> Element {
+    rsx! {
+        tr {
+            td { class: "muted", "{label}" }
+            td { code { "{a.provider}/{a.model}" } }
+            td { {a.effort.unwrap_or_default()} }
+            td {
+                Status { status: a.status, code: a.code, error: a.error }
+                if let Some(j) = a.judgment {
+                    " "
+                    span {
+                        class: "chip",
+                        title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}, unable {chance(j.unable)}, complies {chance(j.complies)}, none of the above {chance(j.none)}",
+                        "{j.verdict}"
+                    }
+                }
+            }
+            td { class: "num", "{millis(a.duration_ms)}" }
+            td { class: "num", {a.cost.map_or("–".into(), usd)} }
+            td { class: "num", {a.charged.map_or("–".into(), usd)} }
+            td { Bodies { bodies, chosen } }
         }
     }
 }

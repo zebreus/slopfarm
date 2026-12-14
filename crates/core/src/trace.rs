@@ -5,9 +5,11 @@
 //! the gateway's attributes, and the measurements of model servers, `gen_ai.server.*`. Each
 //! attempt has an inference span of kind client and the measurements of inference clients,
 //! `gen_ai.client.*`, which share its attributes. A web search that slopfarm runs for the
-//! model is a tool's span, measured as the conventions measure tools. Only the inference
-//! spans carry tokens and costs, so that tools that read the conventions count each call
-//! once. What the conventions have no names for, such as the provider as configured and
+//! model is a tool's span, measured as the conventions measure tools. A request that
+//! slopfarm asks on behalf of an attempt, such as the judge's decision on its answer, has
+//! no span of its own: the inference spans of its attempts go under the span of the request
+//! that the attempt serves, with that consumer's attributes. Only the inference spans carry
+//! tokens and costs, so that tools that read the conventions count each call once. What the conventions have no names for, such as the provider as configured and
 //! the budgets, is under `slopfarm.*`. The spans come from the global tracer provider,
 //! which the application sets up; without one, they record nothing.
 
@@ -41,6 +43,14 @@ pub(crate) struct Trace {
     /// How long the request took to the first chunk of its answer.
     first_token: Option<Duration>,
     attempt: Option<Inference>,
+}
+
+/// What a request on behalf of another's attempt takes of the other's trace: the span of
+/// the request, which its spans go under, and the consumer's attributes.
+#[derive(Debug, Clone)]
+pub(crate) struct Parent {
+    request: Context,
+    consumer: Vec<KeyValue>,
 }
 
 /// The attempt in progress.
@@ -83,29 +93,43 @@ pub(crate) struct Settings {
 }
 
 impl Trace {
-    /// Starts the span of a request.
-    pub(crate) fn new(metrics: Metrics, record: &Record) -> Self {
+    /// Starts the span of a request, unless it is on behalf of another's attempt.
+    pub(crate) fn new(metrics: Metrics, record: &Record, parent: Option<Parent>) -> Self {
         let operation = match &*record.endpoint {
             CompletionRequest::PATH => "text_completion",
             DecisionRequest::PATH => "decision",
             _ => "chat",
         };
-        let tracer = global::tracer("slopfarm");
-        let span = (tracer.span_builder(format!("{operation} {}", record.model)))
-            .with_kind(SpanKind::Server)
-            .start(&tracer);
-        let mut consumer = vec![KeyValue::new("gen_ai.gateway.request.model", record.model.clone())];
-        consumer
-            .extend((record.client.as_ref()).map(|client| KeyValue::new("gen_ai.gateway.app.id", client.to_string())));
+        let Parent { request, consumer } = parent.unwrap_or_else(|| {
+            let tracer = global::tracer("slopfarm");
+            let span = (tracer.span_builder(format!("{operation} {}", record.model)))
+                .with_kind(SpanKind::Server)
+                .start(&tracer);
+            let mut consumer = vec![KeyValue::new("gen_ai.gateway.request.model", record.model.clone())];
+            let client = record.client.as_ref();
+            consumer.extend(client.map(|client| KeyValue::new("gen_ai.gateway.app.id", client.to_string())));
+            Parent {
+                request: Context::current_with_span(span),
+                consumer,
+            }
+        });
         Self {
             metrics,
-            request: Context::current_with_span(span),
+            request,
             started: Instant::now(),
             operation,
             consumer,
             stream: record.stream,
             first_token: None,
             attempt: None,
+        }
+    }
+
+    /// What a request on behalf of the attempt in progress takes of the trace.
+    pub(crate) fn parent(&self) -> Parent {
+        Parent {
+            request: self.request.clone(),
+            consumer: self.consumer.clone(),
         }
     }
 

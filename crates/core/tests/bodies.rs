@@ -69,7 +69,7 @@ async fn each_attempt_and_the_bodies_on_both_sides_are_kept() {
     let (store, id) = ask(gateway("7d").await).await;
 
     let attempts: Vec<_> = (store.attempts(id).await.unwrap().into_iter())
-        .map(|a| (a.provider.to_string(), a.status, a.error))
+        .map(|(_, _, a)| (a.provider.to_string(), a.status, a.error))
         .collect();
     assert_eq!(
         attempts,

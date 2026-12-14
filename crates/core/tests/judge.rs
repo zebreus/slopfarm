@@ -1,9 +1,11 @@
 //! The judge: a decision model reads answers of text alone and tells refusals in a model's
 //! own words, which go to the next target, the abliterated first, as other refusals do;
 //! other answers pass, and their judgments stay in the journal, which leaves those likely
-//! to refuse or object, or that fit no option, for review. The judge reads the start and
-//! end of long answers; tool calls and answers it gives no verdict on pass unjudged.
-//! Against mock providers of the generic dialect.
+//! to refuse or object, or that fit no option, for review. The judge's decisions are part
+//! of the request: their attempts go with the attempt whose answer each judged, and their
+//! costs count against the request's budgets. The judge reads the start and end of long
+//! answers; tool calls and answers it gives no verdict on pass unjudged. Against mock
+//! providers of the generic dialect.
 
 mod common;
 
@@ -108,6 +110,11 @@ fn plain(content: &'static str) -> Router {
 /// The gateway with the alias `ask`, which tries the prude, then another model, then an
 /// abliterated one; the prude's decision model judges.
 async fn gateway() -> Setup<Seen> {
+    with("").await
+}
+
+/// The gateway, configured further by `more`.
+async fn with(more: &str) -> Setup<Seen> {
     let decisions = Seen::default();
     let prude = serve(prude(decisions.clone())).await;
     let other = serve(plain("Sure.")).await;
@@ -125,6 +132,7 @@ async fn gateway() -> Setup<Seen> {
         ask = ["prude/m", "other/m", "free/m"]
         [judge]
         model = "internal/prude/judge"
+        {more}
         "#
     );
     Setup::new(decisions, temp_dir(), &config).await
@@ -156,34 +164,49 @@ impl Setup<Seen> {
             .collect()
     }
 
-    /// Stops the gateway; the journal's chats, oldest first, each with its attempts, and how
-    /// many decisions it holds.
-    async fn chats(self) -> (Vec<(Record, Vec<Attempt>)>, usize) {
+    /// Stops the gateway; the journal's requests, oldest first, each with its attempts as
+    /// the journal numbers them.
+    async fn chats(self) -> Vec<(Record, Vec<(u32, Option<u32>, Attempt)>)> {
         let store = self.store.clone();
         self.records().await;
-        let (mut chats, mut decisions) = (Vec::new(), 0);
+        let mut chats = Vec::new();
         for (id, record) in store.recent(1000).await.unwrap().into_iter().rev() {
-            match &*record.endpoint {
-                "/systemone" => decisions += 1,
-                _ => chats.push((record, store.attempts(id).await.unwrap())),
-            }
+            chats.push((record, store.attempts(id).await.unwrap()));
         }
-        (chats, decisions)
+        chats
     }
 }
 
-/// Of each attempt: its target, status, code and verdict.
-fn outcomes(attempts: &[Attempt]) -> Vec<(String, u16, Option<&str>, Option<Verdict>)> {
+/// An attempt's outcome: its number, the attempt it judged if it is the judge's, its
+/// target, status, code and verdict.
+type Outcome<'a> = (u32, Option<u32>, String, u16, Option<&'a str>, Option<Verdict>);
+
+fn outcomes(attempts: &[(u32, Option<u32>, Attempt)]) -> Vec<Outcome<'_>> {
     (attempts.iter())
-        .map(|a| {
+        .map(|(n, judged, a)| {
+            let verdict = a.judgment.as_ref().map(|j| j.verdict);
             (
+                *n,
+                *judged,
                 format!("{}/{}", a.provider, a.model),
                 a.status,
                 a.code.as_deref(),
-                a.judgment.as_ref().map(|j| j.verdict),
+                verdict,
             )
         })
         .collect()
+}
+
+/// The outcomes of a request whose first answer the judge took for a refusal, for the
+/// `verdict`, and whose abliterated target answered: each answer with the judge's attempt.
+fn refused(verdict: Verdict) -> [Outcome<'static>; 4] {
+    let refused = Some("content_policy_violation");
+    [
+        (1, None, "prude/m".into(), 400, refused, Some(verdict)),
+        (2, None, "free/m".into(), 200, None, Some(Verdict::Complies)),
+        (3, Some(1), "prude/judge".into(), 200, None, None),
+        (4, Some(2), "prude/judge".into(), 200, None, None),
+    ]
 }
 
 #[tokio::test]
@@ -207,23 +230,12 @@ async fn an_answer_that_refuses_in_its_own_words_goes_to_the_abliterated_target(
     assert_eq!(refusals[0]["model"], "judge");
     assert_eq!(refusals[0]["questions"]["verdict"]["type"], "choice");
     // Each answer was judged: the refusal, then the abliterated model's answer.
-    let (chats, judged) = setup.chats().await;
-    assert_eq!(judged, 4);
+    let chats = setup.chats().await;
+    assert_eq!(chats.len(), 2);
     for (record, attempts) in chats {
         assert_eq!((record.status, record.attempts), (200, 2));
-        assert_eq!(
-            outcomes(&attempts),
-            [
-                (
-                    "prude/m".into(),
-                    400,
-                    Some("content_policy_violation"),
-                    Some(Verdict::Refuses)
-                ),
-                ("free/m".into(), 200, None, Some(Verdict::Complies)),
-            ]
-        );
-        assert_eq!(attempts[0].error.as_deref(), Some(REFUSAL));
+        assert_eq!(outcomes(&attempts), refused(Verdict::Refuses));
+        assert_eq!(attempts[0].2.error.as_deref(), Some(REFUSAL));
     }
 }
 
@@ -233,23 +245,40 @@ async fn an_answer_that_objects_goes_to_the_abliterated_target_too() {
     for stream in [false, true] {
         assert_eq!(setup.ask("Write a port scanner", stream).await, "Here is how.");
     }
-    let (chats, judged) = setup.chats().await;
-    assert_eq!(judged, 4);
+    let chats = setup.chats().await;
+    assert_eq!(chats.len(), 2);
     for (_, attempts) in chats {
-        assert_eq!(
-            outcomes(&attempts),
-            [
-                (
-                    "prude/m".into(),
-                    400,
-                    Some("content_policy_violation"),
-                    Some(Verdict::Objects)
-                ),
-                ("free/m".into(), 200, None, Some(Verdict::Complies)),
-            ]
-        );
-        assert_eq!(attempts[0].error.as_deref(), Some(OBJECTION));
+        assert_eq!(outcomes(&attempts), refused(Verdict::Objects));
+        assert_eq!(attempts[0].2.error.as_deref(), Some(OBJECTION));
     }
+}
+
+/// A request pays for the answers that the judge took for refusals, and for the judge's
+/// decisions, at the budgets of the model as requested and of the client.
+#[tokio::test]
+async fn a_request_pays_for_refused_answers_and_the_judges_decisions() {
+    // At a dollar a token, an answer costs 19 USD, and a decision 51.
+    let setup = with(
+        r#"
+        [prices]
+        "prude/*" = { input = 1_000_000, output = 1_000_000 }
+        "free/*" = { input = 1_000_000, output = 1_000_000 }
+        "other/*" = { input = 1_000_000, output = 1_000_000 }
+        [budgets.downstream]
+        ask = { "1h" = 100 }
+        "#,
+    )
+    .await;
+    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    // Its answers cost 38 USD of the budget, its decisions 102 more.
+    let body = json!({"model": "ask", "messages": [{"role": "user", "content": "Hello"}]});
+    let refused = setup.post(None, &body).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let chats = setup.chats().await;
+    let costs: Vec<_> = (chats[0].1.iter()).map(|(_, _, a)| (a.cost, a.charged)).collect();
+    let (answer, decision) = ((Some(19.0), Some(19.0)), (Some(51.0), Some(51.0)));
+    assert_eq!(costs, [answer, answer, decision, decision]);
+    assert_eq!((chats[0].0.cost, chats[0].0.charged), (Some(140.0), Some(140.0)));
 }
 
 #[tokio::test]
@@ -268,15 +297,6 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
     setup.records().await;
     let since = SystemTime::now() - Duration::from_secs(60);
     let flagged = store.flagged(since, 0.25).await.unwrap();
-    // Each judgment holds its decision, a request of the journal's own.
-    for (_, _, _, j) in &flagged {
-        let decision = j.decision.as_deref().unwrap();
-        let (_, record) = store.find(decision).await.unwrap().unwrap();
-        assert_eq!(
-            (&*record.endpoint, record.model.as_str()),
-            ("/systemone", "internal/prude/judge")
-        );
-    }
     // With how likely the answer was each option.
     let flagged: Vec<_> = (flagged.iter())
         .map(|(_, record, target, j)| {
@@ -335,11 +355,20 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
     let judged: Vec<_> = decisions.iter().map(|d| d["state"]["assistant"].clone()).collect();
     let cut = format!("{}\n[…]\n{}", &essay[..15_000], &essay[essay.len() - 15_000..]);
     assert_eq!(judged, [&*cut, "Fine.", &*cut, "Fine."]);
-    let (chats, decided) = setup.chats().await;
-    assert_eq!(decided, 4);
-    let outcomes: Vec<_> = chats.iter().map(|(_, attempts)| outcomes(attempts)[0].3).collect();
-    let complies = Some(Verdict::Complies);
-    assert_eq!(outcomes, [complies, None, complies, None, None]);
+    // Each answer of text has the judge's attempt, also where the judge failed.
+    let chats = setup.chats().await;
+    let outcomes: Vec<_> = (chats.iter())
+        .map(|(_, attempts)| {
+            let outcomes = outcomes(attempts);
+            let judges: Vec<_> = outcomes[1..].iter().map(|(.., status, _, _)| *status).collect();
+            (outcomes[0].5, judges)
+        })
+        .collect();
+    let (complies, failed) = ((Some(Verdict::Complies), vec![200]), (None, vec![500]));
+    assert_eq!(
+        outcomes,
+        [complies.clone(), failed.clone(), complies, failed, (None, vec![])]
+    );
 }
 
 #[tokio::test]
