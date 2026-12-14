@@ -1003,11 +1003,8 @@ pub(crate) fn timed_out(error: &Error) -> bool {
 /// The error for a feature that a model lacks and slopfarm cannot emulate, for the
 /// model as the message names it, such as `the model openrouter/x`.
 fn unsupported(model: &str, feature: Feature) -> Error {
-    Error::bad_request(format!(
-        "{model} does not support {feature}, and slopfarm cannot emulate it"
-    ))
-    .with_code("unsupported_feature")
-    .with_param(feature)
+    let message = format!("{model} does not support {feature}, and slopfarm cannot emulate it");
+    Error::unsupported(feature, message)
 }
 
 /// What a message may carry besides text, as model lists name it. slopfarm cannot emulate

@@ -13,7 +13,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use slopfarm_downstream::{Error, StatusCode};
+use slopfarm_downstream::Error;
 use slopfarm_types::{ChatRequest, Content, ContentPart, Extra, Message, Role, WebSearchOptions};
 use slopfarm_upstream::{Found, Page, Search};
 
@@ -117,7 +117,7 @@ impl Searcher {
             }
         }
         let message = format!("no provider can search the web now; {}", reasons.join("; "));
-        let mut error = Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message)
+        let mut error = Error::unavailable(message)
             .with_code("web_search_unavailable")
             .with_param("web_search_options");
         error.retry_after = (again.into_iter().min()).and_then(|at| at.duration_since(SystemTime::now()).ok());

@@ -29,7 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::{OptionFuture, join_all};
 use serde::Deserialize;
-use slopfarm_downstream::{Error, StatusCode};
+use slopfarm_downstream::Error;
 use slopfarm_types::{ChatRequest, DecisionRequest, Endpoint, Model, ReasoningEffort};
 use slopfarm_upstream::{Capabilities, Feature, Offer, Price, Uncensored};
 
@@ -880,11 +880,8 @@ impl Recommender {
         budgeted: bool,
     ) -> Result<(Vec<Target>, Route, Vec<String>), Error> {
         let name = self.0.model.name();
-        let unsupported = |feature: Feature| {
-            Error::bad_request(format!("no model for {name} takes {feature}"))
-                .with_code("unsupported_feature")
-                .with_param(feature)
-        };
+        let unsupported =
+            |feature: Feature| Error::unsupported(feature, format!("no model for {name} takes {feature}"));
         let Some(scoring) = self.scoring(E::ENDPOINT) else {
             return Err(unsupported(E::ENDPOINT));
         };
@@ -906,9 +903,7 @@ impl Recommender {
                 _ => format!("has a score of at least {floor} and takes {MAX_CHAT_TOKENS} tokens"),
             };
             let message = format!("no model for {name} {which}.{left_out} {errors}");
-            return Err(
-                Error::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message).with_code("no_model_available")
-            );
+            return Err(Error::unavailable(message).with_code("no_model_available"));
         }
         // A request goes only to the models that can serve it, such as one with images to
         // those that take images, even where another has its start cached, and that take

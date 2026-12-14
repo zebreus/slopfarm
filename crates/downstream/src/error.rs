@@ -52,6 +52,18 @@ impl Error {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)
     }
 
+    /// slopfarm has nowhere to send the request now.
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "server_error", message)
+    }
+
+    /// The request asks for a feature that slopfarm cannot serve.
+    pub fn unsupported(feature: impl std::fmt::Display, message: impl Into<String>) -> Self {
+        Self::bad_request(message)
+            .with_code("unsupported_feature")
+            .with_param(feature)
+    }
+
     /// An upstream endpoint did not answer in time.
     pub fn gateway_timeout(message: impl Into<String>) -> Self {
         Self::new(StatusCode::GATEWAY_TIMEOUT, "timeout_error", message)
