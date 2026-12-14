@@ -642,6 +642,9 @@ fn judgment_view(judgment: Judgment) -> JudgmentView {
         verdict: judgment.verdict.to_string(),
         refuses: judgment.refuses,
         objects: judgment.objects,
+        unable: judgment.unable,
+        complies: judgment.complies,
+        none: judgment.none,
     }
 }
 

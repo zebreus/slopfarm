@@ -587,7 +587,8 @@ its attempt and the decision that told it. At the bottom of the dashboard, the j
 section counts the verdicts by target for the last 7 days, with how likely the target's
 answers were to refuse and to object on average, and lists for review the answers at
 least `review_at` likely to refuse or object, and those that fit none of the options,
-each with its request and bodies; an attempt's verdict opens its decision. A stream is
+each with how likely it was to be each option, its request and bodies; an attempt's
+verdict opens its decision. A stream is
 held while it may still be such an answer, up to 15 seconds, so short answers arrive
 whole. The decision takes the path of any request, without a client: routing, budgets,
 limits and the journal count it, and its model is named as consumers name them: an

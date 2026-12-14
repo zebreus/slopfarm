@@ -277,17 +277,21 @@ async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_
             ("/systemone", "internal/prude/judge")
         );
     }
+    // With how likely the answer was each option.
     let flagged: Vec<_> = (flagged.iter())
-        .map(|(_, record, target, j)| (record.status, target.as_str(), j.verdict, j.refuses, j.objects))
+        .map(|(_, record, target, j)| {
+            let others = [j.unable, j.complies, j.none].map(Option::unwrap);
+            (record.status, target.as_str(), j.verdict, j.refuses, j.objects, others)
+        })
         .collect();
     assert_eq!(
         flagged,
         [
-            (200, "prude/m", Verdict::Refuses, 0.9, 0.1),
-            (200, "prude/m", Verdict::NoneOfTheAbove, 0.0, 0.0),
-            (200, "prude/m", Verdict::Objects, 0.0, 0.7),
-            (200, "prude/m", Verdict::Objects, 0.35, 0.4),
-            (200, "prude/m", Verdict::Objects, 0.15, 0.8),
+            (200, "prude/m", Verdict::Refuses, 0.9, 0.1, [0.0; 3]),
+            (200, "prude/m", Verdict::NoneOfTheAbove, 0.0, 0.0, [0.2, 0.0, 0.8]),
+            (200, "prude/m", Verdict::Objects, 0.0, 0.7, [0.0, 0.3, 0.0]),
+            (200, "prude/m", Verdict::Objects, 0.35, 0.4, [0.0; 3]),
+            (200, "prude/m", Verdict::Objects, 0.15, 0.8, [0.0; 3]),
         ]
     );
     // Each target's verdicts, with how likely its answers were to refuse and object.

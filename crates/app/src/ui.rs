@@ -616,14 +616,14 @@ fn Judge(judge: JudgeView) -> Element {
             {more}
             h3 { "For review" }
             p { class: "muted",
-                "The answers of the last 7 days at least {review_at} likely to refuse or object, and those that fit none of the options, newest first. Click one for its request and bodies."
+                "The answers of the last 7 days at least {review_at} likely to refuse or object, and those that fit none of the options, newest first, with how likely each was to be each option. Click one for its request and bodies."
             }
             if review.is_empty() {
                 p { class: "muted", "None." }
             } else {
                 div { class: "scroll",
                     table {
-                        thead { tr { th { "Age" } th { "Client" } th { "Target" } th { "Verdict" } th { class: "num", "Refuses" } th { class: "num", "Objects" } } }
+                        thead { tr { th { "Age" } th { "Client" } th { "Target" } th { "Verdict" } th { class: "num", "Refuses" } th { class: "num", "Objects" } th { class: "num", "Unable" } th { class: "num", "Complies" } th { class: "num", "None of the above" } } }
                         tbody {
                             for f in review {
                                 Flagged { key: "{f.request.id}-{f.target}", f, open }
@@ -651,9 +651,12 @@ fn Flagged(f: ReviewRow, open: Signal<Option<(i64, String)>>) -> Element {
             td { span { class: "chip", "{j.verdict}" } }
             td { class: "num", "{j.refuses:.2}" }
             td { class: "num", "{j.objects:.2}" }
+            td { class: "num", {chance(j.unable)} }
+            td { class: "num", {chance(j.complies)} }
+            td { class: "num", {chance(j.none)} }
         }
         if shown {
-            tr { class: "detail", td { colspan: "6", Trail { r: f.request.clone() } } }
+            tr { class: "detail", td { colspan: "9", Trail { r: f.request.clone() } } }
         }
     }
 }
@@ -1174,7 +1177,7 @@ fn Trail(r: RequestRow) -> Element {
                                 button {
                                     class: if judged() == Some(n) { "chip on" } else { "chip" },
                                     disabled: a.decision.is_none(),
-                                    title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}",
+                                    title: "the judge's verdict on the answer: refuses {j.refuses:.2}, objects {j.objects:.2}, unable {chance(j.unable)}, complies {chance(j.complies)}, none of the above {chance(j.none)}",
                                     onclick: move |_| judged.set((judged() != Some(n)).then_some(n)),
                                     "{j.verdict}"
                                 }
@@ -1304,6 +1307,11 @@ fn plural(n: u64, noun: &str) -> String {
 
 /// A part of all, such as of all tokens, in whole percent, "<1%" below one and ">99%"
 /// above 99 short of all; a dash for none, such as a part that was not reported.
+/// A probability, if known.
+fn chance(probability: Option<f64>) -> String {
+    probability.map_or("–".into(), |p| format!("{p:.2}"))
+}
+
 fn share(part: Option<u64>, all: u64) -> String {
     match part.filter(|_| all > 0) {
         None => "–".into(),

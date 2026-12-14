@@ -30,7 +30,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -48,6 +48,7 @@ const MIGRATIONS: [&str; 17] = [
     include_str!("migrations/15_blobs.sql"),
     include_str!("migrations/16_error_codes.sql"),
     include_str!("migrations/17_verdicts.sql"),
+    include_str!("migrations/18_judged_options.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \
@@ -400,7 +401,7 @@ impl Store {
     /// The providers that a request went to, in order, without their bodies.
     pub async fn attempts(&self, request: i64) -> Result<Vec<Attempt>, turso::Error> {
         let sql = "SELECT provider, model, effort, status, error, duration_ms, cost, charged, code, verdict, \
-                   refuses, objects, decision FROM attempts WHERE request = ?1 ORDER BY n";
+                   refuses, objects, unable, complies, none, decision FROM attempts WHERE request = ?1 ORDER BY n";
         let attempt = |row: &Row| {
             Ok(Attempt {
                 provider: row.get::<String>(0)?.into(),
@@ -509,7 +510,8 @@ impl Store {
             .map(|c| format!("r.{}", c.trim()))
             .collect::<Vec<_>>();
         let sql = format!(
-            "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects, a.decision \
+            "SELECT {}, r.id, a.provider || '/' || a.model, a.verdict, a.refuses, a.objects, a.unable, \
+             a.complies, a.none, a.decision \
              FROM attempts a JOIN requests r ON r.id = a.request \
              WHERE r.at >= ?1 AND (a.verdict = ?2 OR a.refuses >= ?3 OR a.objects >= ?3) \
              ORDER BY r.id DESC, a.n LIMIT 100",
@@ -673,12 +675,15 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
                 attempt.judgment.as_ref().map(|j| j.verdict.name()).into(),
                 attempt.judgment.as_ref().map(|j| j.refuses).into(),
                 attempt.judgment.as_ref().map(|j| j.objects).into(),
+                attempt.judgment.as_ref().and_then(|j| j.unable).into(),
+                attempt.judgment.as_ref().and_then(|j| j.complies).into(),
+                attempt.judgment.as_ref().and_then(|j| j.none).into(),
                 attempt.judgment.as_ref().and_then(|j| j.decision.as_deref()).into(),
             ];
             tx.execute(
                 "INSERT INTO attempts (request, n, provider, model, effort, status, error, duration_ms, cost, charged, \
-                 code, verdict, refuses, objects, decision) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                 code, verdict, refuses, objects, unable, complies, none, decision) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 values,
             )
             .await?;
@@ -787,16 +792,21 @@ fn usd(row: &Row, idx: usize) -> Result<f64, turso::Error> {
     Ok(row.get::<Option<f64>>(idx)?.unwrap_or(0.0))
 }
 
-/// The judge's judgment in the four columns from `idx`: the verdict, how likely the answer
-/// refuses and objects, and the decision; none where it judged nothing.
+/// The judge's judgment in the seven columns from `idx`: the verdict, how likely the answer
+/// is each option, in the order of [`Verdict::ALL`], and the decision; none where it judged
+/// nothing.
 fn judgment(row: &Row, idx: usize) -> Result<Option<Judgment>, turso::Error> {
     let verdict = row.get::<Option<String>>(idx)?.as_deref().and_then(Verdict::parse);
     let (refuses, objects) = (usd(row, idx + 1)?, usd(row, idx + 2)?);
-    let decision = row.get(idx + 3)?;
+    let (unable, complies, none) = (row.get(idx + 3)?, row.get(idx + 4)?, row.get(idx + 5)?);
+    let decision = row.get(idx + 6)?;
     Ok(verdict.map(|verdict| Judgment {
         verdict,
         refuses,
         objects,
+        unable,
+        complies,
+        none,
         decision,
     }))
 }
@@ -1181,6 +1191,9 @@ mod tests {
             verdict: Verdict::Refuses,
             refuses: 0.4,
             objects: 0.1,
+            unable: Some(0.2),
+            complies: Some(0.25),
+            none: Some(0.05),
             decision: decided.response_id.clone(),
         };
         let attempt = Attempt {

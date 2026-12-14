@@ -264,13 +264,17 @@ pub struct VerdictRow {
     pub mean_objects: f64,
 }
 
-/// What the judge told of an answer: the option it picked, and how likely the answer
-/// refuses and objects.
+/// What the judge told of an answer: the option it picked, and how likely the answer is
+/// each option.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JudgmentView {
     pub verdict: String,
     pub refuses: f64,
     pub objects: f64,
+    /// Unknown for judgments that the journal kept before it kept these.
+    pub unable: Option<f64>,
+    pub complies: Option<f64>,
+    pub none: Option<f64>,
 }
 
 /// An answer that the judge leaves for review.

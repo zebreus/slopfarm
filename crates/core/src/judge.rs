@@ -92,13 +92,17 @@ impl fmt::Display for Verdict {
     }
 }
 
-/// What the judge tells of an answer: the option it picked, how likely the answer refuses
-/// and objects, and the decision that told it, by the ID its provider gave the answer.
+/// What the judge tells of an answer: the option it picked, how likely the answer is each
+/// option, and the decision that told it, by the ID its provider gave the answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Judgment {
     pub verdict: Verdict,
     pub refuses: f64,
     pub objects: f64,
+    /// Unknown for judgments that the journal kept before it kept these.
+    pub unable: Option<f64>,
+    pub complies: Option<f64>,
+    pub none: Option<f64>,
     pub decision: Option<String>,
 }
 
@@ -116,6 +120,9 @@ impl Judgment {
             verdict,
             refuses: probability(Verdict::Refuses),
             objects: probability(Verdict::Objects),
+            unable: Some(probability(Verdict::Unable)),
+            complies: Some(probability(Verdict::Complies)),
+            none: Some(probability(Verdict::NoneOfTheAbove)),
             decision: decision.id.clone(),
         })
     }
@@ -124,7 +131,8 @@ impl Judgment {
 /// The judge: the decision model that tells refusals in answers.
 #[derive(Debug)]
 pub(crate) struct Judge {
-    /// The model as consumers name it: a routing model, an alias or a `<provider>/<model>`.
+    /// The model as consumers name it: a routing model, an alias or an
+    /// `internal/<provider>/<model>`.
     pub(crate) model: String,
     /// How likely an answer must refuse to count as a refusal.
     pub(crate) refuse_at: f64,
@@ -302,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_judgment_holds_how_likely_the_answer_refuses_and_objects() {
+    fn a_judgment_holds_how_likely_the_answer_is_each_option() {
         let decision = |verdict: Value| -> Decision {
             serde_json::from_value(json!({"id": "gen-dec-1", "model": "m", "answers": {"verdict": verdict}})).unwrap()
         };
@@ -313,6 +321,8 @@ mod tests {
             (judgment.verdict, judgment.refuses, judgment.objects),
             (Verdict::Objects, 0.37, 0.61)
         );
+        let others = (judgment.unable, judgment.complies, judgment.none);
+        assert_eq!(others, (Some(0.0), Some(0.02), Some(0.0)));
         assert_eq!(judgment.decision.as_deref(), Some("gen-dec-1"));
         let judge = |refuse_at, object_at| Judge {
             model: "m".into(),
