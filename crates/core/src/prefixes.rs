@@ -11,8 +11,9 @@
 //! the turns of a conversation, share the cache; but not where that start began prompts
 //! more than twice as long, as an agent's conversation did before the agent compacted it:
 //! such a request is routed afresh. Where a target took a prompt only because others
-//! refused it, its cache decides for three more turns of the user, then no longer, so that
-//! the conversation gets a pick. slopfarm keeps this in memory, as routing must not wait
+//! refused it, its cache decides for three turns of the user, the refused one included,
+//! then no longer, so that the conversation goes back where its start is cached, or gets a
+//! pick. slopfarm keeps this in memory, as routing must not wait
 //! for the journal, and reads it back from the journal at start.
 
 use std::collections::HashMap;
@@ -51,9 +52,10 @@ const SEEN: [(&str, u64); 9] = [
 /// The fewest tokens of a start that count as cached, as [`tokens::count`] counts them. Below
 /// them, caches are never worth routing by.
 const CACHEABLE: u64 = 1_250;
-/// How many messages of the user a conversation goes on for where a refusal sent it before
-/// the cache there no longer decides where it goes: the turns of an agent, each of which
-/// may take several requests.
+/// Where a refusal sent a conversation, which message of the user after the refused one
+/// ends the grace, so that the cache there no longer decides: the third, so that the target
+/// keeps three turns of an agent, the refused one included, each of which may take several
+/// requests.
 const GRACE: usize = 3;
 
 /// A start of a prompt: a hash of the tools with the messages up to one, about how many

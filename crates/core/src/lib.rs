@@ -1,7 +1,7 @@
 //! The gateway: it routes consumer requests to upstream providers and records them.
 //!
-//! A request names a model as `<provider>/<model>`, by an alias, as a routing model or
-//! as `internal/<provider>/<model>`. The gateway adapts
+//! A request names a model by an alias, as a routing model or as
+//! `internal/<provider>/<model>`. The gateway adapts
 //! the request to the provider, emulates what the provider lacks, hides secrets, searches
 //! the web for the model where a provider searches, keeps models within their budgets
 //! and the limits that providers report, skips targets that failed recently, and passes

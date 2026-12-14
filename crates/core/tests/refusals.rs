@@ -291,7 +291,8 @@ async fn a_routing_model_picks_again_among_its_abliterated_candidates() {
 }
 
 /// A conversation that went to an abliterated model after a refusal stays there for three
-/// turns of the user, then goes where a pick sends it, also over a restart.
+/// turns of the user, the refused one included, then goes back where its start is cached,
+/// also over a restart.
 #[tokio::test]
 async fn a_conversation_leaves_the_abliterated_model_three_turns_after_a_refusal() {
     let seen = Seen::default();

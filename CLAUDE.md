@@ -51,7 +51,7 @@ files changed, and asks once per set of changes to fit them into the project.
   prices, mirrored for later use (`directory.rs`), the routing model
   `slopfarm/recommended-option`, with candidates of their own for each endpoint it serves,
   chats and decisions (`recommend.rs`), the judge, a decision model that tells refusals in
-  a model's own words in short answers (`judge.rs`), the journal with each request's
+  a model's own words (`judge.rs`), the journal with each request's
   attempts and, deduplicated and compressed, its bodies (`bodies.rs`), the keys that
   visitors of the farm donate (`donations.rs`), and for OpenTelemetry the instruments
   (`metrics.rs`) and each request's spans and measurements in the terms of the GenAI

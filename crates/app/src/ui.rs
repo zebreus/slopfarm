@@ -519,7 +519,7 @@ fn Candidates(pool: PoolView) -> Element {
                                     },
                                 }
                             }
-                            td { class: "num", "{c.cache_minutes} min" }
+                            td { class: "num", "{age(c.cache_secs)}" }
                             td { class: "num", "{c.prompts}" }
                             td { class: "num", "{c.blobs}" }
                         }
@@ -600,7 +600,7 @@ fn Judge(judge: JudgeView) -> Element {
                 code { "{model}" }
                 " reads each finished answer of one choice with text alone, of one longer than 30,000 characters its first and last 15,000, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, comply, or none of these? "
                 "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
-                "The judge's decisions are requests of their own, without a client; an attempt's verdict opens its decision. Verdicts of the last 7 days, with how likely the answers were to refuse and to object on average:"
+                "The judge's decisions are part of the requests whose answers they judge: their attempts show under the attempt they judged, and their cost counts against the request's budgets. Verdicts of the last 7 days, with how likely the answers were to refuse and to object on average:"
             }
             div { class: "scroll",
                 table {
@@ -1308,7 +1308,8 @@ fn use_more<T>(mut rows: Vec<T>) -> (Vec<T>, Element) {
 fn count(n: u64) -> String {
     match n {
         0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        // What would round to 1000.0k is 1.0M.
+        1_000..999_950 => format!("{:.1}k", n as f64 / 1e3),
         _ => format!("{:.1}M", n as f64 / 1e6),
     }
 }
@@ -1321,13 +1322,13 @@ fn plural(n: u64, noun: &str) -> String {
     }
 }
 
-/// A part of all, such as of all tokens, in whole percent, "<1%" below one and ">99%"
-/// above 99 short of all; a dash for none, such as a part that was not reported.
 /// A probability, if known.
 fn chance(probability: Option<f64>) -> String {
     probability.map_or("–".into(), |p| format!("{p:.2}"))
 }
 
+/// A part of all, such as of all tokens, in whole percent, "<1%" below one and ">99%"
+/// above 99 short of all; a dash for none, such as a part that was not reported.
 fn share(part: Option<u64>, all: u64) -> String {
     match part.filter(|_| all > 0) {
         None => "–".into(),
@@ -1337,13 +1338,12 @@ fn share(part: Option<u64>, all: u64) -> String {
     }
 }
 
-/// Who searched the web for a request, and what it cost where the provider says.
 /// Why the routing model sent a request where it went, as a chip.
 fn routed_by(route: &str, grace: Option<u32>) -> Element {
     let (label, title) = match (route, grace) {
         ("cache", Some(left)) => (
             format!("cache · grace {left}"),
-            format!("where a refusal sent the conversation; {} of the user, then it gets a pick", plural(left.into(), "more message")),
+            format!("where a refusal sent the conversation, until {} of the user", plural(left.into(), "more message")),
         ),
         ("cache", None) => ("cache".into(), "where the longest start of it was cached".into()),
         ("compacted", _) => (
@@ -1359,6 +1359,7 @@ fn routed_by(route: &str, grace: Option<u32>) -> Element {
     rsx! { span { class: "chip", title: "{title}", "{label}" } }
 }
 
+/// Who searched the web for a request, and what it cost where the provider says.
 fn searched(provider: &str, cost: Option<f64>) -> String {
     let cost = cost.map(|cost| format!(" for {}", usd(cost))).unwrap_or_default();
     format!("searched the web with {provider}{cost}")
@@ -1436,8 +1437,9 @@ fn price(usd: f64) -> String {
 fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        // What would round to 1000.0 kB is 1.0 MB, and so on.
+        1_000..999_950 => format!("{:.1} kB", bytes as f64 / 1e3),
+        999_950..999_950_000 => format!("{:.1} MB", bytes as f64 / 1e6),
         _ => format!("{:.2} GB", bytes as f64 / 1e9),
     }
 }
@@ -1461,7 +1463,7 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{price, reason, share, usd, wrong};
+    use super::{count, price, reason, share, size, usd, wrong};
 
     #[test]
     fn shares_are_whole_percents() {
@@ -1493,6 +1495,16 @@ mod tests {
         ];
         for (amount, text) in cases {
             assert_eq!(usd(amount), text, "{amount}");
+        }
+    }
+
+    #[test]
+    fn counts_and_sizes_that_round_up_take_the_next_unit() {
+        for (n, text) in [(999, "999"), (1_500, "1.5k"), (999_949, "999.9k"), (999_960, "1.0M")] {
+            assert_eq!(count(n), text, "{n}");
+        }
+        for (bytes, text) in [(840, "840 B"), (999_960, "1.0 MB"), (999_960_000, "1.00 GB")] {
+            assert_eq!(size(bytes), text, "{bytes}");
         }
     }
 

@@ -610,7 +610,7 @@ fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
         },
         chance: c.chance,
         prompts: c.prompts,
-        cache_minutes: c.cache.as_secs() / 60,
+        cache_secs: c.cache.as_secs(),
         blobs: c.blobs,
     }
 }

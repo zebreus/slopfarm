@@ -563,7 +563,7 @@ When a provider refuses a request, by a content filter or a policy, in an error 
 answer, the routing model picks again among its abliterated candidates and tries them first,
 then the others; an alias tries its abliterated targets first, in its order. A refusal
 cools no target down. The routing model keeps the conversation on the model that answered
-for three more turns of the user, then picks again (see the prompt caches below). [What a model answers](docs/providers.md#what-a-model-answers)
+for three turns of the user, the refused one included (see the prompt caches below). [What a model answers](docs/providers.md#what-a-model-answers)
 says what marks a model `abliterated`, `nsfw` or `cyber`; `nsfw` and `cyber` change no
 routing yet. [Refusals](docs/providers.md#refusals) says how slopfarm tells refusals
 from other errors and finds them in answers.
@@ -727,22 +727,24 @@ model costs, and requests from any client that start the same, such as the conve
 of an agent with one system prompt and set of tools, go to the same model and read that
 start from the cache. A prompt less than half as long as the longest that its cached start
 began there counts as a new one and gets a pick: after an agent's compaction rewrote a
-conversation, as opencode's and Pi's do, or a new conversation of an agent whose earlier
-one grew long. So a conversation that went to a model only because another failed gets a
+conversation, as opencode's and Pi's do (opencode's summary request repeats the
+conversation, and Hermes keeps its first exchange), or a new conversation of an agent
+whose earlier one grew long. So a conversation that went to a model only because another failed gets a
 fair pick at its next compaction. One that went to a model only because others refused it,
-such as to an abliterated one, stays there for three more turns of the user, each with
-the requests of its tool calls, then gets a pick, in which the cache of the model that
-refused, which holds the conversation up to the refusal, likely takes it back. Where that
-model refuses again, the conversation goes back for three more turns. Where a pick sends
-it to the model that took it, its cache decides again. The load moves between models and
+such as to an abliterated one, stays there for three turns of the user, the refused one
+included, each with the requests of its tool calls. Then its cache there no longer
+decides: the cache of the model that refused, which holds the conversation up to the
+refusal, likely takes it back, else it gets a pick. Where that model refuses again, the
+conversation goes back for three turns. Where a pick sends it to the model that took it,
+its cache decides again. The load moves between models and
 accounts at a pick, and the cost decides only there. Each request of a routing model
-keeps why it went to the model it tried first, its route: `cache`, with the turns of the
-user left where a refusal sent the conversation there, or `pick`, or a pick because the
-cached start was `compacted` or the grace is over (`grace_over`). The dashboard shows
+keeps why it went to the model it tried first, its route: `cache`, where a refusal sent
+the conversation there with the turn of the user that ends the grace, such as 1 for the
+next, or `pick`, or a pick because the cached start was `compacted` or the grace is over
+and no other model has a start of it (`grace_over`). The dashboard shows
 the route on each request, and on the routing model's card how many requests of the
 last 24 hours took each; the trace and the measurements of the request carry it as
-`slopfarm.route`. opencode's
-summary request repeats the conversation, and Hermes keeps its first exchange. Models past a
+`slopfarm.route`. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are
 skipped like the targets of an alias. A request goes only to the models that can serve
 it with what slopfarm emulates, even where another has its start cached: one with
@@ -960,8 +962,8 @@ Each request leaves a trace. The span kind tells the two sides apart:
   `gen_ai.gateway.app.id`, `gen_ai.gateway.streamed`, the `http.response.status_code`,
   `slopfarm.throttled`, and `slopfarm.charged`: what the request counts against the
   budgets of the model and of the client. A request of a routing model carries its
-  route as `slopfarm.route`, and where a refusal sent the conversation there, the turns
-  of the user left as `slopfarm.route.grace`.
+  route as `slopfarm.route`, and where a refusal sent the conversation there, the turn
+  of the user that ends the grace as `slopfarm.route.grace`, such as 1 for the next.
 - In it, a span of kind client for each provider that the request went to is the
   upstream side: an
   [inference span](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md).

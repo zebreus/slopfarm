@@ -12,7 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
-use slopfarm_core::Route;
+use slopfarm_core::{Attempt, Route};
 use slopfarm_upstream::Feature;
 
 use common::{
@@ -213,21 +213,14 @@ fn got(seen: &Seen) -> Vec<(&'static str, String, Value)> {
 
 /// The effort journaled for each attempt of each request, oldest first.
 async fn journaled(setup: Setup<Seen>) -> Vec<Vec<Option<String>>> {
-    let store = setup.store.clone();
-    setup.records().await;
-    let mut efforts = Vec::new();
-    for (id, _) in store.recent(100).await.unwrap().into_iter().rev() {
-        efforts.push(
-            store
-                .attempts(id)
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|(_, _, a)| a.effort)
-                .collect(),
-        );
-    }
-    efforts
+    let requests = setup.requests().await.into_iter();
+    let efforts = |attempts: Vec<_>| {
+        attempts
+            .into_iter()
+            .map(|(_, _, a): (_, _, Attempt)| a.effort)
+            .collect()
+    };
+    requests.map(|(_, attempts)| efforts(attempts)).collect()
 }
 
 #[tokio::test]
@@ -329,8 +322,8 @@ async fn a_used_up_account_leaves_the_other() {
         states,
         [
             // Half of each window is used and none of its time gone: a pace of 2.3, which
-            // Kimi, at 2 USD a million tokens of input, counts at 2.43, MiniMax-M4, at 0.8, at
-            // 2. MiniMax-M4's input so costs 1.32 times Kimi's, which scores as high: 0.4
+            // Kimi, at 2 USD a million tokens of input, counts at 2.95, MiniMax-M4, at 0.8, at
+            // 2.43. MiniMax-M4's input so costs 1.32 times Kimi's, which scores as high: 0.4
             // doublings, which leave 0.86 for its value and 0.86 for its provider's
             // frontier, so 0.75 to Kimi's 1.
             ("go-2/kimi-k3.1-pro".into(), true, 57.0, 7),
@@ -587,18 +580,11 @@ async fn an_effort_left_out_is_ignored_only_if_asked_for() {
     }
 }
 
-#[tokio::test]
-async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation() {
-    // On a plan, at Artificial Analysis's prices: MiniMax-M4 at its default, Kimi at max.
-    let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
-    let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
-    let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
-    let seen = Seen::default();
-    let mock = seen.clone();
-    // The first model tried says that the input is too long for it, which a shorter one
-    // may not be, so it does not cool down.
+/// A provider of Kimi and MiniMax-M4 that says the first prompt is too long for the model,
+/// which a shorter one may not be, so that it does not cool down, and answers the others.
+fn too_long_once(seen: Seen) -> Router {
     let chat = move |axum::Json(body): axum::Json<Value>| async move {
-        let mut seen = mock.lock().unwrap();
+        let mut seen = seen.lock().unwrap();
         seen.push(("plain", body.clone()));
         match seen.len() {
             1 => {
@@ -609,9 +595,20 @@ async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation
         }
     };
     let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}, {"id": "minimax-m4"}]});
-    let provider = Router::new()
+    Router::new()
         .route("/v1/models", get(move || async move { axum::Json(models) }))
-        .route("/v1/chat/completions", post(chat));
+        .route("/v1/chat/completions", post(chat))
+}
+
+#[tokio::test]
+async fn the_next_target_runs_at_its_own_best_setting_and_keeps_the_conversation() {
+    // On a plan, at Artificial Analysis's prices: MiniMax-M4 at its default, Kimi at max.
+    let kimi = benchmark("Kimi K3.1 Pro (Max)", "kimi-k3-1-pro", 47.0, 1.0, (2.0, 10.0));
+    let minimax = benchmark("MiniMax-M4", "minimax-m4", 47.0, 1.74, (0.8, 3.1));
+    let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
+    let seen = Seen::default();
+    // The first model tried says that the input is too long for it.
+    let provider = too_long_once(seen.clone());
     let config = format!(
         r#"{aa}
         [providers.plain]
@@ -655,24 +652,8 @@ async fn a_compacted_conversation_is_routed_afresh() {
     let minimax = benchmark("MiniMax-M4", "minimax-m4", 30.0, 9.0, (9.0, 40.0));
     let (dir, aa) = artificial_analysis(json!([kimi, minimax])).await;
     let seen = Seen::default();
-    let mock = seen.clone();
-    // Kimi says that the first prompt is too long for it, which a shorter one may not be,
-    // so it does not cool down.
-    let chat = move |axum::Json(body): axum::Json<Value>| async move {
-        let mut seen = mock.lock().unwrap();
-        seen.push(("plain", body.clone()));
-        match seen.len() {
-            1 => {
-                let error = json!({"error": {"message": "This endpoint's maximum context length is 8192 tokens.", "code": 400}});
-                (StatusCode::BAD_REQUEST, axum::Json(error)).into_response()
-            }
-            _ => answer(&body, json!({})),
-        }
-    };
-    let models = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}, {"id": "minimax-m4"}]});
-    let provider = Router::new()
-        .route("/v1/models", get(move || async move { axum::Json(models) }))
-        .route("/v1/chat/completions", post(chat));
+    // Kimi says that the first prompt is too long for it.
+    let provider = too_long_once(seen.clone());
     let config = format!(
         r#"{aa}
         [providers.plain]

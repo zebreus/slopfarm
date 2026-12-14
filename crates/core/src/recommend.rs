@@ -71,15 +71,15 @@ impl RoutingModel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     /// The target had the longest start of the request cached. Where it took that start
-    /// only because others refused it: the messages of the user left before the
-    /// conversation gets a pick.
+    /// only because others refused it: which message of the user from now on ends the
+    /// grace, 1 for the next.
     Cache(Option<u32>),
     /// A pick: no target had a start of it cached.
     Pick,
     /// A pick, as the start that a target had cached began prompts more than twice as
     /// long, as before an agent compacted the conversation.
     Compacted,
-    /// A pick, as the grace after a refusal is over.
+    /// A pick, as the grace after a refusal is over and no other target has a start.
     GraceOver,
 }
 
@@ -93,8 +93,8 @@ impl Route {
         }
     }
 
-    /// The messages of the user left before the conversation gets a pick, if a refusal
-    /// sent it to the target.
+    /// Which message of the user from now on ends the grace, if a refusal sent the
+    /// conversation to the target.
     pub fn grace(self) -> Option<u32> {
         match self {
             Self::Cache(grace) => grace,
@@ -424,7 +424,7 @@ impl Seller {
         };
         // A model rated like another has no list price of its own at Artificial Analysis.
         let own = rating.is_none_or(|r| r.like.is_none());
-        let price = (benchmark.price).filter(|p| pricing.tier() == Tier::Free && own && p.input + p.output > 0.0);
+        let price = (benchmark.price).filter(|p| pricing.tier() == Tier::Free && own && !p.free());
         let points = rating.map_or(0.0, |r| r.points);
         Candidate {
             provider: self.provider.clone(),

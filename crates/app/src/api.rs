@@ -228,9 +228,9 @@ pub struct CandidateRow {
     pub chance: f64,
     /// How many prompts it likely has cached now that no later one went on from.
     pub prompts: usize,
-    /// How many minutes its prompt cache likely keeps a prompt after the last one that
+    /// How many seconds its prompt cache likely keeps a prompt after the last one that
     /// had it.
-    pub cache_minutes: u64,
+    pub cache_secs: u64,
     /// How many blobs of encrypted reasoning that slopfarm knows it wrote, which it alone
     /// gets back.
     pub blobs: usize,
@@ -474,8 +474,8 @@ pub struct RequestRow {
     pub search_provider: Option<String>,
     pub search_cost: Option<f64>,
     /// Why the routing model sent it to the target it tried first, such as `cache`, if a
-    /// routing model was asked; and where a refusal sent it there, the messages of the
-    /// user left before the conversation gets a pick.
+    /// routing model was asked; and where a refusal sent it there, which message of the
+    /// user from now on ends the grace, 1 for the next.
     pub route: Option<String>,
     pub grace: Option<u32>,
 }
