@@ -470,6 +470,11 @@ pub struct RequestRow {
     /// provider says.
     pub search_provider: Option<String>,
     pub search_cost: Option<f64>,
+    /// Why the routing model sent it to the target it tried first, such as `cache`, if a
+    /// routing model was asked; and where a refusal sent it there, the messages of the
+    /// user left before the conversation gets a pick.
+    pub route: Option<String>,
+    pub grace: Option<u32>,
 }
 
 /// The providers that a request went to, and the bodies kept on both sides.

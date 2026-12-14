@@ -12,6 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use slopfarm_core::Route;
 use slopfarm_upstream::Feature;
 
 use common::{
@@ -701,6 +702,9 @@ async fn a_compacted_conversation_is_routed_afresh() {
     }
     let models: Vec<_> = got(&setup.mock).into_iter().map(|(_, model, _)| model).collect();
     assert_eq!(models, ["kimi-k3.1-pro", "minimax-m4", "minimax-m4", "kimi-k3.1-pro"]);
+    // The journal tells why.
+    let routes: Vec<_> = setup.records().await.into_iter().map(|r| r.route).collect();
+    assert_eq!(routes, [Route::Pick, Route::Cache(None), Route::Compacted].map(Some));
 }
 
 /// Requests that start the same, such as the conversations of an agent with one system

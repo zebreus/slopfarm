@@ -24,11 +24,11 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, Metric, MetricData, Re
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use common::{Setup, eventually, json, minimax, serve, temp_dir, text};
+use common::{Setup, artificial_analysis, benchmark, eventually, json, minimax, serve, temp_dir, text};
 
 #[tokio::test]
 async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
@@ -270,6 +270,29 @@ async fn each_request_leaves_metrics_and_a_trace_that_its_log_line_carries() {
     let consumer = "gen_ai.gateway.request.model=internal/mock/m gen_ai.operation.name=decision";
     assert!(decided.contains(consumer), "{decided}");
     assert!(!finished.iter().any(|span| span.name.starts_with("decision internal")));
+
+    // A routing model's request tells why it went where it went, in its span and its
+    // measurements.
+    let kimi = benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 47.0, 3.68, (2.0, 10.0));
+    let (dir, aa) = artificial_analysis(json!([kimi])).await;
+    let listed = json!({"object": "list", "data": [{"id": "kimi-k3.1-pro"}]});
+    let lists = Router::new().route("/v1/models", get(move || async move { axum::Json(listed) }));
+    let chat = |axum::Json(body): axum::Json<Value>| async move { common::answer(&body, "hi", json!({})) };
+    let lists = serve(lists.route("/v1/chat/completions", post(chat))).await;
+    let config = format!(
+        "{aa}\n[providers.lists]\nbase_url = \"{lists}\"\n[providers.lists.models.\"kimi-k3.1-pro\"]\ncontext = 1_000_000"
+    );
+    let routed = Setup::new((), dir, &config).await;
+    let response = routed.chat(None, "slopfarm/recommended-option", false).await;
+    assert_eq!(response.status(), StatusCode::OK, "{}", text(response).await);
+    let request = last(SpanKind::Server);
+    assert!(request.contains("slopfarm.route=pick"), "{request}");
+    meters.force_flush().unwrap();
+    let exported = exporter.get_finished_metrics().unwrap();
+    let served = points(&exported, "gen_ai.server.request.duration");
+    let routing = "gen_ai.gateway.request.model=slopfarm/recommended-option gen_ai.operation.name=chat \
+                   gen_ai.provider.name=slopfarm gen_ai.request.model=slopfarm/recommended-option slopfarm.route=pick";
+    assert!(served.contains(&(routing.into(), 1.0)), "{served:?}");
 
     // The dashboard queries only metrics and attributes that slopfarm exports.
     let mut names = HashSet::new();

@@ -26,7 +26,7 @@ use crate::blobs::Blobs;
 use crate::bodies::Place;
 use crate::journal::Store;
 use crate::lock;
-use crate::recommend::key;
+use crate::recommend::{Route, key};
 use crate::tokens;
 
 /// How long a cache keeps a start after the last prompt that had it, for a model that
@@ -163,7 +163,8 @@ impl Prefixes {
         });
         let cached = targets.entry(target.to_owned()).or_default();
         // Past the grace, the target took it by a pick of its own.
-        let picked = !refused && graced(starts, |start| cached.get(&start.hash));
+        let since = since_refusal(starts, |start| cached.get(&start.hash));
+        let picked = !refused && since.is_some_and(|since| since >= GRACE);
         for start in starts.iter().filter(|start| start.tokens >= CACHEABLE) {
             let entry = (cached.entry(start.hash)).or_insert(Cached {
                 at: now,
@@ -181,23 +182,26 @@ impl Prefixes {
         }
     }
 
-    /// How many tokens of a prompt with these starts a target likely has cached for it:
-    /// those of the longest start of it that it has, unless that start began prompts more
-    /// than twice as long, as a conversation did before an agent compacted it.
-    pub(crate) fn cached(&self, target: &str, starts: &[Start], now: SystemTime) -> u64 {
+    /// How many tokens of a prompt with these starts a target likely has cached for it,
+    /// and the route that this makes: those of the longest start of it that it has, unless
+    /// that start began prompts more than twice as long, as a conversation did before an
+    /// agent compacted it, or the grace after a refusal is over.
+    pub(crate) fn cached(&self, target: &str, starts: &[Start], now: SystemTime) -> (u64, Route) {
         let targets = lock(&self.starts);
         let (Some(cached), Some(prompt)) = (targets.get(target), starts.last()) else {
-            return 0;
+            return (0, Route::Pick);
         };
         let life = self.life(target);
         let held = |start: &Start| cached.get(&start.hash).filter(|c| fresh(c, now, life));
-        if graced(starts, held) {
-            return 0;
+        let since = since_refusal(starts, held);
+        if since.is_some_and(|since| since >= GRACE) {
+            return (0, Route::GraceOver);
         }
-        (starts.iter().rev())
-            .find_map(|start| Some((start, held(start)?)))
-            .filter(|(_, c)| 2 * prompt.tokens >= c.longest)
-            .map_or(0, |(start, _)| start.tokens)
+        match (starts.iter().rev()).find_map(|start| Some((start, held(start)?))) {
+            None => (0, Route::Pick),
+            Some((_, c)) if 2 * prompt.tokens < c.longest => (0, Route::Compacted),
+            Some((start, _)) => (start.tokens, Route::Cache(since.map(|since| (GRACE - since) as u32))),
+        }
     }
 
     /// How many prompts each target likely has cached that no later one went on from.
@@ -213,11 +217,11 @@ impl Prefixes {
     }
 }
 
-/// Whether a prompt with these starts went on for [`GRACE`] messages of the user from the
-/// latest of them that a target `held` because others refused it.
-fn graced<'a>(starts: &[Start], held: impl Fn(&Start) -> Option<&'a Cached>) -> bool {
-    let refused = (starts.iter()).rposition(|start| held(start).is_some_and(|c| c.refused));
-    refused.is_some_and(|at| starts[at + 1..].iter().filter(|start| start.user).count() >= GRACE)
+/// How many messages of the user a prompt with these starts went on for from the latest
+/// of them that a target `held` because others refused it, if it held one.
+fn since_refusal<'a>(starts: &[Start], held: impl Fn(&Start) -> Option<&'a Cached>) -> Option<usize> {
+    let refused = (starts.iter()).rposition(|start| held(start).is_some_and(|c| c.refused))?;
+    Some(starts[refused + 1..].iter().filter(|start| start.user).count())
 }
 
 /// Whether a cache that keeps starts for `life` likely still has a start.
@@ -265,18 +269,19 @@ mod tests {
         let (short, system, question) = (start(1, 600), start(2, 1_500), start(3, 2_000));
         let prefixes = Prefixes::default();
         prefixes.note("go/kimi", &[short, system], false, t0);
-        assert_eq!(prefixes.cached("go/kimi", &[short, system, question], t0), 1_500);
-        assert_eq!(prefixes.cached("go/kimi", &[short], t0), 0, "too short for a cache");
-        assert_eq!(prefixes.cached("go/glm", &[short, system], t0), 0);
+        let (warm, cold) = ((1_500, Route::Cache(None)), (0, Route::Pick));
+        assert_eq!(prefixes.cached("go/kimi", &[short, system, question], t0), warm);
+        assert_eq!(prefixes.cached("go/kimi", &[short], t0), cold, "too short for a cache");
+        assert_eq!(prefixes.cached("go/glm", &[short, system], t0), cold);
         assert_eq!(
             prefixes.cached("go/kimi", &[short, system], t0 + LIFE),
-            0,
+            cold,
             "the cache is cold"
         );
 
         // A later prompt goes on from it and keeps it, and another starts the same.
         prefixes.note("go/kimi", &[short, system, question], false, t0 + LIFE / 2);
-        assert_eq!(prefixes.cached("go/kimi", &[short, system], t0 + LIFE), 1_500);
+        assert_eq!(prefixes.cached("go/kimi", &[short, system], t0 + LIFE), warm);
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 1);
         prefixes.note("go/kimi", &[short, system, start(4, 1_800)], false, t0 + LIFE / 2);
         assert_eq!(prefixes.prompts(t0 + LIFE)["go/kimi"], 2);
@@ -297,23 +302,27 @@ mod tests {
         prefixes.note("go/kimi", &[system, long], false, t0);
         prefixes.note("go/kimi", &[system, long, longer], false, t0);
         // The next turn, and a prompt that keeps half of the conversation.
+        let warm = |tokens| (tokens, Route::Cache(None));
         assert_eq!(
             prefixes.cached("go/kimi", &[system, long, longer, start(4, 62_000)], t0),
-            61_000
+            warm(61_000)
         );
-        assert_eq!(prefixes.cached("go/kimi", &[system, start(5, 30_500)], t0), 10_000);
-        // A summary of the conversation in its place, and a new one with the same system
-        // prompt.
         assert_eq!(
-            prefixes.cached("go/kimi", &[system, start(6, 25_000)], t0),
-            0,
-            "compacted"
+            prefixes.cached("go/kimi", &[system, start(5, 30_500)], t0),
+            warm(10_000)
         );
-        assert_eq!(prefixes.cached("go/kimi", &[system, start(7, 10_100)], t0), 0, "new");
+        // A summary of the conversation in its place, and a new one with the same system
+        // prompt, which looks the same.
+        let compacted = (0, Route::Compacted);
+        assert_eq!(prefixes.cached("go/kimi", &[system, start(6, 25_000)], t0), compacted);
+        assert_eq!(prefixes.cached("go/kimi", &[system, start(7, 10_100)], t0), compacted);
         // Once the long prompts left the cache, the start counts again.
         let later = t0 + LIFE;
         prefixes.note("go/kimi", &[system, start(8, 12_000)], false, later);
-        assert_eq!(prefixes.cached("go/kimi", &[system, start(9, 11_000)], later), 10_000);
+        assert_eq!(
+            prefixes.cached("go/kimi", &[system, start(9, 11_000)], later),
+            warm(10_000)
+        );
     }
 
     /// A conversation goes on by messages of 100 tokens, the user's or not.
@@ -340,15 +349,20 @@ mod tests {
         // three turns of the user, the steps of tools in them included; then Muse's does.
         say(&mut prompt, &[false, true]);
         let grace = |prompt: &mut Vec<Start>| {
+            let mut left = 3;
             for user in [false, true, false, false, false, true, false] {
                 let took = prompt.last().unwrap().tokens;
                 say(prompt, &[user]);
-                assert_eq!(prefixes.cached("ablitron", prompt, t0), took);
+                left -= u32::from(user);
+                assert_eq!(
+                    prefixes.cached("ablitron", prompt, t0),
+                    (took, Route::Cache(Some(left)))
+                );
                 prefixes.note("ablitron", prompt, false, t0);
             }
             say(prompt, &[true]);
-            assert_eq!(prefixes.cached("ablitron", prompt, t0), 0);
-            assert_eq!(prefixes.cached("muse", prompt, t0), asked);
+            assert_eq!(prefixes.cached("ablitron", prompt, t0), (0, Route::GraceOver));
+            assert_eq!(prefixes.cached("muse", prompt, t0), (asked, Route::Cache(None)));
         };
         prefixes.note("ablitron", &prompt, true, t0);
         grace(&mut prompt);
@@ -359,7 +373,7 @@ mod tests {
         prefixes.note("ablitron", &prompt, false, t0);
         let took = prompt.last().unwrap().tokens;
         say(&mut prompt, &[false, true, false, true, false, true]);
-        assert_eq!(prefixes.cached("ablitron", &prompt, t0), took);
+        assert_eq!(prefixes.cached("ablitron", &prompt, t0), (took, Route::Cache(None)));
     }
 
     #[test]
@@ -384,11 +398,11 @@ mod tests {
         prefixes.note("minimax/MiniMax-M3.1-Flash", &starts, false, t0);
         assert_eq!(
             prefixes.cached("minimax/MiniMax-M3.1-Flash", &starts, t0 + minutes(44)),
-            1_300
+            (1_300, Route::Cache(None))
         );
         assert_eq!(
             prefixes.cached("minimax/MiniMax-M3.1-Flash", &starts, t0 + minutes(45)),
-            0
+            (0, Route::Pick)
         );
     }
 }

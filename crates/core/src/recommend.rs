@@ -67,6 +67,49 @@ impl RoutingModel {
     }
 }
 
+/// Why a routing model sent a request to the target that it tried first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// The target had the longest start of the request cached. Where it took that start
+    /// only because others refused it: the messages of the user left before the
+    /// conversation gets a pick.
+    Cache(Option<u32>),
+    /// A pick: no target had a start of it cached.
+    Pick,
+    /// A pick, as the start that a target had cached began prompts more than twice as
+    /// long, as before an agent compacted the conversation.
+    Compacted,
+    /// A pick, as the grace after a refusal is over.
+    GraceOver,
+}
+
+impl Route {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cache(_) => "cache",
+            Self::Pick => "pick",
+            Self::Compacted => "compacted",
+            Self::GraceOver => "grace_over",
+        }
+    }
+
+    /// The messages of the user left before the conversation gets a pick, if a refusal
+    /// sent it to the target.
+    pub fn grace(self) -> Option<u32> {
+        match self {
+            Self::Cache(grace) => grace,
+            _ => None,
+        }
+    }
+
+    /// The route of this name, with the grace left.
+    pub fn parse(name: &str, grace: Option<u32>) -> Option<Self> {
+        [Self::Cache(grace), Self::Pick, Self::Compacted, Self::GraceOver]
+            .into_iter()
+            .find(|route| route.name() == name)
+    }
+}
+
 /// The most tokens of input a chat may take; chat models must be known to take at least
 /// as many.
 const MAX_CHAT_TOKENS: u64 = 350_000;
@@ -607,21 +650,28 @@ fn chances(ordered: &[Standing], preference: Option<f64>) -> Vec<f64> {
     weights.into_iter().map(|w| w / total).collect()
 }
 
-/// The candidates to try in order for a request: of those that can answer, one at random
-/// by [`chances`] of those that have the most of it cached, or of all if none has any of
-/// it; then the others as [`order`] has them.
+/// The candidates to try in order for a request, and why the first: of those that can
+/// answer, one at random by [`chances`] of those that have the most of it cached, as
+/// `cached` tells with the route that this makes, or of all if none has any of it; then
+/// the others as [`order`] has them.
 fn rank<'a>(
     candidates: impl IntoIterator<Item = &'a Candidate>,
     usability: impl Fn(&Candidate) -> Usability,
     quote: impl Fn(&Candidate) -> Quote,
-    cached: impl Fn(&Candidate) -> u64,
+    cached: impl Fn(&Candidate) -> (u64, Route),
     preference: Option<f64>,
     random: u64,
-) -> Vec<&'a Candidate> {
+) -> (Vec<&'a Candidate>, Route) {
     let ordered = order(candidates, usability, quote);
-    let warmth: Vec<u64> = (ordered.iter())
-        .map(|s| if s.usable() { cached(s.candidate) } else { 0 })
-        .collect();
+    let (warmth, routes): (Vec<u64>, Vec<Route>) = (ordered.iter())
+        .map(|s| {
+            if s.usable() {
+                cached(s.candidate)
+            } else {
+                (0, Route::Pick)
+            }
+        })
+        .unzip();
     let warmest = warmth.iter().copied().max().unwrap_or_default();
     let chances: Vec<f64> = (chances(&ordered, preference).into_iter().zip(&warmth))
         .map(|(chance, warmth)| if *warmth == warmest { chance } else { 0.0 })
@@ -633,12 +683,19 @@ fn rank<'a>(
     });
     // Of the warmest, one without a chance, such as one without a price, if only such.
     let warm = warmth.iter().position(|warmth| warmest > 0 && *warmth == warmest);
+    // A pick, where a target had a start that no longer decides, says why.
+    let mut route = (routes.iter().copied())
+        .find(|route| *route != Route::Pick)
+        .unwrap_or(Route::Pick);
     let mut ranked: Vec<&Candidate> = ordered.iter().map(|s| s.candidate).collect();
     if let Some(at) = picked.or(warm) {
         let chosen = ranked.remove(at);
         ranked.insert(0, chosen);
+        if warmth[at] > 0 {
+            route = routes[at];
+        }
     }
-    ranked
+    (ranked, route)
 }
 
 /// A routing model, for the gateway and the dashboard.
@@ -810,8 +867,9 @@ impl Recommender {
     }
 
     /// The targets to try for a request of about `tokens` of input with these starts that
-    /// asks for an effort, or for none, in order; and the abliterated ones by name, in the
-    /// order of a pick among them alone, to try first once a target refused the request.
+    /// asks for an effort, or for none, in order, and why the first; and the abliterated
+    /// ones by name, in the order of a pick among them alone, to try first once a target
+    /// refused the request.
     pub(crate) fn route<E: Serve>(
         &self,
         request: &E,
@@ -820,7 +878,7 @@ impl Recommender {
         starts: &[Start],
         asked: Option<ReasoningEffort>,
         budgeted: bool,
-    ) -> Result<(Vec<Target>, Vec<String>), Error> {
+    ) -> Result<(Vec<Target>, Route, Vec<String>), Error> {
         let name = self.0.model.name();
         let unsupported = |feature: Feature| {
             Error::bad_request(format!("no model for {name} takes {feature}"))
@@ -884,8 +942,9 @@ impl Recommender {
         let abliterated: Vec<_> = (candidates.iter().copied())
             .filter(|c| c.uncensored.contains(&Uncensored::Abliterated))
             .collect();
-        let uncensored = pick(abliterated).iter().map(|c| c.target()).collect();
-        let targets = (pick(candidates).into_iter())
+        let uncensored = pick(abliterated).0.iter().map(|c| c.target()).collect();
+        let (ranked, route) = pick(candidates);
+        let targets = (ranked.into_iter())
             .map(|c| Target {
                 provider: self.provider(&c.provider).clone(),
                 model: c.model.clone(),
@@ -900,7 +959,7 @@ impl Recommender {
                 }),
             })
             .collect();
-        Ok((targets, uncensored))
+        Ok((targets, route, uncensored))
     }
 
     /// The routing model as it stands, for the dashboard.
@@ -1693,10 +1752,13 @@ mod tests {
         let all_usable = |_: &Candidate| Usability::Usable;
         // What a request with `tokens` of input costs, on plans without reported limits.
         let quote = |tokens| move |c: &Candidate| c.pricing.quote(tokens, c.answer, &[], SystemTime::UNIX_EPOCH);
-        let targets = |ranked: Vec<&Candidate>| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
-        // What a target's provider has cached of the request, in tokens.
-        let cold = |_: &Candidate| 0;
-        let cached = |target: &'static str, tokens| move |c: &Candidate| if c.target() == target { tokens } else { 0 };
+        let targets = |(ranked, _): (Vec<&Candidate>, Route)| ranked.iter().map(|c| c.target()).collect::<Vec<_>>();
+        // What a target's provider has cached of the request, in tokens, and the route
+        // that this makes.
+        let warm = |tokens| (tokens, if tokens > 0 { Route::Cache(None) } else { Route::Pick });
+        let cold = |_: &Candidate| warm(0);
+        let cached =
+            |target: &'static str, tokens| move |c: &Candidate| warm(if c.target() == target { tokens } else { 0 });
         // Those that can answer, the cheapest first, however they are paid: OpenRouter's
         // Kimi, paid by use, before Go's Gemini 4 Argon, which costs more.
         assert_eq!(
@@ -1799,7 +1861,7 @@ mod tests {
             ]
         );
         let picks: Vec<_> = (randoms.iter())
-            .map(|random| rank(&paid, all_usable, quote(0), cold, None, *random)[0].target())
+            .map(|random| rank(&paid, all_usable, quote(0), cold, None, *random).0[0].target())
             .collect();
         assert_eq!(
             picks,
@@ -1881,11 +1943,15 @@ mod tests {
                 chance("go/gemini-4-argon", 0.072),
             ]
         );
-        let rank =
-            |cached: &dyn Fn(&Candidate) -> u64, random| targets(rank(&two, used_up, quote(0), cached, None, random));
+        let route = |cached: &dyn Fn(&Candidate) -> (u64, Route)| rank(&two, used_up, quote(0), cached, None, 0).1;
+        let rank = |cached: &dyn Fn(&Candidate) -> (u64, Route), random| {
+            targets(rank(&two, used_up, quote(0), cached, None, random))
+        };
         let ranked = rank(&cached("go/gemini-4-argon", 2_000), 0);
         assert_eq!(ranked[0], "go/gemini-4-argon", "a conversation keeps its model");
-        let both = |c: &Candidate| cached("go/gemini-4-argon", 2_000)(c) + cached("go/minimax-m4", 3_000)(c);
+        assert_eq!(route(&cached("go/gemini-4-argon", 2_000)), Route::Cache(None));
+        assert_eq!(route(&cold), Route::Pick);
+        let both = |c: &Candidate| warm(cached("go/gemini-4-argon", 2_000)(c).0 + cached("go/minimax-m4", 3_000)(c).0);
         let ranked = rank(&both, 0);
         assert_eq!(ranked[0], "go/minimax-m4", "the one with the most cached");
         assert_eq!(
@@ -1895,9 +1961,25 @@ mod tests {
         );
         let ranked = rank(&cached("minimax/MiniMax-M4", 2_000), 0);
         assert_eq!(ranked[0], "go-2/kimi-k3.1-pro", "unless its model cannot answer");
+        assert_eq!(route(&cached("minimax/MiniMax-M4", 2_000)), Route::Pick);
+        // A pick tells why a start that a target had cached no longer decides, wherever
+        // the pick goes.
+        let over = |c: &Candidate| {
+            (
+                0,
+                if c.model == "minimax-m4" {
+                    Route::GraceOver
+                } else {
+                    Route::Pick
+                },
+            )
+        };
+        assert_eq!(route(&over), Route::GraceOver);
+        assert_eq!(route(&|_| (0, Route::Compacted)), Route::Compacted);
         // Both Go accounts have it, from conversations that start the same: either gets it
         // by its chance.
-        let shared = |c: &Candidate| u64::from(c.model == "kimi-k3.1-pro" && c.provider.starts_with("go")) * 2_000;
+        let shared =
+            |c: &Candidate| warm(u64::from(c.model == "kimi-k3.1-pro" && c.provider.starts_with("go")) * 2_000);
         let picks = [0, u64::MAX - 1_000_000].map(|random| rank(&shared, random)[0].clone());
         assert_eq!(picks, ["go-2/kimi-k3.1-pro", "go/kimi-k3.1-pro"]);
         let ranked = targets(super::rank(

@@ -23,6 +23,7 @@ use crate::judge::Judgment;
 use crate::lock;
 use crate::metrics::Metrics;
 use crate::quota::Watching;
+use crate::recommend::Route;
 use crate::tokens::in_own_tokens;
 use crate::trace::{Parent, Settings, Trace};
 
@@ -214,6 +215,13 @@ impl Ticket {
         }
         self.trace.close(attempt, record);
         self.cooldowns.note(&target, result, SystemTime::now());
+    }
+
+    /// Notes why the routing model sent the request to the target it tries first.
+    pub(crate) fn route(&mut self, route: Route) {
+        if let Some(record) = &mut self.record {
+            record.route = Some(route);
+        }
     }
 
     /// Notes that the request is answered at a throttled pace.

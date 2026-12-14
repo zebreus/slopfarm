@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
+use slopfarm_core::Route;
 use slopfarm_upstream::Uncensored::{Abliterated, Cyber, Nsfw};
 
 use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, temp_dir, text};
@@ -342,6 +343,14 @@ async fn a_conversation_leaves_the_abliterated_model_three_turns_after_a_refusal
         assert_eq!(got(&setup.mock), went, "{question}");
         messages.push(json!({"role": "assistant", "content": "ok"}));
     }
+    // The journal tells why: a pick, then the caches, with the turns of the grace left.
+    let routes: Vec<_> = setup.records().await.into_iter().map(|r| r.route).collect();
+    let cache = |left| Some(Route::Cache(left));
+    let grace = [cache(Some(2)), cache(Some(1))];
+    assert_eq!(
+        routes,
+        [[Some(Route::Pick), cache(None)], grace, [cache(None); 2]].concat()
+    );
 }
 
 #[tokio::test]

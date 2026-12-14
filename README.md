@@ -735,7 +735,12 @@ the requests of its tool calls, then gets a pick, in which the cache of the mode
 refused, which holds the conversation up to the refusal, likely takes it back. Where that
 model refuses again, the conversation goes back for three more turns. Where a pick sends
 it to the model that took it, its cache decides again. The load moves between models and
-accounts at a pick, and the cost decides only there. opencode's
+accounts at a pick, and the cost decides only there. Each request of a routing model
+keeps why it went to the model it tried first, its route: `cache`, with the turns of the
+user left where a refusal sent the conversation there, or `pick`, or a pick because the
+cached start was `compacted` or the grace is over (`grace_over`). The dashboard shows
+the route on each request; the trace and the measurements of the request carry it as
+`slopfarm.route`. opencode's
 summary request repeats the conversation, and Hermes keeps its first exchange. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are
 skipped like the targets of an alias. A request goes only to the models that can serve
@@ -857,7 +862,7 @@ status, the error with its code, tokens, the prompt tokens read from and written
 time to first token, duration, attempts, the provider's completion ID, the cost as it
 counts against budgets, multiplier included, whether the answer was throttled, and the
 provider that searched the web for the request, with what the search cost if the
-provider says. Requests refused before they reach a provider are recorded too, without
+provider says, and for a routing model, its route. Requests refused before they reach a provider are recorded too, without
 a provider: an unknown or forbidden model, a used-up budget, a feature that the model
 lacks. Each
 provider that a request went to leaves an attempt: the target, the effort that the
@@ -953,7 +958,9 @@ Each request leaves a trace. The span kind tells the two sides apart:
   `gen_ai.gateway.name` `slopfarm`, `gen_ai.gateway.request.model`,
   `gen_ai.gateway.app.id`, `gen_ai.gateway.streamed`, the `http.response.status_code`,
   `slopfarm.throttled`, and `slopfarm.charged`: what the request counts against the
-  budgets of the model and of the client.
+  budgets of the model and of the client. A request of a routing model carries its
+  route as `slopfarm.route`, and where a refusal sent the conversation there, the turns
+  of the user left as `slopfarm.route.grace`.
 - In it, a span of kind client for each provider that the request went to is the
   upstream side: an
   [inference span](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md).
@@ -969,7 +976,9 @@ Each request leaves a trace. The span kind tells the two sides apart:
   streams `gen_ai.response.time_to_first_chunk`. What the provider cost is
   `gen_ai.usage.cost.amount` in the `gen_ai.usage.cost.currency` `USD`, with the
   `gen_ai.usage.cost.source` `provider` if the provider reported it, or `local` if
-  slopfarm estimated it from the price. It counts against the upstream budgets.
+  slopfarm estimated it from the price. It counts against the upstream budgets. The
+  judge's decision on an answer is such a span too, such as
+  `decision perplexity/pplx-decider-flash-v1.2`.
 - Before them, a web search that slopfarm ran for the model is a
   [tool's span](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/execute-tool.md),
   `execute_tool web_search` of kind internal, with `gen_ai.tool.name` `web_search`,
@@ -1026,7 +1035,8 @@ The metrics, with the names that Prometheus gives them, where dots become unders
 The measurements of requests carry `gen_ai.operation.name`, `gen_ai.provider.name`
 `slopfarm`, the model as requested as `gen_ai.request.model` and
 `gen_ai.gateway.request.model`, the `gen_ai.gateway.app.id` if clients are configured,
-and for a request that was not answered, its HTTP status as `error.type`. Those of
+for a request of a routing model its `slopfarm.route`, and for a request that was not
+answered, its HTTP status as `error.type`. Those of
 attempts carry the attributes of their spans: the provider, its server, the provider's
 model as `gen_ai.request.model` and `gen_ai.response.model`, the
 `gen_ai.response.service_tier`, `gen_ai.gateway.request.model`,

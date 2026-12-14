@@ -1105,7 +1105,9 @@ impl Gateway {
                     let asked = request.chat().and_then(take_reasoning);
                     let budgeted = self.budgeted(caller.as_deref());
                     let effort = asked.clone().flatten();
-                    let (targets, uncensored) = router.route(&request, stream, tokens, &starts, effort, budgeted)?;
+                    let (targets, route, uncensored) =
+                        router.route(&request, stream, tokens, &starts, effort, budgeted)?;
+                    ticket.route(route);
                     (targets, uncensored, asked)
                 }
                 None => {

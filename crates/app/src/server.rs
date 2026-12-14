@@ -18,8 +18,8 @@ use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
     BUILTIN, Benchmarks, BodyCount, CandidateStatus, Config, DatabaseError, Directory, Donation, FetchedPrices,
-    Gateway, Judge, Judgment, Limits, ModelTotals, Password, Place, Price, Recommender, Record, Source, Spending,
-    Store, Tier, Usability,
+    Gateway, Judge, Judgment, Limits, ModelTotals, Password, Place, Price, Recommender, Record, Route, Source,
+    Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
@@ -635,6 +635,8 @@ fn request_row(id: i64, r: Record, now: SystemTime) -> RequestRow {
         throttled: r.throttled,
         search_provider: r.search_provider.map(|p| p.to_string()),
         search_cost: r.search_cost,
+        route: r.route.map(|route| route.name().into()),
+        grace: r.route.and_then(Route::grace),
     }
 }
 

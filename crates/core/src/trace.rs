@@ -26,6 +26,7 @@ use slopfarm_upstream::Dialect;
 use crate::gateway::Provider;
 use crate::journal::{Attempt, GONE, Record};
 use crate::metrics::Metrics;
+use crate::recommend::Route;
 
 /// The spans and measurements of a request in progress.
 #[derive(Debug)]
@@ -378,6 +379,11 @@ impl Trace {
             ("http.response.status_code", Some(i64::from(record.status).into())),
             ("slopfarm.charged", record.charged.map(Value::from)),
             ("slopfarm.throttled", Some(record.throttled.into())),
+            ("slopfarm.route", record.route.map(|route| route.name().into())),
+            (
+                "slopfarm.route.grace",
+                (record.route.and_then(Route::grace)).map(|left| i64::from(left).into()),
+            ),
         ]));
         let error = (record.status >= 400).then(|| KeyValue::new("error.type", record.status.to_string()));
         // Refusals, such as of an unknown model or past a budget, are no failures of slopfarm.
@@ -391,7 +397,8 @@ impl Trace {
             KeyValue::new("gen_ai.provider.name", "slopfarm"),
             KeyValue::new("gen_ai.request.model", record.model.clone()),
         ];
-        attributes.extend(self.consumer.iter().cloned().chain(error));
+        let route = (record.route).map(|route| KeyValue::new("slopfarm.route", route.name()));
+        attributes.extend(self.consumer.iter().cloned().chain(error).chain(route));
         self.metrics.request.record(record.duration.as_secs_f64(), &attributes);
         if let (200, Some(first)) = (record.status, self.first_token) {
             self.metrics.first_token.record(first.as_secs_f64(), &attributes);

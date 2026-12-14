@@ -1111,6 +1111,9 @@ fn Request(r: RequestRow, open: Signal<Option<i64>>) -> Element {
                 if let Some(provider) = &r.search_provider {
                     span { class: "chip", title: "{searched(provider, r.search_cost)}", "search" }
                 }
+                if let Some(name) = &r.route {
+                    {routed_by(name, r.grace)}
+                }
             }
             td { Status { status: r.status, code: r.code.clone(), error: r.error.clone(), retried: r.attempts > 1 } }
             td { class: "num", "{tokens(r.prompt_tokens)} / {tokens(r.completion_tokens)}" }
@@ -1327,6 +1330,27 @@ fn share(part: Option<u64>, all: u64) -> String {
 }
 
 /// Who searched the web for a request, and what it cost where the provider says.
+/// Why the routing model sent a request where it went, as a chip.
+fn routed_by(route: &str, grace: Option<u32>) -> Element {
+    let (label, title) = match (route, grace) {
+        ("cache", Some(left)) => (
+            format!("cache · grace {left}"),
+            format!("where a refusal sent the conversation; {} of the user, then it gets a pick", plural(left.into(), "more message")),
+        ),
+        ("cache", None) => ("cache".into(), "where the longest start of it was cached".into()),
+        ("compacted", _) => (
+            "pick · compacted".into(),
+            "picked afresh: the start that a provider had cached began prompts more than twice as long, as before an agent compacted the conversation".into(),
+        ),
+        ("grace_over", _) => (
+            "pick · grace over".into(),
+            "picked afresh: the grace after a refusal is over".into(),
+        ),
+        (route, _) => (route.into(), "picked by chance and value: no provider had a start of it cached".into()),
+    };
+    rsx! { span { class: "chip", title: "{title}", "{label}" } }
+}
+
 fn searched(provider: &str, cost: Option<f64>) -> String {
     let cost = cost.map(|cost| format!(" for {}", usd(cost))).unwrap_or_default();
     format!("searched the web with {provider}{cost}")

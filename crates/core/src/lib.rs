@@ -53,7 +53,7 @@ pub use journal::{Attempt, Journal, ModelTotals, Record, Retention, Store, Total
 pub use judge::{Judgment, Verdict};
 pub use quota::{Limits, ModelLeft, PlanPoints, ProviderQuota};
 pub use recommend::{
-    Candidate, CandidateStatus, Pool, RecommendedStatus, Recommender, RoutingModel, Scoring, Usability,
+    Candidate, CandidateStatus, Pool, RecommendedStatus, Recommender, Route, RoutingModel, Scoring, Usability,
 };
 pub use secret::Password;
 pub use slopfarm_upstream::Price;
