@@ -22,7 +22,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use futures_core::Stream;
+use futures_util::Stream;
 use slopfarm_types::{ChatRequest, CompletionRequest, Decision, DecisionRequest, Endpoint, Model, ModelList, Streamed};
 use tokio::net::TcpListener;
 

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant, SystemTime};
 
-use futures_core::Stream;
+use futures_util::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
 use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
-use futures_core::Stream;
+use futures_util::Stream;
 use serde::Serialize;
 use slopfarm_downstream::{Limit, seconds};
 use slopfarm_types::{TEXT_FIELDS, Value};

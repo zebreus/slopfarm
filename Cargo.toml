@@ -18,7 +18,6 @@ slopfarm-tokenizer = { path = "crates/tokenizer" }
 axum = { version = "0.8", default-features = false }
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }
 http = "1"
 http-body = "1"

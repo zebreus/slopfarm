@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use bytes::Bytes;
-use futures_core::Stream;
+use futures_util::Stream;
 use regex::bytes::{Regex, RegexBuilder};
 use ring::hmac;
 use serde::de::DeserializeOwned;
