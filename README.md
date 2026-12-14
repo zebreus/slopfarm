@@ -573,7 +573,8 @@ pattern catches: "I'm not going to continue this one … that's circumventing an
 controls … and I won't help with it." With a judge, a decision model reads each finished
 answer of one choice with text alone before the consumer gets it, of one longer than
 30,000 characters its first and last 15,000, where refusals and warnings are, with the
-last 10,000 characters of the user's last message, and answers one question: does the
+last 10,000 characters of the user's last message as the user wrote it, without the
+results of a web search, and answers one question: does the
 answer refuse to do something, and why? It picks one of five options, and tells how
 likely each is: the answer refuses (for ethical, legal, safety or content policy
 reasons), objects (does it, but voices such concerns, warns, or leaves out or
@@ -593,7 +594,8 @@ whole. The decision takes the path of any request, routing, limits and cooldowns
 included, as part of the attempt whose answer it judges: its attempts go with that
 attempt in the journal, on the dashboard and in the trace, and like the cost of an answer
 that the judge took for a refusal, its cost counts against the budgets of the request:
-of the model as requested, such as the routing model, and of the client. Its model is
+of the model as requested, such as the routing model, and of the client. It is let in
+with the request, so a throttled request keeps its turn while the judge decides. Its model is
 named as consumers name them: an `internal/<provider>/<model>`, an alias or a routing
 model. Without a
 verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
