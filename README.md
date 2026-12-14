@@ -739,7 +739,8 @@ accounts at a pick, and the cost decides only there. Each request of a routing m
 keeps why it went to the model it tried first, its route: `cache`, with the turns of the
 user left where a refusal sent the conversation there, or `pick`, or a pick because the
 cached start was `compacted` or the grace is over (`grace_over`). The dashboard shows
-the route on each request; the trace and the measurements of the request carry it as
+the route on each request, and on the routing model's card how many requests of the
+last 24 hours took each; the trace and the measurements of the request carry it as
 `slopfarm.route`. opencode's
 summary request repeats the conversation, and Hermes keeps its first exchange. Models past a
 limit their provider reports, past an upstream budget or cooling down come last, and are

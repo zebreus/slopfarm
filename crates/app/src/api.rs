@@ -169,6 +169,9 @@ pub struct RecommendedView {
     pub errors: Vec<String>,
     /// Its requests of the last 24 hours, by the `<provider>/<model>` that answered.
     pub usage: Vec<ModelRow>,
+    /// How many of its requests of the last 24 hours took each route, by the route's name
+    /// and the grace left, most first.
+    pub routes: Vec<(String, Option<u32>, u64)>,
     /// The candidates of each endpoint that it serves: chats, then decisions with
     /// DecisionBench.
     pub pools: Vec<PoolView>,

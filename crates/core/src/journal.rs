@@ -470,6 +470,17 @@ impl Store {
         all(&self.connect()?, &sql, (millis(since), model), model_totals).await
     }
 
+    /// How many requests for a routing model since `since` took each route, most first.
+    pub async fn routes(&self, model: &str, since: SystemTime) -> Result<Vec<(Route, u64)>, turso::Error> {
+        let sql = "SELECT route, grace, count(*) FROM requests WHERE at >= ?1 AND model = ?2 AND route IS NOT NULL \
+                   GROUP BY 1, 2 ORDER BY 3 DESC, 1, 2";
+        let row = |row: &Row| Ok((row.get::<String>(0)?, row.get(1)?, count(row, 2)?));
+        let routes = all(&self.connect()?, sql, (millis(since), model), row).await?;
+        Ok((routes.into_iter())
+            .filter_map(|(name, grace, n)| Some((Route::parse(&name, grace)?, n)))
+            .collect())
+    }
+
     /// The judge's verdicts on the answers of each `<provider>/<model>` since `since`, most
     /// judged first.
     pub async fn verdicts(&self, since: SystemTime) -> Result<Vec<Verdicts>, turso::Error> {

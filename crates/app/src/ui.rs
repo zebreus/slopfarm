@@ -440,6 +440,14 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 p { key: "{error}", span { class: "status bad", "{error}" } }
             }
             p { "{plural(requests, \"request\")} reached a provider in the last 24 hours, {failed} of them failed, {usd(cost)}, {usd(charged)} counted against its budgets." }
+            if !view.routes.is_empty() {
+                p {
+                    "Why its requests of the last 24 hours went to the model they tried first: "
+                    for (route, grace, n) in view.routes {
+                        span { key: "{route} {grace:?}", {routed_by(&route, grace)} " {count(n)} " }
+                    }
+                }
+            }
             if !view.usage.is_empty() {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }

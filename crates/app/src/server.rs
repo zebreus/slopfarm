@@ -561,11 +561,15 @@ impl State {
         let model = recommender.model();
         let status = recommender.status();
         let usage = self.store.targets(model.name(), day).await?;
+        let routes = self.store.routes(model.name(), day).await?;
         Ok(RecommendedView {
             name: model.name().into(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
+            routes: (routes.into_iter())
+                .map(|(route, n)| (route.name().into(), route.grace(), n))
+                .collect(),
             pools: (status.pools.into_iter())
                 .map(|pool| PoolView {
                     endpoint: pool.endpoint.to_string(),

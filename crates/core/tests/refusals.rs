@@ -5,6 +5,7 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -343,7 +344,9 @@ async fn a_conversation_leaves_the_abliterated_model_three_turns_after_a_refusal
         assert_eq!(got(&setup.mock), went, "{question}");
         messages.push(json!({"role": "assistant", "content": "ok"}));
     }
-    // The journal tells why: a pick, then the caches, with the turns of the grace left.
+    // The journal tells why: a pick, then the caches, with the turns of the grace left;
+    // the dashboard counts them.
+    let store = setup.store.clone();
     let routes: Vec<_> = setup.records().await.into_iter().map(|r| r.route).collect();
     let cache = |left| Some(Route::Cache(left));
     let grace = [cache(Some(2)), cache(Some(1))];
@@ -351,6 +354,17 @@ async fn a_conversation_leaves_the_abliterated_model_three_turns_after_a_refusal
         routes,
         [[Some(Route::Pick), cache(None)], grace, [cache(None); 2]].concat()
     );
+    let counted = store
+        .routes("slopfarm/recommended-option", SystemTime::UNIX_EPOCH)
+        .await
+        .unwrap();
+    let counts = [
+        (Route::Cache(None), 3),
+        (Route::Cache(Some(1)), 1),
+        (Route::Cache(Some(2)), 1),
+        (Route::Pick, 1),
+    ];
+    assert_eq!(counted, counts);
 }
 
 #[tokio::test]
