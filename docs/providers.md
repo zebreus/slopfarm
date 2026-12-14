@@ -1510,8 +1510,9 @@ Whatever the provider sends, consumers get the OpenAI shape:
   where the provider left them out; whole answers get IDs and types.
 - **Usage:** usage moves out of the chunks it came in (the last content chunk, every
   chunk, `x_groq.usage`) into one final chunk without choices, if the consumer asked
-  for it. Cached tokens move from `cached_tokens` or `prompt_cache_hit_tokens` into
-  `prompt_tokens_details.cached_tokens`. The journal keeps the cached tokens and
+  for it. Cached tokens are copied from `cached_tokens` or `prompt_cache_hit_tokens` into
+  `prompt_tokens_details.cached_tokens`, and `created_cache_tokens` moves into its
+  `cache_write_tokens`. The journal keeps the cached tokens and
   `prompt_tokens_details.cache_write_tokens`; `prompt_tokens` includes both wherever
   they are reported.
 - **Reasoning:** reasoning appears as both `reasoning` and `reasoning_content`, since

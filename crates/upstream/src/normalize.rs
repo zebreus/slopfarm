@@ -200,9 +200,11 @@ fn normalize_finish(reason: &mut Option<FinishReason>, called_tools: bool) {
 }
 
 /// Reasoning comes as `reasoning` from some providers and as `reasoning_content` from
-/// others; clients read one or the other, so both get it.
+/// others; clients read one or the other, so both get it. A field that is `null` is
+/// missing.
 fn mirror_reasoning(extra: &mut Extra) {
-    match (extra.get("reasoning"), extra.get("reasoning_content")) {
+    let field = |name| extra.get(name).filter(|value| !value.is_null());
+    match (field("reasoning"), field("reasoning_content")) {
         (Some(Value::String(text)), None) => {
             let text = text.clone();
             extra.insert("reasoning_content".into(), text.into());
@@ -326,7 +328,7 @@ mod tests {
         let chunks = normalized_stream(vec![
             json!({"id": "x", "choices": [{"index": 0, "delta": {"reasoning": "hmm"}, "finish_reason": "end_turn"}],
                    "x_groq": {"usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}}}),
-            json!({"id": "x", "choices": [{"index": 1, "delta": {"reasoning_content": "so"}, "finish_reason": "MAX_TOKENS"}]}),
+            json!({"id": "x", "choices": [{"index": 1, "delta": {"reasoning_content": "so", "reasoning": null}, "finish_reason": "MAX_TOKENS"}]}),
         ]);
         assert_eq!(chunks[0].choices[0].finish_reason, Some(FinishReason::Stop));
         assert_eq!(chunks[0].usage.as_ref().unwrap().total_tokens, 3);
