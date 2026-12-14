@@ -71,7 +71,9 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   that grow, such as the secrets, the benchmarks, the candidates of a routing model and
   the requests, show their first 10 rows until a click shows all.
 - `GET /`: a farm page in German, a bit of satire about organically harvested tokens, with
-  its photos below `/farm/`. It shows no data. At its bottom, visitors can donate API
+  its photos below `/farm/`. It shows no data. A click on a token that grows in its field
+  picks it: it flies into a basket below the header, which counts the harvest and its
+  market value, and another token grows in its place. At its bottom, visitors can donate API
   keys, for inference, web search or anything else, each with the URL where it works and
   notes.
 - `POST /donate`: what the farm's form sends, URL-encoded: `key`, `url` and `notes`, each
