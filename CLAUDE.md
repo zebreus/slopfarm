@@ -99,6 +99,9 @@ files changed, and asks once per set of changes to fit them into the project.
   before and after, and stay well inside the window so prepaid credit is never touched.
 - OpenLux with `openlux.key` costs real money (about 0.00002 USD per short answer on
   `gpt-6.1-terra`). Read `/api/usage/token/` before and after.
+- Entrim with `entrim.key` spends prepaid credit at list prices (about 0.00002 USD per
+  short answer on DeepSeek-V4.1-Flash-1017), and the key cannot read its balance; keep
+  live tests small.
 - Claude in Chrome screenshots may time out; check the dashboard through its DOM instead.
 
 ## Maintenance
