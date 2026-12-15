@@ -1559,6 +1559,12 @@ breaks Kimi's hits.
     that Entrim cannot load reached DeepSeek-V4.1-Flash-1017-Uncensored inline. The
     journal counted each request at the list prices, such as 0.0000156 USD for 36 tokens
     of input and 14 of output.
+  - Artificial Analysis's list of 2026-12-15 at 20:36 UTC added DeepSeek V4.1 Flash 1214
+    (Max) at 41, with the slug without a date. The first version, which it does not
+    score, now has the slug `deepseek-v4-1-flash-0910`. slopfarm then left the date out
+    of every name, so OpenRouter's and Entrim's DeepSeek-V4.1-Flash-1017 counted at 41
+    instead of the 32 measured for 1017. Now a name with a date takes the scores of its
+    version.
 - Not run live: the other hosted providers and routers (they need keys), LM Studio (a
   desktop app), vLLM, SGLang and TGI (nixpkgs builds them for CUDA or not at all, and
   this machine has an AMD GPU), and LocalAI (broken in nixpkgs).

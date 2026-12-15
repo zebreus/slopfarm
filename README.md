@@ -622,8 +622,10 @@ is: 350,000 of its tokens are about 280,000 of theirs.
 
 A provider's model is the one that Artificial Analysis lists by the same name: the last
 part of the name in lower case, with `-` for `.`, `_` and spaces, without `:free`,
-`-free` and `-contributor`, and without the date of a version, such as the `1017` of
-DeepSeek V4.1 Flash 1017. A model that Artificial Analysis does not list counts if it is
+`-free` and `-contributor`. A name with the date of a version, such as the `1017` of
+DeepSeek V4.1 Flash 1017, takes the scores of that version if Artificial Analysis lists
+it. A name without a date, or with one that it does not list, takes the best of every
+version. A model that Artificial Analysis does not list counts if it is
 rated like one that it lists, such as Ablitron Pro, an abliterated GLM-5.3:
 
 ```toml

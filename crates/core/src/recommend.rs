@@ -244,11 +244,18 @@ fn score(benchmark: &Benchmark) -> f64 {
 }
 
 /// The benchmarks by model key, with the effort of the setting each measured: those of
-/// the latest list, else those listed before.
+/// the latest list, else those listed before. A version's also count for the model
+/// without its date.
 fn by_model(benchmarks: &[Benchmark]) -> HashMap<String, Vec<(&Benchmark, Option<ReasoningEffort>)>> {
     let mut models: HashMap<_, Vec<_>> = HashMap::new();
     for b in benchmarks {
         if let Some((key, effort)) = measured(&b.name, &b.slug) {
+            if undated(&key) != key {
+                models
+                    .entry(undated(&key).to_owned())
+                    .or_default()
+                    .push((b, effort.clone()));
+            }
             models.entry(key).or_default().push((b, effort));
         }
     }
@@ -311,9 +318,8 @@ fn measured(name: &str, slug: &str) -> Option<(String, Option<ReasoningEffort>)>
 
 /// A model name as a key that a provider's name and Artificial Analysis's slug share:
 /// the last path segment in lower case, with `-` for `.`, `_` and spaces, without
-/// OpenRouter's `:free`, OpenCode's `-free`, the `-contributor` of variants that train on
-/// requests, and the date that Artificial Analysis gives some versions, such as
-/// `deepseek-v4-1-flash-1017`.
+/// OpenRouter's `:free`, OpenCode's `-free` and the `-contributor` of variants that train
+/// on requests.
 pub(crate) fn key(name: &str) -> String {
     let last = name.rsplit('/').next().unwrap_or(name);
     let key = last.to_lowercase().replace(['.', '_', ' '], "-");
@@ -321,12 +327,22 @@ pub(crate) fn key(name: &str) -> String {
         .strip_suffix(":free")
         .or_else(|| key.strip_suffix("-free"))
         .unwrap_or(&key);
-    let key = key.strip_suffix("-contributor").unwrap_or(key);
+    key.strip_suffix("-contributor").unwrap_or(key).to_owned()
+}
+
+/// A key without the date that Artificial Analysis gives some versions of a model, such as
+/// the `1017` of `deepseek-v4-1-flash-1017`.
+fn undated(key: &str) -> &str {
     match key.rsplit_once('-') {
         Some((model, date)) if date.len() == 4 && date.bytes().all(|b| b.is_ascii_digit()) => model,
         _ => key,
     }
-    .to_owned()
+}
+
+/// The benchmarks of a model by its key: of its version alone if the key has a date that
+/// Artificial Analysis lists, else of every version.
+fn measures<'a, V>(scored: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
+    scored.get(key).or_else(|| scored.get(undated(key)))
 }
 
 /// A provider's models, with how its requests count against budgets.
@@ -363,10 +379,12 @@ fn catalog(
             let like = rating.and_then(|r| r.like.as_deref());
             // A model's own scores count before those of one it is rated like, with the
             // points of a rating that names none.
-            let Some((measured, rating)) = (match (scored.get(&name), like) {
+            let Some((measured, rating)) = (match (measures(&scored, &name), like) {
                 (Some(own), Some(_)) => Some((own, None)),
                 (Some(own), None) => Some((own, rating)),
-                (None, like) => like.and_then(|like| scored.get(&key(like))).map(|like| (like, rating)),
+                (None, like) => like
+                    .and_then(|like| measures(&scored, &key(like)))
+                    .map(|like| (like, rating)),
             }) else {
                 continue;
             };
@@ -1183,7 +1201,7 @@ impl Recommender {
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
             .filter(|(model, rating)| {
-                !scored.is_empty() && !scored.contains_key(&key(rating.like.as_deref().unwrap_or(model)))
+                !scored.is_empty() && measures(&scored, &key(rating.like.as_deref().unwrap_or(model))).is_none()
             })
             .map(|(model, rating)| match &rating.like {
                 Some(like) => format!("{model} is rated like {like}, which Artificial Analysis does not list"),
@@ -1300,13 +1318,13 @@ mod tests {
             (
                 "DeepSeek V4.1 Flash 1017 (High)",
                 "deepseek-v4-1-flash-1017-high",
-                "deepseek-v4-1-flash",
+                "deepseek-v4-1-flash-1017",
                 Some(Some(High)),
             ),
             (
                 "DeepSeek V4.1 Flash 1017 (Max)",
                 "deepseek-v4-1-flash-1017",
-                "deepseek-v4-1-flash",
+                "deepseek-v4-1-flash-1017",
                 Some(Some(Max)),
             ),
         ];
@@ -1321,11 +1339,101 @@ mod tests {
         assert_eq!(key("iceman-contributor-free"), "iceman");
         assert_eq!(key("MiniMax-M4"), "minimax-m4");
         assert_eq!(key("openai/gpt-6:batch"), "gpt-6:batch", "never matches");
-        assert_eq!(key("deepseek-v4.1-flash"), "deepseek-v4-1-flash");
+        assert_eq!(key("deepseek-ai/DeepSeek-V4.1-Flash-1017"), "deepseek-v4-1-flash-1017");
+        assert_eq!(undated("deepseek-v4-1-flash-1017"), "deepseek-v4-1-flash");
+        assert_eq!(undated("deepseek-v4-1-flash"), "deepseek-v4-1-flash");
         assert_eq!(
-            key("gpt-4.1-mini-2025-04-14"),
+            undated("gpt-4-1-mini-2025-04-14"),
             "gpt-4-1-mini-2025-04-14",
             "not a version's date"
+        );
+    }
+
+    /// Artificial Analysis's versions of DeepSeek V4.1 Flash as listed on 2026-12-15: the
+    /// newest has the slug without a date, and the first, which it does not score, a date
+    /// in its slug alone.
+    #[test]
+    fn a_name_with_a_date_takes_the_scores_of_its_version() {
+        let unscored = Benchmark {
+            intelligence: None,
+            ..benchmark(
+                "DeepSeek V4.1 Flash (Max)",
+                "deepseek-v4-1-flash-0910",
+                0.0,
+                1.0,
+                (0.2, 0.6),
+            )
+        };
+        let versions = [
+            benchmark(
+                "DeepSeek V4.1 Flash 1017 (Max)",
+                "deepseek-v4-1-flash-1017",
+                32.0,
+                1.0,
+                (0.2, 0.6),
+            ),
+            benchmark(
+                "DeepSeek V4.1 Flash 1017 (High)",
+                "deepseek-v4-1-flash-1017-high",
+                29.0,
+                0.5,
+                (0.2, 0.6),
+            ),
+            unscored,
+        ];
+        let newest = benchmark(
+            "DeepSeek V4.1 Flash 1214 (Max)",
+            "deepseek-v4-1-flash",
+            41.0,
+            1.0,
+            (0.2, 0.6),
+        );
+        let ratings = BTreeMap::from([(
+            "DeepSeek-V4.1-Flash-1017-Uncensored".to_owned(),
+            Rating {
+                like: Some("deepseek-v4.1-flash-1017".into()),
+                points: -2.0,
+                effort: None,
+            },
+        )]);
+        let seller = seller(
+            "p",
+            false,
+            1.0,
+            [
+                "deepseek-v4.1-flash",
+                "deepseek/deepseek-v4.1-flash-1017",
+                "deepseek-v4.1-flash-1214",
+                "deepseek-v4.1-flash-0910",
+                "DeepSeek-V4.1-Flash-1017-Uncensored",
+            ]
+            .map(|model| offer(model, Some((0.2, 0.6)), None, None))
+            .into(),
+        );
+        let scores = |benchmarks: &[Benchmark]| {
+            (catalog(benchmarks, &ratings, 0.0, std::slice::from_ref(&seller)).into_iter())
+                .map(|c| (c.model, c.score))
+                .collect::<Vec<_>>()
+        };
+        let score = |model: &str, score: f64| (model.to_owned(), score);
+        let mut listed = versions.to_vec();
+        listed.push(newest);
+        assert_eq!(
+            scores(&listed),
+            [
+                // Without a date, a model takes the best of every version.
+                score("deepseek-v4.1-flash", 41.0),
+                score("deepseek/deepseek-v4.1-flash-1017", 32.0),
+                // A version that no slug names takes them too.
+                score("deepseek-v4.1-flash-1214", 41.0),
+                // The unscored version has no score of another.
+                score("DeepSeek-V4.1-Flash-1017-Uncensored", 30.0),
+            ]
+        );
+        assert_eq!(
+            scores(&versions)[0],
+            score("deepseek-v4.1-flash", 32.0),
+            "before the newest version, as on 2026-12-08"
         );
     }
 
