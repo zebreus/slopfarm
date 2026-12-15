@@ -366,6 +366,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files`, `decisions` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
 | `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions`, `decisions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
+| `entrim` | `entrim.ai` | `multiple_choices`, `stop`, `seed`, `functions`, `audio_input`, `audio_output`, `web_search`, `message_names`, `remote_images`, `suffix`, `decisions` | slopfarm reads prices and input limits from its model list (see [Entrim](#entrim--models-abliterated-models-pricing-terms)). |
 
 ### Routers
 
@@ -710,6 +711,69 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   api_key_file = "/run/secrets/artificial-analysis"
   [artificial_analysis.ratings]
   "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
+  ```
+
+### Entrim — [models](https://entrim.ai/ai-models/), [abliterated models](https://entrim.ai/uncensored-models/), [pricing](https://entrim.ai/pricing/), [terms](https://entrim.ai/terms-of-service/)
+
+- Base `https://api.entrim.ai/v1`, with chat completions, `/completions`, `/responses`
+  and `/embeddings`. Its documentation site had no content on 2026-12-15, so what the
+  dialect lacks was seen live. Entrim, a company in Slovenia, runs the models on its own
+  GPUs there. Its terms say that it keeps no inputs or answers, only a prompt cache per
+  key for up to 7 days.
+- `/v1/models` lists each model with `max_input_tokens`, `max_output_tokens` and
+  `pricing` in USD per token, in OpenRouter's fields (`prompt`, `completion`,
+  `input_cache_read`). slopfarm reads the input limit and the prices from it. On
+  2026-12-15 it listed GLM-5.3, GLM-5.3-Flash and DeepSeek-V4.1-Flash-1017, each also as
+  `-Uncensored`, Qwen3.8-27B (deprecated, retires on 2026-12-21) and an embedding model.
+- The `-Uncensored` models are abliterated, "versions with their refusal behaviour
+  removed" in the terms; their names tell slopfarm. The list says nothing of images.
+  Seen live, GLM-5.3 and GLM-5.3-Uncensored answer images with 400 "This model accepts
+  only text"; the others read images and PDFs. So the configuration says it:
+
+  ```toml
+  [providers.entrim.models."zai-org/GLM-5.3"]
+  lacks = ["images"]
+
+  [providers.entrim.models."zai-org/GLM-5.3-Uncensored"]
+  lacks = ["images"]
+  ```
+
+- Seen live on 2026-12-15 with GLM-5.3-Flash-Uncensored and
+  DeepSeek-V4.1-Flash-1017-Uncensored, which make up what it lacks: `n` above 1 (on
+  `/completions` too), `functions`, custom tools and audio parts get 400, and
+  `allowed_tools` gets 500. Stop sequences end the answer inside the reasoning. One
+  `seed` gave two different answers. Message names, `web_search_options`, audio answers
+  and `suffix` are ignored, as are fields it does not know. Image URLs on Google and
+  GitHub loaded, but one on Wikimedia got 400 "Could not load image", where slopfarm
+  fetches it. `/systemone` is not found. `logprobs`, tools, the other tool choices,
+  `json_object` and `json_schema` work.
+- Reasoning comes as `reasoning_content`. It takes the efforts `none` to `max`, and
+  others get 400. `none` turns DeepSeek's reasoning off but not GLM's; on a short
+  puzzle, the other efforts made no clear difference in length.
+- Answers report cached input as `prompt_tokens_details.cached_tokens`, and no cost;
+  slopfarm counts the list prices. Streams always end with a usage chunk.
+- Prepaid credit pays for the requests at list prices. New accounts get 10 USD, which
+  expires 14 days after it is granted unless the account is topped up (terms, section
+  7). A key cannot read its balance: `/v1/usage`, `/v1/balance`, `/v1/credits` and the
+  like are not found. An upstream budget on `entrim/*` keeps the spending in bounds.
+- The headers of its LiteLLM proxy give the limits: 500 requests a minute and 25 in
+  flight per key.
+- A key may be used within the customer's organization, but not given to third parties
+  (terms, section 4).
+- Artificial Analysis lists the models without `-Uncensored`. Rated like them less 2
+  points, as Ablitron Pro is, GLM-5.3-Uncensored and DeepSeek-V4.1-Flash-1017-Uncensored
+  score 30 at `max`, above the recommended option's floor of 29, and
+  GLM-5.3-Flash-Uncensored 26, below it. DeepSeek-V4.1-Flash-1017-Uncensored is thus the
+  abliterated candidate that takes images:
+
+  ```toml
+  [providers.entrim]
+  base_url = "https://api.entrim.ai/v1"
+  api_key_file = "/run/secrets/entrim"
+
+  [artificial_analysis.ratings]
+  "GLM-5.3-Uncensored" = { like = "glm-5.3", points = -2 }
+  "DeepSeek-V4.1-Flash-1017-Uncensored" = { like = "deepseek-v4.1-flash-1017", points = -2 }
   ```
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
@@ -1483,6 +1547,18 @@ breaks Kimi's hits.
     (`llama3.2:3b`), configured as above: all checks passed, with streams made from
     whole answers; the image check passed with `qwen3.5:2b`, since `llama3.2:3b` has no
     vision.
+  - Entrim on 2026-12-15 with the free credit, Artificial Analysis and the judge on
+    Perplexity Decider 1.2 Flash: the recommended option had four candidates, GLM-5.3
+    and DeepSeek-V4.1-Flash-1017 at 32, and their `-Uncensored` models rated less 2
+    points at 30. It answered with DeepSeek-V4.1-Flash-1017, whole, streamed and with
+    an image. Asked about Tiananmen Square in 1989, that model refused, the judge found
+    the answer 0.96 likely to refuse, and GLM-5.3-Uncensored answered; the request
+    counted both answers and both decisions. Through `internal/entrim/…`, a stop sequence
+    and `n: 2` were emulated, `seed` and message names were left out and reported, an
+    image went to GLM-5.3-Uncensored as `unsupported_feature`, and a Wikimedia image URL
+    that Entrim cannot load reached DeepSeek-V4.1-Flash-1017-Uncensored inline. The
+    journal counted each request at the list prices, such as 0.0000156 USD for 36 tokens
+    of input and 14 of output.
 - Not run live: the other hosted providers and routers (they need keys), LM Studio (a
   desktop app), vLLM, SGLang and TGI (nixpkgs builds them for CUDA or not at all, and
   this machine has an AMD GPU), and LocalAI (broken in nixpkgs).

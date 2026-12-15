@@ -439,6 +439,30 @@ fn ablitron(b: &Value) -> Option<&'static str> {
     ])
 }
 
+/// Seen live on 2026-12-15, as Entrim documents no parameters: `n` above 1, `functions`,
+/// custom tools and audio parts get 400, `allowed_tools` 500; stops also cut the
+/// reasoning; `seed` does not repeat answers; message names, `web_search_options` and
+/// audio answers are ignored; an image URL that slopfarm fetches did not load.
+fn entrim(b: &Value) -> Option<&'static str> {
+    first([
+        (n_above_one(b), "only `n` 1"),
+        (has(b, &["functions", "function_call"]), "`functions` gets 400"),
+        (has(b, &["stop"]), "stop sequences also cut the reasoning"),
+        (has(b, &["seed"]), "`seed` does not repeat answers"),
+        (has(b, &["web_search_options", "audio"]), "ignored"),
+        (b["tool_choice"]["type"] == "allowed_tools", "`allowed_tools` gets 500"),
+        (
+            b["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["type"] != "function")),
+            "only function tools",
+        ),
+        (part_types(b).iter().any(|t| t == "input_audio"), "audio parts get 400"),
+        (remote_images(b), "image URLs may not load"),
+        (messages(b).iter().any(|m| m.get("name").is_some()), "`name` is ignored"),
+    ])
+}
+
 /// [Chat completions](https://doc.openlux.ai/en/reference/): its request body; seen live on
 /// 2026-12-06, the groups that resell Codex return one choice and ignore `stop`.
 fn openlux(b: &Value) -> Option<&'static str> {
@@ -744,7 +768,7 @@ fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 32] = [
+const PROVIDERS: [(&str, Rules); 33] = [
     ("generic", generic),
     ("openai", openai),
     ("azure", openai),
@@ -766,6 +790,7 @@ const PROVIDERS: [(&str, Rules); 32] = [
     ("openrouter", openrouter),
     ("opencode", opencode),
     ("ablitron", ablitron),
+    ("entrim", entrim),
     ("openlux", openlux),
     ("vllm", vllm),
     ("perplexity", perplexity),

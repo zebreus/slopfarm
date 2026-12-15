@@ -384,8 +384,8 @@ keep each account to Go's limits of a fifth of the month's allowance per 5 hours
 half of it per week, also for aliases that end up at Go.
 
 A price under `[prices]` counts first, by the longest pattern that matches, else the
-price that the provider publishes, else the one in its model list (OpenRouter's and
-OpenCode's). OpenLux publishes the prices for a key: slopfarm
+price that the provider publishes, else the one in its model list (OpenRouter's,
+OpenCode's and Entrim's). OpenLux publishes the prices for a key: slopfarm
 fetches them at start, waiting up to 10 seconds for them, and again every 10 minutes
 while OpenLux is used, and counts each model at the dearest of the
 key's groups that serve it (see [docs/providers.md](docs/providers.md)). The database
@@ -655,7 +655,7 @@ at any provider, at the price of output. A model without answers counts at the a
 the models of its endpoint, chats or decisions, and while the journal has none, the input
 alone counts. The prices are those
 that budgets count: the configured or published price, else the one in the provider's
-model list (OpenRouter's and OpenCode's, with cached input); else Artificial Analysis's,
+model list (OpenRouter's, OpenCode's and Entrim's, with cached input); else Artificial Analysis's,
 a guess that budgets never make; times the
 provider's `cost_multiplier`, for a MiniMax plan times the model's share of it, and for
 OpenCode Go times how much of the plan the model's API price uses (10 USD over the
@@ -823,7 +823,14 @@ most models refuse.
 base_url = "https://ablitron.com/v1"
 api_key_file = "/run/secrets/ablitron"
 plan = true                                 # a subscription, priced at the plan's pace
+
+[providers.entrim]                          # paid by use, with abliterated models that read images
+base_url = "https://api.entrim.ai/v1"
+api_key_file = "/run/secrets/entrim"
 ```
+
+[Entrim](docs/providers.md#entrim--models-abliterated-models-pricing-terms) says which of
+its models take text only and how to rate its abliterated ones.
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;
 the database and created keys live there by default. Unknown keys in the file are

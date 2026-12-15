@@ -114,6 +114,18 @@ base_url = "http://127.0.0.1:11434/v1"
 # lacks = ["images"]
 # context = 1_000_000
 
+# Entrim, paid by use from prepaid credit at the prices of its model list. Its models
+# named `-Uncensored` are abliterated, and all but the GLM-5.3 ones read images, which
+# its model list does not say. A budget on `entrim/*` under [budgets.upstream] bounds
+# the spending, since a key cannot read its balance.
+# [providers.entrim]
+# base_url = "https://api.entrim.ai/v1"
+# api_key_file = "/run/secrets/entrim"
+# [providers.entrim.models."zai-org/GLM-5.3"]
+# lacks = ["images"]
+# [providers.entrim.models."zai-org/GLM-5.3-Uncensored"]
+# lacks = ["images"]
+
 # OpenLux bills by use. It picks one of the key's groups for each request, each with a
 # price ratio of its own; slopfarm fetches the prices it publishes and counts each model
 # at the dearest group of the key that serves it. Its groups that resell Codex send the
@@ -236,6 +248,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # Spark 1.3 so at -6, unless a rating here replaces that.
 # [artificial_analysis.ratings]
 # "ablitron-pro" = { like = "glm-5.3", points = -2, effort = "high" }
+# "DeepSeek-V4.1-Flash-1017-Uncensored" = { like = "deepseek-v4.1-flash-1017", points = -2 }
 # "muse-spark-1.3" = { points = 0 }  # its own score, not slopfarm's -6
 
 # Scores of decision models from DecisionBench (https://www.decisionbench.lol/, CC BY

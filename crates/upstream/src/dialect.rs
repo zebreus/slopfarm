@@ -45,6 +45,8 @@ pub enum Dialect {
     OpenCode,
     /// Ablitron's abliterated models.
     Ablitron,
+    /// Entrim's open models, some of them abliterated.
+    Entrim,
     /// OpenLux, a relay that bills by use and runs a fork of new-api.
     OpenLux,
     OpenRouter,
@@ -108,6 +110,7 @@ impl Dialect {
             _ if on("api.minimax.io") || on("api.minimaxi.com") => Self::MiniMax,
             _ if on("opencode.ai") => Self::OpenCode,
             _ if on("ablitron.com") => Self::Ablitron,
+            _ if on("entrim.ai") => Self::Entrim,
             _ if on("openlux.ai") => Self::OpenLux,
             _ if on("openrouter.ai") => Self::OpenRouter,
             _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
@@ -370,6 +373,24 @@ impl Dialect {
                 RemoteImages,
                 MessageNames,
                 TextCompletions,
+                Decisions,
+            ],
+            // Seen live on 2026-12-15: `n` above 1, `functions` and audio parts get 400;
+            // stop sequences also cut the reasoning; `seed` does not repeat answers;
+            // message names, `web_search_options`, audio answers and `suffix` are ignored;
+            // an image URL on Wikimedia, which slopfarm fetches, did not load; `/systemone`
+            // is not found.
+            Self::Entrim => &[
+                MultipleChoices,
+                Stop,
+                Seed,
+                Functions,
+                AudioInput,
+                AudioOutput,
+                WebSearch,
+                MessageNames,
+                RemoteImages,
+                Suffix,
                 Decisions,
             ],
             // Its list of parameters lacks the rest; seen live, the groups that resell
@@ -715,6 +736,7 @@ mod tests {
             ("https://api.minimaxi.com/v1", Dialect::MiniMax),
             ("https://opencode.ai/inference/go/openai/v1", Dialect::OpenCode),
             ("https://ablitron.com/v1", Dialect::Ablitron),
+            ("https://api.entrim.ai/v1", Dialect::Entrim),
             ("https://api.openlux.ai/v1", Dialect::OpenLux),
             ("https://openrouter.ai/api/v1", Dialect::OpenRouter),
             ("https://router.eu.requesty.ai/v1", Dialect::Requesty),
@@ -752,6 +774,7 @@ mod tests {
             "minimax",
             "opencode",
             "ablitron",
+            "entrim",
             "openlux",
         ] {
             let parsed: Dialect = serde_json::from_value(json!(name)).unwrap();

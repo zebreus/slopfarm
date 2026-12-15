@@ -124,12 +124,16 @@ impl Dialect {
                     offer.lacks.push(Feature::ToolChoice);
                 }
             }
-            Self::OpenRouter => {
+            // Entrim lists prices as OpenRouter does, and the input it takes as
+            // `max_input_tokens`.
+            Self::OpenRouter | Self::Entrim => {
                 let pricing = extra.get("pricing");
                 let per_million = |name: &str| pricing.and_then(|p| number(&p[name])).map(|usd| usd * 1e6);
-                // It lists a context of 0 for models whose context it does not know, as for
-                // some decision models on 2026-12-12.
-                offer.context = (extra.get("context_length").and_then(Value::as_u64)).filter(|&context| context > 0);
+                // OpenRouter lists a context of 0 for models whose context it does not
+                // know, as for some decision models on 2026-12-12.
+                offer.context = (extra.get("context_length").or(extra.get("max_input_tokens")))
+                    .and_then(Value::as_u64)
+                    .filter(|&context| context > 0);
                 // A model that costs something for each request, as one that searches the web
                 // to decide, has no price by its tokens alone.
                 let per_request = per_million("request").is_some_and(|usd| usd > 0.0);
@@ -289,6 +293,21 @@ mod tests {
         let searches = model(json!({"id": "parallel/decisions-fast",
             "pricing": {"prompt": "0", "completion": "0", "request": "0.001"}}));
         assert_eq!(Dialect::OpenRouter.offer(&searches).price, None, "no model for free");
+    }
+
+    #[test]
+    fn entrim_lists_input_limits_and_prices() {
+        // Trimmed from the list as seen live on 2026-12-15.
+        let glm = model(json!({"id": "zai-org/GLM-5.3-Flash-Uncensored", "object": "model",
+            "max_input_tokens": 1_048_576, "max_output_tokens": 131_072, "status": "stable",
+            "pricing": {"prompt": "0.0000002", "completion": "0.0000005", "input_cache_read": "0.00000002", "discount": 0.0}}));
+        let offer = Dialect::Entrim.offer(&glm);
+        assert_eq!(offer.context, Some(1_048_576));
+        let price = offer.price.unwrap();
+        assert!((price.input - 0.2).abs() < 1e-9 && (price.output - 0.5).abs() < 1e-9);
+        assert!((price.cached_input.unwrap() - 0.02).abs() < 1e-9, "{price:?}");
+        assert_eq!(offer.uncensored, Uncensored::ALL.into(), "abliterated by its name");
+        assert!(offer.lacks.is_empty(), "the list says nothing of images");
     }
 
     #[test]

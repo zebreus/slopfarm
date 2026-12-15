@@ -664,6 +664,7 @@ mod tests {
             providers,
             [
                 "ablitron",
+                "entrim",
                 "exa",
                 "firecrawl",
                 "ollama",
@@ -684,13 +685,19 @@ mod tests {
             (&pro.lacks[..], pro.context),
             (&[slopfarm_upstream::Feature::Images][..], Some(1_000_000))
         );
+        let entrim = &examples.providers["entrim"];
+        assert_eq!(entrim.dialect(), slopfarm_upstream::Dialect::Entrim);
+        assert_eq!(
+            entrim.models["zai-org/GLM-5.3-Uncensored"].lacks,
+            [slopfarm_upstream::Feature::Images]
+        );
         let ollama = &examples.providers["ollama"];
         assert_eq!(ollama.dialect(), slopfarm_upstream::Dialect::Ollama);
         assert_eq!(ollama.models["qwen3.5:9b"].cache_life, Some(Duration::from_secs(300)));
         let aa = examples.artificial_analysis.unwrap();
         assert_eq!(
             (aa.ratings.len(), aa.score_floor, aa.score_preference),
-            (2, 29.0, Some(45.0))
+            (3, 29.0, Some(45.0))
         );
         let models_dev = examples.models_dev.unwrap().url;
         assert_eq!(models_dev.as_deref(), Some("https://models.dev/api.json"));
