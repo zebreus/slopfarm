@@ -125,6 +125,14 @@ impl Provider {
         Some(lock(&self.learned).share(self.learning()?, estimate))
     }
 
+    /// What a request to the model counts against the provider's plan, in USD of the plan
+    /// per USD at API price: the share that its model list states (`listed`), else the one
+    /// that the dialect knows, else the one that slopfarm learns; none off a plan.
+    pub(crate) fn plan_share(&self, model: &str, listed: Option<f64>) -> Option<f64> {
+        let known = self.dialect.plan_shares().iter().find(|(name, _)| *name == model);
+        listed.or_else(|| (known.map(|(_, share)| *share).or_else(|| self.learned_share())).filter(|_| self.plan))
+    }
+
     /// What its model list says about a model, with what the configuration says of it:
     /// what it lacks besides, the context it takes, and what it answers that most models
     /// refuse.

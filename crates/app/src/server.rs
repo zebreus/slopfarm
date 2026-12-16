@@ -384,11 +384,11 @@ impl State {
                 .map(|p| LimitsRow {
                     age: p.windows.as_ref().map(|(at, _)| secs(*at, now)),
                     error: p.error,
-                    windows: (p.windows.iter().flat_map(|(_, windows)| windows))
+                    windows: (p.windows.into_iter().flat_map(|(_, windows)| windows))
                         .map(|w| WindowRow {
-                            name: w.name.clone(),
+                            name: w.name,
                             used: w.used,
-                            detail: w.detail.clone(),
+                            detail: w.detail,
                             resets_in: w.resets_at.filter(|at| *at > now).map(|at| secs(now, at)),
                         })
                         .collect(),

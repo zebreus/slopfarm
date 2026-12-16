@@ -19,15 +19,6 @@ use crate::lists::Lists;
 static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
     LazyLock::new(|| toml::from_str(include_str!("../prices.toml")).expect("prices.toml is valid"));
 
-/// What a request to a model counts against its provider's plan, in USD of the plan per
-/// USD of its API price, where the provider publishes no allowance: the share that its
-/// dialect knows, else the one that slopfarm learns.
-fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
-    let shares = provider.dialect.plan_shares();
-    let share = shares.iter().find(|(name, _)| *name == model);
-    (share.map(|(_, share)| *share).or_else(|| provider.learned_share())).filter(|_| provider.plan)
-}
-
 /// The price of `name` among prices by patterns of names: its own, else that of the
 /// longest pattern that matches.
 fn lookup<'a>(prices: &'a BTreeMap<String, Price>, name: &str) -> Option<&'a Price> {
@@ -76,7 +67,7 @@ impl Prices {
 
     /// How the requests to a provider's model are paid, by what its model list says of it
     /// (`offer`): at its price as [`of`](Self::of) finds it, else as the list prices it;
-    /// at its share of a plan as the list states it, else as the dialect knows it. The
+    /// at its share of a plan as [`plan_share`](Provider::plan_share) finds it. The
     /// prices that the provider publishes for its key are fetched again in the background
     /// when due.
     pub(crate) fn pricing(&self, provider: &Provider, offer: &Offer) -> Pricing {
@@ -84,7 +75,7 @@ impl Prices {
         let model = &offer.model;
         Pricing {
             price: self.of(&provider.name, provider.dialect, model).or(offer.price),
-            share: offer.plan_share.or_else(|| plan_share(provider, model)),
+            share: provider.plan_share(model, offer.plan_share),
             plan: provider.plan,
             reports: provider.dialect.reports_costs(),
             multiplier: provider.multiplier,

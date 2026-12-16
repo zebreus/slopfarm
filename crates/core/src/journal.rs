@@ -709,6 +709,7 @@ async fn insert(conn: &Connection, batch: &[(Record, Trail)]) -> Result<(), turs
         let judges = (1..)
             .zip(&trail.attempts)
             .flat_map(|(n, a)| a.judge.iter().map(move |j| (j, Some(n))));
+        // Collected, as the iterator's closures may not be held across an await.
         let attempts: Vec<(&Attempt, Option<i64>)> = own.chain(judges).collect();
         for (n, (attempt, judges)) in (1..).zip(attempts) {
             let values: Vec<turso::Value> = vec![
@@ -937,7 +938,6 @@ pub(crate) fn millis(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use slopfarm_upstream::Exchange;
 
     use super::*;
     use crate::bodies::Place;

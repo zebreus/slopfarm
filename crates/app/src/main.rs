@@ -1,4 +1,4 @@
-//! slopfarm: an OpenAI-compatible LLM gateway with a read-only dashboard.
+//! slopfarm: an OpenAI-compatible LLM gateway with a dashboard.
 
 mod api;
 #[cfg(feature = "server")]

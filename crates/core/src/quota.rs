@@ -393,14 +393,12 @@ fn pace(provider: &Provider, windows: &[Window], now: SystemTime) -> Option<f64>
 /// states, the dialect knows or slopfarm learns, at its API price: of the windows that
 /// limit the model and say what they hold, the one that leaves the least.
 fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
-    let learned = provider.learned_share();
-    let listed = models.iter().filter_map(|model| {
-        let offer = provider.dialect.offer(model);
-        Some((offer.model, offer.plan_share.or(learned)?))
-    });
-    let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
+    let listed =
+        (models.iter().map(|model| provider.dialect.offer(model))).map(|offer| (offer.model, offer.plan_share));
+    let known = (provider.dialect.plan_shares().iter()).map(|(model, _)| ((*model).to_owned(), None));
     let mut left: Vec<_> = (listed.chain(known))
-        .filter_map(|(model, share)| {
+        .filter_map(|(model, listed)| {
+            let share = provider.plan_share(&model, listed)?;
             let (usd, window) = (windows.iter())
                 .filter(|window| window.limits(&model))
                 .filter_map(|window| {
@@ -416,6 +414,7 @@ fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelL
         })
         .collect();
     left.sort_by(|a, b| a.model.cmp(&b.model));
+    left.dedup_by(|a, b| a.model == b.model);
     left
 }
 

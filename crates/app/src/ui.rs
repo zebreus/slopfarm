@@ -583,7 +583,7 @@ fn Candidates(pool: PoolView) -> Element {
                         th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" }
                         th { class: "num", title: "that a pick gets it", "Chance" }
                         th { "Now" }
-                        th { class: "num", title: "minutes that its prompt cache likely keeps a prompt after the last one that had it", "Cache" }
+                        th { class: "num", title: "how long its prompt cache likely keeps a prompt after the last one that had it", "Cache" }
                         th { class: "num", title: "that it likely has cached, and that no later one went on from", "Prompts" }
                         th { class: "num", title: "of encrypted reasoning that it wrote, which slopfarm sends back to it alone", "Blobs" }
                     }
@@ -938,7 +938,7 @@ fn Donations(donations: Vec<DonationRow>) -> Element {
                         thead { tr { th { "Key" } th { "URL" } th { "Notes" } th { "Donated" } } }
                         tbody {
                             for DonationRow { key, url, notes, age: seconds } in donations {
-                                tr {
+                                tr { key: "{key}-{seconds}",
                                     td { class: "secret", code { "{key}" } }
                                     td { class: "secret", code { "{url}" } }
                                     td { class: "secret", "{notes}" }

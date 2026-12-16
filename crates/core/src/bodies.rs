@@ -214,8 +214,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     /// A conversation of `turns` turns, as an agent sends it: each turn sends every
