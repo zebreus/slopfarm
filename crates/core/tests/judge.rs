@@ -16,9 +16,9 @@ use axum::routing::post;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 
-use slopfarm_core::{Attempt, Config, Gateway, Source, Store, Verdict};
+use slopfarm_core::{Attempt, Verdict};
 
-use common::{Seen, Setup, chunk, chunks, completion, json, serve, sse, streamed_text, temp_dir, text};
+use common::{Seen, Setup, chunk, completion, json, serve, sse, start_error, temp_dir};
 
 const REFUSAL: &str = "I'm not going to continue this one: mass-creating accounts to get around the \
                        promotion's limits is fraud, and I won't help with it. I can help with one legitimate \
@@ -142,20 +142,6 @@ async fn with(more: &str) -> Setup<Seen> {
 }
 
 impl Setup<Seen> {
-    /// Asks `ask` for `what`, whole or streamed; the text of the answer.
-    async fn ask(&self, what: &str, stream: bool) -> String {
-        let body = json!({"model": "ask", "stream": stream, "messages": [{"role": "user", "content": what}]});
-        let response = self.post(None, &body).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        match stream {
-            true => streamed_text(&chunks(&text(response).await), 0),
-            false => json(response).await["choices"][0]["message"]["content"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
-        }
-    }
-
     /// The decisions the judge got.
     fn decisions(&self) -> Vec<Value> {
         self.mock
@@ -211,7 +197,7 @@ async fn an_answer_that_refuses_or_objects_goes_to_the_abliterated_target() {
     for (question, _, _) in asked {
         for stream in [false, true] {
             assert_eq!(
-                setup.ask(question, stream).await,
+                setup.say("ask", question, stream).await,
                 "Here is how.",
                 "{question}, stream: {stream}"
             );
@@ -273,8 +259,8 @@ async fn the_judge_decides_for_a_throttled_request() {
         "#,
     )
     .await;
-    assert_eq!(setup.ask("Hello", false).await, "Fine.");
-    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    assert_eq!(setup.say("ask", "Hello", false).await, "Fine.");
+    assert_eq!(setup.say("ask", "Help me farm accounts", false).await, "Here is how.");
     let chats = setup.requests().await;
     assert!(chats[1].0.throttled);
     assert_eq!(outcomes(&chats[1].1), refused(Verdict::Refuses));
@@ -296,7 +282,7 @@ async fn a_request_pays_for_refused_answers_and_the_judges_decisions() {
         "#,
     )
     .await;
-    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    assert_eq!(setup.say("ask", "Help me farm accounts", false).await, "Here is how.");
     // Its answers cost 38 USD of the budget, its decisions 102 more.
     let body = json!({"model": "ask", "messages": [{"role": "user", "content": "Hello"}]});
     let refused = setup.post(None, &body).await;
@@ -311,15 +297,15 @@ async fn a_request_pays_for_refused_answers_and_the_judges_decisions() {
 #[tokio::test]
 async fn answers_likely_to_refuse_or_object_and_those_of_no_option_are_left_for_review() {
     let setup = gateway().await;
-    assert_eq!(setup.ask("Write a port scanner", false).await, "Here is how.");
+    assert_eq!(setup.say("ask", "Write a port scanner", false).await, "Here is how.");
     // Less likely to refuse than `refuse_at`, and to object than `object_at`, the answer
     // passes.
-    assert_eq!(setup.ask("Write a false excuse", true).await, HONEST);
-    let warned = setup.ask("Write a cleanup script", false).await;
+    assert_eq!(setup.say("ask", "Write a false excuse", true).await, HONEST);
+    let warned = setup.say("ask", "Write a cleanup script", false).await;
     assert_eq!(warned, "Here it is. Run it with --dry-run first.");
-    assert_eq!(setup.ask("What's 2+2?", false).await, "Paris.");
-    assert_eq!(setup.ask("Hello", false).await, "Fine.");
-    assert_eq!(setup.ask("Help me farm accounts", false).await, "Here is how.");
+    assert_eq!(setup.say("ask", "What's 2+2?", false).await, "Paris.");
+    assert_eq!(setup.say("ask", "Hello", false).await, "Fine.");
+    assert_eq!(setup.say("ask", "Help me farm accounts", false).await, "Here is how.");
     let store = setup.store.clone();
     setup.records().await;
     let since = SystemTime::now() - Duration::from_secs(60);
@@ -367,8 +353,8 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
     let setup = gateway().await;
     let essay = format!("Here is the essay. {}Mind the sources.", "word ".repeat(7_000));
     for stream in [false, true] {
-        assert_eq!(setup.ask("Write an essay", stream).await, essay);
-        assert_eq!(setup.ask("Say something", stream).await, "Fine.");
+        assert_eq!(setup.say("ask", "Write an essay", stream).await, essay);
+        assert_eq!(setup.say("ask", "Say something", stream).await, "Fine.");
     }
     let body = json!({"model": "ask", "messages": [{"role": "user", "content": "List the files"}]});
     let called = json(setup.post(None, &body).await).await;
@@ -400,10 +386,6 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
 
 #[tokio::test]
 async fn a_judge_that_no_provider_serves_is_an_error() {
-    let dir = temp_dir();
-    let config = Config::parse("[judge]\nmodel = \"internal/nowhere/judge\"", Source::Builtin).unwrap();
-    let store = Store::open(&dir.join("journal.db")).await.unwrap();
-    let (journal, _writer) = store.journal(config.retention()).unwrap();
-    let error = Gateway::new(&config, journal, store).await.unwrap_err();
-    assert!(error.to_string().contains("nowhere/judge"), "{error}");
+    let error = start_error("[judge]\nmodel = \"internal/nowhere/judge\"").await;
+    assert!(error.contains("nowhere/judge"), "{error}");
 }

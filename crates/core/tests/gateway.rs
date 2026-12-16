@@ -11,9 +11,8 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Config, Gateway, Source, Store};
 
-use common::{Seen, Setup, chunk, json, secrets, serve, sse, temp_dir, text};
+use common::{Seen, Setup, chunk, json, secrets, serve, sse, start_error, temp_dir, text};
 
 /// A provider that answers every model, streaming or not.
 fn provider(seen: Seen) -> Router {
@@ -289,11 +288,7 @@ async fn consumers_that_leave_are_recorded() {
 
 #[tokio::test]
 async fn a_missing_key_file_stops_the_start() {
-    let config = "[providers.x]\nbase_url = \"http://x\"\napi_key_file = \"/nonexistent\"";
-    let config = Config::parse(config, Source::Builtin).unwrap();
-    let store = Store::open(&temp_dir().join("db")).await.unwrap();
-    let (journal, _writer) = store.journal(config.retention()).unwrap();
-    let error = Gateway::new(&config, journal, store).await.unwrap_err().to_string();
+    let error = start_error("[providers.x]\nbase_url = \"http://x\"\napi_key_file = \"/nonexistent\"").await;
     assert!(error.contains("/nonexistent"), "{error}");
 }
 

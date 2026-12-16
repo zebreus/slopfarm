@@ -4,11 +4,11 @@
 mod common;
 
 use axum::Router;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::routing::post;
 use serde_json::{Value, json};
 
-use common::{Seen, Setup, chunk, chunks, completion, secrets, serve, sse, streamed_text, temp_dir};
+use common::{Seen, Setup, chunk, completion, secrets, serve, sse, temp_dir};
 
 /// A provider that answers with the text of the last message, streamed in pieces of
 /// five characters, and keeps every request it gets.
@@ -43,22 +43,6 @@ async fn gateway(hide: bool) -> Setup<Seen> {
     Setup::new(seen, temp_dir(), &config).await
 }
 
-impl Setup<Seen> {
-    /// The answer to a message with the text, whole or streamed.
-    async fn ask(&self, text: &str, stream: bool) -> String {
-        let body =
-            json!({"model": "internal/echo/m", "stream": stream, "messages": [{"role": "user", "content": text}]});
-        let response = self.post(None, &body).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = common::text(response).await;
-        if !stream {
-            let answer: Value = serde_json::from_str(&body).unwrap();
-            return answer["choices"][0]["message"]["content"].as_str().unwrap().to_owned();
-        }
-        streamed_text(&chunks(&body), 0)
-    }
-}
-
 #[tokio::test]
 async fn providers_see_placeholders_and_consumers_their_secrets() {
     let setup = gateway(true).await;
@@ -67,9 +51,9 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
         "AWS key {aws}, GitHub token {github}, Claude key {anthropic}, weather key {weather}.\nDB_PASSWORD=hunter2hunter2\n"
     );
 
-    assert_eq!(setup.ask(&text, false).await, text, "whole");
+    assert_eq!(setup.say("internal/echo/m", &text, false).await, text, "whole");
     assert_eq!(
-        setup.ask(&text, true).await,
+        setup.say("internal/echo/m", &text, true).await,
         text,
         "streamed in pieces that split placeholders"
     );
@@ -96,7 +80,7 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
     );
 
     let prose = "Log in with hunter2hunter2.";
-    assert_eq!(setup.ask(prose, true).await, prose);
+    assert_eq!(setup.say("internal/echo/m", prose, true).await, prose);
     let sent = setup.mock.last().1.to_string();
     assert!(
         !sent.contains("hunter2hunter2"),
@@ -108,6 +92,6 @@ async fn providers_see_placeholders_and_consumers_their_secrets() {
 async fn hiding_can_be_turned_off() {
     let setup = gateway(false).await;
     let [aws, ..] = secrets();
-    setup.ask(&format!("key {aws}"), false).await;
+    setup.say("internal/echo/m", &format!("key {aws}"), false).await;
     assert!(setup.mock.last().1.to_string().contains(aws.as_str()));
 }

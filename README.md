@@ -397,7 +397,7 @@ while OpenLux is used, and counts each model at the dearest of the
 key's groups that serve it (see [docs/providers.md](docs/providers.md)). The database
 keeps the list as it was fetched last, so that after a restart the prices count at
 once. For
-[MiniMax and Ablitron](crates/core/src/prices.toml), slopfarm knows them. A provider's
+[MiniMax, Ablitron and Codex](crates/core/src/prices.toml), slopfarm knows them. A provider's
 `cost_multiplier` scales both kinds of cost, `estimated` from prices and `reported` by
 the provider. For example, it counts a subscription key at a fraction of the API price,
 or not at all with `0`. A request that a budget counts, through a provider that neither

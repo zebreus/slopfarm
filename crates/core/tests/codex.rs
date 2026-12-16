@@ -17,8 +17,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
-use common::{Setup, chunks, eventually, serve, sse, temp_dir, text};
-use slopfarm_core::{Config, Gateway, Learned, Source, Store};
+use common::{Setup, chunks, eventually, serve, sse, start_error, temp_dir, text};
+use slopfarm_core::{Learned, Store};
 use slopfarm_upstream::Tokens;
 
 /// The bodies that the backend got.
@@ -225,9 +225,6 @@ async fn a_provider_that_signs_in_takes_no_key_file() {
         base_url = "https://chatgpt.com/backend-api/codex"
         api_key_file = "/run/secrets/codex"
     "#;
-    let config = Config::parse(config, Source::Builtin).unwrap();
-    let store = Store::open(&temp_dir().join("journal.db")).await.unwrap();
-    let (journal, _writer) = store.journal(config.retention()).unwrap();
-    let error = Gateway::new(&config, journal, store).await.unwrap_err();
-    assert!(error.to_string().contains("signs in on the dashboard"), "{error}");
+    let error = start_error(config).await;
+    assert!(error.contains("signs in on the dashboard"), "{error}");
 }

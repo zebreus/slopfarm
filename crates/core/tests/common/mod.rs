@@ -262,6 +262,14 @@ pub fn temp_dir() -> PathBuf {
     dir
 }
 
+/// Why a gateway with the configuration does not start.
+pub async fn start_error(config: &str) -> String {
+    let config = Config::parse(config, Source::Builtin).unwrap();
+    let store = Store::open(&temp_dir().join("journal.db")).await.unwrap();
+    let (journal, _writer) = store.journal(config.retention()).unwrap();
+    Gateway::new(&config, journal, store).await.unwrap_err().to_string()
+}
+
 /// A gateway with a real journal, in front of mock providers.
 pub struct Setup<M> {
     pub api: Router,
@@ -336,6 +344,20 @@ impl<M> Setup<M> {
     pub async fn chat(&self, key: Option<&str>, model: &str, stream: bool) -> Response {
         let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": "Say hi"}]});
         self.post(key, &body).await
+    }
+
+    /// The text of a model's answer to a message, whole or streamed.
+    pub async fn say(&self, model: &str, message: &str, stream: bool) -> String {
+        let body = json!({"model": model, "stream": stream, "messages": [{"role": "user", "content": message}]});
+        let response = self.post(None, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        match stream {
+            true => streamed_text(&chunks(&text(response).await), 0),
+            false => json(response).await["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        }
     }
 
     /// Asks a model to say hi, without a key, and reads the whole answer, which finishes
