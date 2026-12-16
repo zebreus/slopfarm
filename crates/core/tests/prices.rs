@@ -202,11 +202,11 @@ async fn a_routing_model_counts_the_price_list_from_the_start() {
     assert_eq!(status.pools[0].tokens, 4091);
     // It expects answers as long as the one in the journal, of 8 tokens, together with 10
     // at the estimate: a task takes the model 200,000 tokens of output, 1 USD at 5 USD a
-    // million, and an answer takes 8 per 200,000 of them, with 10 answers at 0.001 per
-    // task token before it.
+    // million, and an answer takes 8 per 200,000 of them, which counts an eleventh against
+    // 0.001 per task token: 0.000765, so 153 tokens.
     let candidate = &status.pools[0].candidates[0].candidate;
     assert_eq!((candidate.answers, candidate.task_tokens), (1, Some(200_000.0)));
-    assert!((candidate.answer - 166.678).abs() < 1e-3, "{}", candidate.answer);
+    assert!((candidate.answer - 139.768).abs() < 1e-3, "{}", candidate.answer);
     let answer = again.complete("slopfarm/recommended-option", false).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(fetches.load(Ordering::Relaxed), 1);

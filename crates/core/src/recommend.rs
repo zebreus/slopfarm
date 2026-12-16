@@ -466,7 +466,7 @@ impl Seller {
             answer: 0.0,
             answers: 0,
             task_tokens: (benchmark.cost_per_task.zip(benchmark.price))
-                .filter(|(_, price)| price.output > 0.0)
+                .filter(|(cost, price)| *cost > 0.0 && price.output > 0.0)
                 .map(|(cost, price)| cost / price.output * 1e6),
             score: benchmark.intelligence.unwrap_or_default() + points,
             benchmark: match rating {
@@ -552,11 +552,12 @@ fn path(endpoint: Feature) -> &'static str {
 /// tokens of the routing model's answers, summed by endpoint and the provider's name of
 /// the model that answered, with how many there were. A model's are what its answers to
 /// the endpoint took at every provider, together with an estimate counted as [`ESTIMATED`]
-/// answers: its task tokens times how many tokens an answer takes per task token, which
-/// the answers of the endpoint's models with task tokens tell, with [`PER_TASK_TOKEN`]
-/// counted as [`ESTIMATED`] answers. A model without task tokens counts as the endpoint's
-/// median one; where none has any, as with decisions, the estimate is the endpoint's
-/// average answer.
+/// answers: its task tokens times how many tokens an answer takes per task token. That
+/// is the geometric mean of what the answers of each of the endpoint's models with task
+/// tokens say, each model weighed as its answers count against its estimate, from nothing
+/// to 1, and [`PER_TASK_TOKEN`] as one more: so a model used much does not decide it for
+/// all. A model without task tokens counts as the endpoint's median one; where none has
+/// any, as with decisions, the estimate is the endpoint's average answer.
 fn expect_answers(candidates: &mut [Candidate], answers: &[(String, String, u64, u64)]) {
     for endpoint in ENDPOINTS {
         let mut sums: HashMap<String, (u64, u64)> = HashMap::new();
@@ -571,17 +572,19 @@ fn expect_answers(candidates: &mut [Candidate], answers: &[(String, String, u64,
                 .collect();
             let mut sorted: Vec<f64> = task_tokens.values().copied().collect();
             sorted.sort_by(f64::total_cmp);
-            // The answers of the models with task tokens, and those tokens in all.
-            let (tokens, spent, count) = (task_tokens.iter())
+            // What each model's answers say, in logs, weighed as its answers count against
+            // its estimate; PER_TASK_TOKEN counts as one model.
+            let (logs, weight) = (task_tokens.iter())
                 .filter_map(|(name, task)| sums.get(*name).map(|(tokens, count)| (*tokens, *count, task)))
-                .fold((0.0, 0.0, 0.0), |sum, (tokens, count, task)| {
-                    (sum.0 + tokens as f64, sum.1 + count as f64 * task, sum.2 + count as f64)
+                .fold((PER_TASK_TOKEN.ln(), 1.0), |(logs, weight), (tokens, count, task)| {
+                    let (count, per_task_token) = (count as f64, tokens as f64 / count as f64 / task);
+                    let counts = count / (count + ESTIMATED);
+                    (logs + counts * per_task_token.ln(), weight + counts)
                 });
-            let learned = if spent > 0.0 { tokens / spent } else { PER_TASK_TOKEN };
             let (all, answered) = (sums.values()).fold((0, 0), |sum, (tokens, count)| (sum.0 + tokens, sum.1 + count));
             (
                 sorted.get(sorted.len() / 2).copied(),
-                (count * learned + ESTIMATED * PER_TASK_TOKEN) / (count + ESTIMATED),
+                (logs / weight).exp(),
                 all as f64 / answered.max(1) as f64,
             )
         };
@@ -2167,9 +2170,10 @@ mod tests {
     /// A model's answers count with what Artificial Analysis's cost per task says, as 10
     /// answers. GLM-5.3 spends 1,000,000 tokens of output on a task, Kimi K3.1 Pro 500,000
     /// and Small 100,000; Muse has no cost per task and counts as the median, Kimi. Kimi's
-    /// 90 answers took 300 tokens and GLM's 2 took 30: 27,060 tokens for 47,000,000 task
-    /// tokens, with 10 answers at 0.001 before them, 0.000617 per task token. Decision
-    /// models have no task tokens, and count with their endpoint's average answer.
+    /// 90 answers took 300 tokens each, 0.0006 per task token, which counts 0.9; GLM's 2
+    /// took 30, 0.00003, which counts a sixth; with 0.001 as one more, 0.000603 per task
+    /// token. Decision models have no task tokens, and count with their endpoint's average
+    /// answer.
     #[test]
     fn answers_are_expected_as_they_were_and_as_the_benchmark_says() {
         let benchmarks = [
@@ -2219,12 +2223,12 @@ mod tests {
         let answers = answers.map(|(endpoint, model, tokens, count)| (endpoint.into(), model.into(), tokens, count));
         expect_answers(&mut candidates, &answers);
         let wanted = [
-            ("go/glm-5.3", (519.0, 2)),
-            ("go/kimi-k3.1-pro", (301.0, 90)),
-            ("go/muse", (309.0, 0)),
+            ("go/glm-5.3", (508.0, 2)),
+            ("go/kimi-k3.1-pro", (300.0, 90)),
+            ("go/muse", (302.0, 0)),
             ("go/perplexity/pplx-decider-v1.3", (11.0, 2)),
-            ("go/small", (62.0, 0)),
-            ("router/moonshotai/kimi-k3.1-pro", (301.0, 90)),
+            ("go/small", (60.0, 0)),
+            ("router/moonshotai/kimi-k3.1-pro", (300.0, 90)),
         ];
         let wanted = wanted.map(|(target, expected)| (target.to_owned(), expected)).into();
         assert_eq!(expected(&candidates), wanted);

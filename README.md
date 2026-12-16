@@ -680,9 +680,11 @@ with an estimate that counts as 10 answers, so that a model with few answers cou
 mostly at the estimate. The estimate comes from Artificial Analysis: the cost per task of
 the Intelligence Index over the price of output that it assumes is how many tokens of
 output a task takes the model, whatever its price. That times how many tokens an answer
-takes per such token, as the answers of all chat models with a cost per task say,
-counted from 0.001 as 10 answers (0.0009 on slopfarm.de in December 2026), is the
-estimate; a model without a cost per task counts as the median one. Decision models have
+takes per such token is the estimate; a model without a cost per task counts as the
+median one. The tokens per such token are the geometric mean of what each chat model's
+answers say, each model weighed as its answers count against its estimate, and of 0.001
+as one more model, so that a model used much does not decide it for all: models differ
+by ten times, from 0.0003 to 0.003 on slopfarm.de in December 2026. Decision models have
 none, and their estimate is the average answer of the decision models, 0 while the
 journal has none. Requests to other names, such as aliases, count for no routing model,
 as their answers may be cut short on purpose. The prices are those
