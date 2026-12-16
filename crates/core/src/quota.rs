@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::future::join_all;
 use slopfarm_downstream::{Limit, seconds};
 use slopfarm_types::Model;
-use slopfarm_upstream::{Dialect, Window};
+use slopfarm_upstream::Window;
 
 use crate::cache::{Cache, Fetch, WAIT};
 use crate::cooldown::{Cooldown, Cooldowns};
@@ -36,35 +36,34 @@ const BOOKED: Duration = Duration::from_millis(500);
 /// and moves to what the windows show as they show more.
 const PRIOR: f64 = 0.01;
 
-/// The providers, the latest limits of each, by name, the model lists that state the
-/// models' shares of a plan, and the plans whose windows slopfarm sizes, watched.
+/// The limits of the providers, by name, and the model lists that state the models' shares
+/// of a plan.
 #[derive(Debug)]
 pub(crate) struct Quotas {
-    providers: Vec<Arc<Provider>>,
-    limits: HashMap<Arc<str>, Arc<Cache<Windows>>>,
+    quotas: BTreeMap<Arc<str>, Quota>,
     models: Arc<Lists<Vec<Model>>>,
-    watched: HashMap<Arc<str>, Arc<Watched>>,
-    /// What slopfarm spent with each provider this month, for the credits that it counts.
-    spent: HashMap<Arc<str>, Spent>,
     store: Store,
 }
 
-/// What slopfarm spent with a provider in the month of its credit, by the costs that its
-/// searches reported, for the credit that the provider grants each month where it reports
-/// none.
+/// A provider's latest limits, what slopfarm spent with it, and its plan, watched where
+/// slopfarm sizes its windows.
 #[derive(Debug)]
-struct Spent {
-    dialect: Dialect,
-    /// When the month began, and what was spent since.
-    month: Mutex<(SystemTime, f64)>,
+struct Quota {
+    provider: Arc<Provider>,
+    limits: Arc<Cache<Windows>>,
+    /// What slopfarm spent with the provider in the month of its credit, by the costs that
+    /// its searches reported, for the credit that the provider grants each month where it
+    /// reports none: when the month began, and what was spent since.
+    spent: Mutex<(SystemTime, f64)>,
+    watched: Option<Arc<Watched>>,
 }
 
-impl Spent {
-    fn add(&self, at: SystemTime, usd: f64) {
+impl Quota {
+    fn spend(&self, at: SystemTime, usd: f64) {
         let Some(start) = self.start(at) else {
             return;
         };
-        let mut month = lock(&self.month);
+        let mut month = lock(&self.spent);
         if month.0 != start {
             *month = (start, 0.0);
         }
@@ -73,14 +72,20 @@ impl Spent {
 
     /// The window of the provider's credit, with what was spent of it this month.
     fn credit(&self, now: SystemTime) -> Option<Window> {
-        let (month, usd) = *lock(&self.month);
+        let (month, usd) = *lock(&self.spent);
         let spent = if Some(month) == self.start(now) { usd } else { 0.0 };
-        self.dialect.credit(spent, now)
+        self.provider.dialect.credit(spent, now)
     }
 
     /// When the month of the credit began that `at` falls in.
     fn start(&self, at: SystemTime) -> Option<SystemTime> {
-        self.dialect.credit(0.0, at)?.starts_at
+        self.provider.dialect.credit(0.0, at)?.starts_at
+    }
+
+    /// The limits as last fetched; where the provider reports none, the window of the
+    /// credit that slopfarm counts, if the provider grants one.
+    fn current(&self, windows: Windows) -> Windows {
+        windows.or_else(|| Some(vec![self.credit(SystemTime::now())?]))
     }
 }
 
@@ -155,73 +160,53 @@ pub struct ModelLeft {
 
 impl Quotas {
     pub(crate) fn new(providers: Vec<Arc<Provider>>, models: Arc<Lists<Vec<Model>>>, store: Store) -> Self {
-        let (mut limits, mut watched, mut spent) = (HashMap::new(), HashMap::new(), HashMap::new());
-        for provider in &providers {
-            limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
-            let month = Mutex::new((UNIX_EPOCH, 0.0));
-            spent.insert(
-                provider.name.clone(),
-                Spent {
-                    dialect: provider.dialect,
-                    month,
-                },
-            );
-            if provider.plan_price.is_some() {
-                let watch = Mutex::default();
-                watched.insert(
-                    provider.name.clone(),
+        let quotas = (providers.into_iter())
+            .map(|provider| {
+                let watched = (provider.plan_price.is_some()).then(|| {
                     Arc::new(Watched {
                         provider: provider.clone(),
-                        watch,
+                        watch: Mutex::default(),
                         store: store.clone(),
-                    }),
-                );
-            }
-        }
-        Self {
-            providers,
-            limits,
-            models,
-            watched,
-            spent,
-            store,
-        }
+                    })
+                });
+                let quota = Quota {
+                    provider,
+                    limits: Cache::new(None, UNIX_EPOCH),
+                    spent: Mutex::new((UNIX_EPOCH, 0.0)),
+                    watched,
+                };
+                (quota.provider.name.clone(), quota)
+            })
+            .collect();
+        Self { quotas, models, store }
     }
 
     /// Counts what the providers' searches cost this month, as the journal holds it, and
     /// takes what the plans whose shares slopfarm learns were used.
     pub(crate) async fn load(&self) -> Result<(), turso::Error> {
         let now = SystemTime::now();
-        for (provider, spent) in &self.spent {
-            if let Some(since) = spent.start(now) {
-                spent.add(now, self.store.search_cost(provider, since).await?);
-            }
-        }
         let used = self.store.plan_use().await?;
-        for provider in &self.providers {
-            *lock(&provider.learned) = used.get(&*provider.name).copied().unwrap_or_default();
+        for (provider, quota) in &self.quotas {
+            if let Some(since) = quota.start(now) {
+                quota.spend(now, self.store.search_cost(provider, since).await?);
+            }
+            *lock(&quota.provider.learned) = used.get(&**provider).copied().unwrap_or_default();
         }
         Ok(())
     }
 
     /// Counts what a search with the provider at `at` cost, as the provider reported it.
     pub(crate) fn spend(&self, provider: &str, at: SystemTime, usd: f64) {
-        if let Some(spent) = self.spent.get(provider) {
-            spent.add(at, usd);
+        if let Some(quota) = self.quotas.get(provider) {
+            quota.spend(at, usd);
         }
-    }
-
-    /// The provider's limits as last fetched; where it reports none, the window of the
-    /// credit that slopfarm counts, if the provider grants one.
-    fn current(&self, provider: &str, windows: Windows) -> Windows {
-        windows.or_else(|| Some(vec![self.spent.get(provider)?.credit(SystemTime::now())?]))
     }
 
     /// Fetches the provider's limits if they are not current, and waits up to 10 seconds
     /// for them while there are none.
     pub(crate) async fn ready(&self, provider: &Arc<Provider>) {
-        if let Some(limits) = self.limits.get(&provider.name) {
-            limits.wait(|| fetch(provider.clone()), WAIT).await;
+        if let Some(quota) = self.quotas.get(&provider.name) {
+            quota.limits.wait(|| fetch(provider.clone()), WAIT).await;
         }
     }
 
@@ -231,9 +216,13 @@ impl Quotas {
     /// limit a model that the provider's list prices at nothing: OpenCode Go serves its
     /// free models past its limits.
     pub(crate) fn windows(&self, provider: &Arc<Provider>, model: &str) -> Vec<Window> {
-        let latest = (self.limits.get(&provider.name)).and_then(|limits| limits.get(|| fetch(provider.clone())).value);
-        let windows = self.current(&provider.name, latest.and_then(|(_, windows)| windows));
-        let windows = windows.unwrap_or_default();
+        let Some(quota) = self.quotas.get(&provider.name) else {
+            return Vec::new();
+        };
+        let latest = quota.limits.get(|| fetch(provider.clone())).value;
+        let windows = quota
+            .current(latest.and_then(|(_, windows)| windows))
+            .unwrap_or_default();
         let free = windows.iter().any(|window| window.holds.is_some()) && self.free(provider, model);
         let now = SystemTime::now();
         (windows.into_iter())
@@ -281,18 +270,17 @@ impl Quotas {
     /// Notes that the provider refused a request: for want of credit or for too many
     /// requests, a limit may be used up, so the limits are fetched again at the next look.
     pub(crate) fn refused(&self, provider: &str, error: &slopfarm_downstream::Error) {
-        if let (402 | 429, Some(limits)) = (error.status.as_u16(), self.limits.get(provider)) {
-            limits.outdate();
+        if let (402 | 429, Some(quota)) = (error.status.as_u16(), self.quotas.get(provider)) {
+            quota.limits.outdate();
         }
     }
 
     /// The limits of each provider that reports them, as last fetched, or whose credit
     /// slopfarm counts.
     pub(crate) fn latest(&self) -> impl Iterator<Item = (&Arc<Provider>, Vec<Window>)> {
-        (self.providers.iter()).filter_map(|provider| {
-            let limits = self.limits.get(&provider.name)?;
-            let windows = limits.latest().value.and_then(|(_, windows)| windows);
-            Some((provider, self.current(&provider.name, windows)?))
+        (self.quotas.values()).filter_map(|quota| {
+            let windows = quota.limits.latest().value.and_then(|(_, windows)| windows);
+            Some((&quota.provider, quota.current(windows)?))
         })
     }
 
@@ -305,14 +293,14 @@ impl Quotas {
     /// The points of the windows that slopfarm's requests used, of each plan whose windows
     /// slopfarm sizes.
     pub(crate) fn points(&self) -> impl Iterator<Item = (&Arc<str>, Vec<PlanPoints>)> {
-        (self.watched.iter()).map(|(provider, watched)| (provider, watched.points()))
+        (self.quotas.iter()).filter_map(|(provider, quota)| Some((provider, quota.watched.as_ref()?.points())))
     }
 
     /// Watches a request to a provider whose windows slopfarm sizes while the returned
     /// guard lives, which notes what the request cost. A USD at API price uses `share` of
     /// the plan.
     pub(crate) fn watch(&self, provider: &str, model: &str, share: f64) -> Option<Watching> {
-        let watched = self.watched.get(provider)?.clone();
+        let watched = self.quotas.get(provider)?.watched.clone()?;
         watched.begin();
         Some(Watching {
             watched,
@@ -325,17 +313,15 @@ impl Quotas {
     /// The limits of every provider that reports them, waiting for those that have
     /// none yet.
     async fn all(&self) -> Vec<ProviderQuota> {
-        let latest = join_all(self.providers.iter().filter_map(|provider| {
-            let limits = self.limits.get(&provider.name)?;
-            let fetch = || fetch(provider.clone());
-            Some(async move { (provider, limits.wait(fetch, WAIT).await) })
-        }))
+        let latest = join_all(
+            (self.quotas.values())
+                .map(|quota| async move { (quota, quota.limits.wait(|| fetch(quota.provider.clone()), WAIT).await) }),
+        )
         .await;
         let mut all = Vec::new();
-        for (provider, latest) in latest {
-            let value = latest
-                .value
-                .map(|(at, windows)| (at, self.current(&provider.name, windows)));
+        for (quota, latest) in latest {
+            let provider = &quota.provider;
+            let value = latest.value.map(|(at, windows)| (at, quota.current(windows)));
             let windows = match value {
                 Some((_, None)) => continue,
                 Some((at, Some(windows))) => Some((at, windows)),
@@ -357,12 +343,11 @@ impl Quotas {
                 pace: (windows.as_ref()).and_then(|(_, windows)| pace(provider, windows, SystemTime::now())),
                 windows,
                 models,
-                points: (self.watched.get(&provider.name)).map_or_else(Vec::new, |watched| watched.points()),
+                points: (quota.watched.as_ref()).map_or_else(Vec::new, |watched| watched.points()),
                 learned: (provider.learned_share()).map(|share| (share, *lock(&provider.learned))),
                 error: latest.error,
             });
         }
-        all.sort_by(|a, b| a.provider.cmp(&b.provider));
         all
     }
 }
