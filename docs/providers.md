@@ -1490,6 +1490,10 @@ sample. A read counts if at least half of the probe's own prompt came from the c
   the header raising gpt-6-astra from 16% to 60%
   ([goose #13609](https://github.com/aaif-goose/goose/issues/13609)). Explicit breakpoints
   get 400 on this backend ([codex #35300](https://github.com/openai/codex/issues/35300)).
+- Codex with `session-id`, from 2026-12-16 21:44 UTC: the same probe read 7,045 of 7,048
+  tokens from the second time on, on gpt-6.3-astra, gpt-6.2-sol and gpt-6.1-terra alike,
+  and an agent's first 20 requests to gpt-6.2-sol read 93% of their input from the cache,
+  where they had read 28% in the 6 hours before.
 
 ### Documented
 
