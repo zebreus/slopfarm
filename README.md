@@ -676,18 +676,16 @@ A request is expected to cost on each target its input at the price of cached in
 since requests go where their start is cached and read it from the provider's cache, and
 its answer at the price of output. The answer is expected to be as long as the model's
 answers to the routing model of the last 7 days in the journal, at any provider, together
-with an estimate that counts as 10 answers, so that a model with few answers counts
-mostly at the estimate. The estimate comes from Artificial Analysis: the cost per task of
-the Intelligence Index over the price of output that it assumes is how many tokens of
-output a task takes the model, whatever its price. That times how many tokens an answer
-takes per such token is the estimate; a model without a cost per task counts as the
-median one. The tokens per such token are the geometric mean of what each chat model's
-answers say, each model weighed as its answers count against its estimate, and of 0.001
-as one more model, so that a model used much does not decide it for all: models differ
-by ten times, from 0.0003 to 0.003 on slopfarm.de in December 2026. Decision models have
-none, and their estimate is the average answer of the decision models, 0 while the
-journal has none. Requests to other names, such as aliases, count for no routing model,
-as their answers may be cut short on purpose. The prices are those
+with a typical model's answer that counts as 10 answers, so that a model with few answers
+counts mostly as models answer. That is the geometric mean of each model's average answer
+at the endpoint, each model weighed as its answers count against the typical one, so that
+a model used much does not decide it for all; 0 while the journal has none. Artificial
+Analysis's cost per task does not tell how long answers are: most of it is input, read
+over the many turns of its agentic tasks, so over the price of output it says more about
+the model's prices than its answers. On slopfarm.de in December 2026, Codex's models
+answered 1.2 to 11 times longer than it said, and a typical answer was closer for most
+models. Requests to other names, such as aliases, count for no routing model, as their
+answers may be cut short on purpose. The prices are those
 that budgets count: the configured or published price, else the one in the provider's
 model list (OpenRouter's, OpenCode's and Entrim's, with cached input); else Artificial Analysis's,
 a guess that budgets never make; times the
@@ -843,7 +841,7 @@ candidate in the order for a request with the input of the latest (before the fi
 the start, the latest in the journal, as its provider counted it): the input it takes,
 the effort and benchmark of its best setting, its score there and the tokens it gets, its
 prices of cached input and output, how long its answers are expected to be, with how many
-answers and tokens per task that rests on, what the request is expected
+answers that rests on, what the request is expected
 to cost and on a plan the pace it counts at, the chance that a pick gets it, whether it
 can answer now, how many prompts it likely has cached that no later one went on from, and
 how many blobs of encrypted reasoning it wrote; and marks what each answers that most

@@ -238,12 +238,10 @@ pub struct CandidateRow {
     /// The most tokens of input it gets.
     pub context: u64,
     /// How many tokens its answers are expected to take: as its answers of the last 7 days
-    /// took, with its task tokens times what an answer takes per task token, as 10 answers.
+    /// took, with a typical model's answer as 10 answers.
     pub answer: f64,
     /// How many of its answers of the last 7 days that rests on.
     pub answers: u64,
-    /// How many tokens of output a task of Artificial Analysis's index takes it.
-    pub task_tokens: Option<f64>,
     /// What a request with the latest request's input is expected to count here, in USD.
     pub expected: Option<f64>,
     /// The pace of its plan, which routing counts that times; `None` off a plan.

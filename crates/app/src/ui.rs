@@ -509,7 +509,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores at least {floor} and that take {count(most)} tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
-                "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and its answer at the price of output (Answer): as long as the model's answers to the routing model of the last 7 days, at any provider, together with an estimate that counts as 10 answers. The estimate is the tokens of output that a task of the Intelligence Index takes the model, its cost per task over its price of output, times the tokens that answers take per such token: the geometric mean of what each model's answers to the routing model say, each weighed as its answers count against its estimate, and of 0.001 as one more model. A model without a cost per task counts as the median one. Decision models have no such estimate, and count at their average answer. "
+                "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and its answer at the price of output (Answer): as long as the model's answers to the routing model of the last 7 days, at any provider, together with a typical model's answer, which counts as 10 answers: the geometric mean of each model's average answer, each weighed as its answers count against the typical one. "
                 "On a plan, routing counts that times the plan's pace (Pace): of each window that limits the model, the share of its time that is left over the share of its allowance that is left, from 0.1 to 10; the longest window in full, the shorter ones to the power of 0.1. A model counts that pace to a power that grows with its price of uncached input, from 0.3 at 0.1 USD per million tokens to 1.3 at 1.50 USD, so that an allowance left unused goes to the plan's better, dearer models, and one that runs out is saved on its cheap ones. "
                 "A request that no model has a start of cached gets a pick: one at random of the models that can answer. "
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
@@ -600,7 +600,7 @@ fn Candidates(pool: PoolView) -> Element {
                             td { "{c.tier}" }
                             td { class: "num", {c.rates.map_or("–".into(), |(input, output)| format!("{} / {}", price(input), price(output)))} }
                             td { class: "num",
-                                title: "{c.answers} answers of the last 7 days; {c.task_tokens.map_or(\"no\".into(), |t| count(t.round() as u64))} tokens of output per task at Artificial Analysis",
+                                title: "{c.answers} answers of the last 7 days",
                                 {count(c.answer.round() as u64)}
                             }
                             td { class: "num", {c.expected.map_or("–".into(), usd)} }

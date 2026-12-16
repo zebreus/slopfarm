@@ -323,12 +323,11 @@ async fn a_used_up_account_leaves_the_other() {
         [
             // Half of each window is used and none of its time gone: a pace of 2.3, which
             // Kimi, at 2 USD a million tokens of input, counts at 2.95, MiniMax-M4, at 0.8, at
-            // 2.43. With answers as long as Artificial Analysis's cost per task says, 368
-            // and 561 tokens, MiniMax-M4's request so costs 1.41 times Kimi's, which scores
-            // as high: 0.5 doublings, which leave 0.8 for its value and 0.8 for its
-            // provider's frontier, so 0.64 to Kimi's 1.
-            ("go-2/kimi-k3.1-pro".into(), true, 61.0, 7),
-            ("go-2/minimax-m4".into(), true, 39.0, 21),
+            // 2.43. MiniMax-M4's input so costs 1.32 times Kimi's, which scores as high: 0.4
+            // doublings, which leave 0.86 for its value and 0.86 for its provider's
+            // frontier, so 0.75 to Kimi's 1.
+            ("go-2/kimi-k3.1-pro".into(), true, 57.0, 7),
+            ("go-2/minimax-m4".into(), true, 43.0, 21),
             // Until the end of 2098, then until the budget's day is over.
             ("go-1/kimi-k3.1-pro".into(), false, 0.0, 10),
             ("go-1/minimax-m4".into(), false, 0.0, 21),
