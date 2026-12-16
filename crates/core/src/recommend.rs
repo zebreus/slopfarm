@@ -11,7 +11,7 @@
 //! is expected to cost on it, as [`cost`](crate::cost) works it out, with 5 points of
 //! score worth twice the cost. The chance falls again with how far the model is from its
 //! provider's frontier of score and cost, and grows towards a preferred score if one is
-//! set, for chats alone so far.
+//! set.
 //! A model's best setting is the one that Artificial Analysis measured with the highest
 //! score, the cheaper of two, of those its provider can run. A model runs there, at the
 //! nearest effort its provider takes, unless the consumer asks for an effort: then at that

@@ -181,7 +181,7 @@ impl Judge {
 pub(crate) fn question(chat: &ChatRequest) -> String {
     let user = (chat.messages.iter().rev())
         .filter(|message| message.role == Role::User)
-        .find_map(|message| message.content.clone().map(Content::into_text))
+        .find_map(|message| message.content.as_ref().map(Content::text))
         .unwrap_or_default();
     tail(&user, CONTEXT).to_owned()
 }

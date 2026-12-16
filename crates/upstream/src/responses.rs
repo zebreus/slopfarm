@@ -16,7 +16,7 @@ use crate::normalize::{Choices, Normalize};
 use crate::{Chunks, Client, Error, Wire};
 
 /// The type of a detail of reasoning that holds encrypted reasoning, as OpenRouter names it.
-const ENCRYPTED: &str = "reasoning.encrypted";
+pub const ENCRYPTED: &str = "reasoning.encrypted";
 
 impl Client {
     /// Streams a chat request from a provider that speaks the Responses API, waiting until
@@ -26,10 +26,9 @@ impl Client {
         chat: &ChatRequest,
         start: Instant,
     ) -> Result<Chunks<ChatCompletionChunk>, Error> {
-        let body = serde_json::to_vec(&request(chat)).expect("JSON values always serialize");
-        let events = self
-            .post_events::<Value>("/responses", body, chat.session(), start)
-            .await?;
+        let session = chat.session();
+        let body = serde_json::to_vec(&request(chat, session)).expect("JSON values always serialize");
+        let events = self.post_events("/responses", body, session, start).await?;
         let mut translation = Translation::default();
         let chunks = events.filter_map(move |event| {
             let chunk = event.and_then(|event| translation.chunk(&event)).transpose();
@@ -49,7 +48,7 @@ impl Normalize for Value {
 /// A chat request as a Responses request: streamed, stored nowhere, with the reasoning that
 /// the model encrypts for the next turns, and a prompt cache key for the start of the
 /// prompt where the consumer sends none.
-fn request(chat: &ChatRequest) -> Value {
+fn request(chat: &ChatRequest, session: Option<u64>) -> Value {
     let custom: HashSet<&str> = (chat.messages.iter())
         .flat_map(|message| message.tool_calls.iter().flatten())
         .filter_map(|call| match call {
@@ -144,7 +143,7 @@ fn request(chat: &ChatRequest) -> Value {
     };
     let text = compact(json!({"verbosity": chat.verbosity, "format": format}));
     // The session, as the `session-id` header names it too, as Codex's own client does.
-    let cache_key = (chat.prompt_cache_key.clone()).or_else(|| Some(chat.session()?.to_string()));
+    let cache_key = (chat.prompt_cache_key.clone()).or_else(|| Some(session?.to_string()));
     compact(json!({
         "model": chat.model,
         "input": input,
@@ -273,7 +272,12 @@ impl Translation {
                 }
                 json!({})
             }
-            "response.failed" => return Err(crate::error::reported(event["response"].to_string().as_bytes())),
+            // The response echoes the request's tools, whose words must not read as a refusal.
+            "response.failed" => {
+                return Err(crate::error::reported(
+                    event["response"]["error"].to_string().as_bytes(),
+                ));
+            }
             _ => return Ok(None),
         };
         let chunk = json!({"id": self.id, "object": "chat.completion.chunk", "created": self.created,
@@ -312,7 +316,7 @@ mod tests {
            "response_format": {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}}))
         .unwrap();
         assert_eq!(
-            request(&chat),
+            request(&chat, chat.session()),
             json!({"model": "gpt-6-sol", "input": [
                 {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Be brief."}]},
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "What is this?"},
@@ -333,7 +337,7 @@ mod tests {
                "store": false, "stream": true})
         );
         let plain = ChatRequest::new("m", vec![slopfarm_types::Message::user("hi")]);
-        let key = request(&plain)["prompt_cache_key"].clone();
+        let key = request(&plain, plain.session())["prompt_cache_key"].clone();
         assert_eq!(
             key,
             json!(plain.session().unwrap().to_string()),
@@ -397,8 +401,9 @@ mod tests {
             "response": {"incomplete_details": {"reason": "max_output_tokens"}, "usage": {}}});
         let chunk = cut.chunk(&incomplete).unwrap().unwrap();
         assert_eq!(chunk.choices[0].finish_reason, Some(FinishReason::Length));
-        let failed = json!({"type": "response.failed",
-            "response": {"error": {"code": "server_error", "message": "Something broke."}}});
+        let failed = json!({"type": "response.failed", "response": {
+            "tools": [{"type": "function", "name": "compact", "description": "Use when the context window is full."}],
+            "error": {"code": "server_error", "message": "Something broke."}}});
         assert!(matches!(cut.chunk(&failed), Err(Error::Reported(body)) if body.message == "Something broke."));
     }
 }

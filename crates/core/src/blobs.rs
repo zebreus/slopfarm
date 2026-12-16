@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use ring::digest::{SHA256, digest};
 use slopfarm_types::{ChatRequest, Extra, Value};
+use slopfarm_upstream::ENCRYPTED;
 
 use crate::journal::Store;
 use crate::lock;
@@ -110,8 +111,6 @@ pub(crate) fn estimate(size: usize) -> u64 {
 }
 
 const DETAILS: &str = "reasoning_details";
-/// The type of a detail of reasoning that holds a blob.
-pub(crate) const ENCRYPTED: &str = "reasoning.encrypted";
 
 fn details(extra: &Extra) -> impl Iterator<Item = &Value> {
     extra.get(DETAILS).and_then(Value::as_array).into_iter().flatten()

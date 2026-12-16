@@ -67,6 +67,15 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// How much of the end of a streamed text could be the start of one of the strings, which
+/// the stream holds back until it knows.
+fn held_back<'a>(text: &str, strings: impl IntoIterator<Item = &'a str>) -> usize {
+    (strings.into_iter())
+        .flat_map(|s| (1..s.len()).filter(move |&n| s.is_char_boundary(n) && text.ends_with(&s[..n])))
+        .max()
+        .unwrap_or(0)
+}
+
 /// A new, empty directory for a test.
 #[cfg(test)]
 fn temp_dir() -> std::path::PathBuf {

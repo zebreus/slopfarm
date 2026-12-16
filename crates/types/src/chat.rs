@@ -223,7 +223,7 @@ impl From<Message> for Delta {
         Self {
             role: Some(message.role),
             name: message.name,
-            content: message.content.map(Content::into_text),
+            content: message.content.as_ref().map(Content::text),
             refusal: message.refusal,
             tool_calls,
             audio: message.audio.map(|audio| AudioDelta {
@@ -315,7 +315,7 @@ impl Message {
                 )
             })
         {
-            self.content = self.content.take().map(|content| Content::Text(content.into_text()));
+            self.content = self.content.as_ref().map(|content| Content::Text(content.text()));
         }
     }
 }
@@ -330,13 +330,12 @@ pub enum Content {
 
 impl Content {
     /// The text, with the text parts joined.
-    pub fn into_text(self) -> String {
+    pub fn text(&self) -> String {
         match self {
-            Self::Text(text) => text,
-            Self::Parts(parts) => parts
-                .into_iter()
+            Self::Text(text) => text.clone(),
+            Self::Parts(parts) => (parts.iter())
                 .filter_map(|part| match part {
-                    ContentPart::Text { text, .. } => Some(text),
+                    ContentPart::Text { text, .. } => Some(text.as_str()),
                     _ => None,
                 })
                 .collect(),

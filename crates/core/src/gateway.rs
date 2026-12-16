@@ -272,11 +272,6 @@ impl Gateway {
     pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, StartError> {
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
-            if provider.dialect().signs_in() && (provider.api_key_file.is_some() || !provider.secret_headers.is_empty())
-            {
-                let message = format!("provider {name} signs in on the dashboard and takes no key files");
-                return Err(ConfigError::Invalid(message).into());
-            }
             let base = base_client(name, provider)?;
             tracing::debug!(provider = name, dialect = ?provider.dialect(), lacks = ?base.capabilities().lacks().collect::<Vec<_>>(), "provider");
             // The key file first, then the files of the secret headers, in this order.
@@ -540,6 +535,9 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
         .is_some_and(|price| !(price > 0.0 && price.is_finite()))
     {
         return Err(invalid("a plan price is not a number over 0".into()));
+    }
+    if provider.dialect().signs_in() && (provider.api_key_file.is_some() || !provider.secret_headers.is_empty()) {
+        return Err(invalid("signs in on the dashboard and takes no key files".into()));
     }
     if provider.plan && provider.plan_price.is_none() && !provider.dialect().plan_shares().is_empty() {
         return Err(invalid(
@@ -1088,7 +1086,7 @@ impl Gateway {
         // What the consumer sent, before routing changes it: what a provider has cached of
         // the prompt depends on the request as it came.
         let sent = serde_json::to_value(&request).expect("wire types always serialize");
-        let (starts, tokens) = (prefixes::starts(&sent, &self.blobs), tokens::count(&sent, &self.blobs));
+        let starts = prefixes::starts(&sent, &self.blobs);
         // A request within another was let in with it, and the budgets of the other's client
         // and model count what it costs.
         let (nested, client, counted) = match &within {
@@ -1130,6 +1128,7 @@ impl Gateway {
                     let asked = request.chat().and_then(take_reasoning);
                     let budgeted = self.budgeted(client.as_deref());
                     let effort = asked.clone().flatten();
+                    let tokens = tokens::count(&sent, &self.blobs);
                     let (targets, route, uncensored) =
                         router.route(&request, stream, tokens, &starts, effort, budgeted)?;
                     ticket.route(route);
@@ -1868,6 +1867,10 @@ mod tests {
             ("[aliases]\n\"internal/x\" = \"nowhere/m\"", "slopfarm's own"),
             ("[aliases]\n\"slopfarm/x\" = \"nowhere/m\"", "slopfarm's own"),
             ("[providers.x]\nbase_url = \"nope\"", "provider x"),
+            (
+                "[providers.codex]\nbase_url = \"https://chatgpt.com/backend-api/codex\"\napi_key_file = \"/k\"",
+                "signs in on the dashboard",
+            ),
             ("[aliases]\na = \"nope/x\"", "alias a"),
             (
                 "[providers.x]\nbase_url = \"http://x\"\n[aliases]\na = \"x/*\"",

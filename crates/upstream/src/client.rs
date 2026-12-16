@@ -14,7 +14,6 @@ use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use ipnet::IpNet;
-use serde::de::DeserializeOwned;
 use slopfarm_types::{ModelList, Streamed};
 use tokio::time::Instant;
 
@@ -426,8 +425,7 @@ impl Client {
     async fn post<E: Wire>(&self, request: &E) -> Result<(Response<Incoming>, Track), Error> {
         let spelled = request.spell(self.dialect);
         let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).expect("wire types always serialize");
-        let session = (self.dialect.session_header()).and_then(|name| Some((name, request.session()?)));
-        self.post_body(E::PATH, body, session).await
+        self.post_body(E::PATH, body, request.session()).await
     }
 
     /// Posts a body to a path below the base URL, on the tape if there is one; the answer
@@ -436,7 +434,7 @@ impl Client {
         &self,
         path: &str,
         body: Vec<u8>,
-        session: Option<(HeaderName, u64)>,
+        session: Option<u64>,
     ) -> Result<(Response<Incoming>, Track), Error> {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
@@ -446,17 +444,13 @@ impl Client {
 
     /// Posts a body to a path below the base URL and streams the events of the answer,
     /// whose first may take until `start`.
-    pub(crate) async fn post_events<T>(
+    pub(crate) async fn post_events(
         &self,
         path: &str,
         body: Vec<u8>,
         session: Option<u64>,
         start: Instant,
-    ) -> Result<Chunks<T>, Error>
-    where
-        T: DeserializeOwned + Normalize + Unpin + Send + 'static,
-    {
-        let session = self.dialect.session_header().zip(session);
+    ) -> Result<Chunks<serde_json::Value>, Error> {
         let (response, track) = self.post_body(path, body, session).await?;
         Ok(Box::pin(EventStream::new(
             response.into_body(),
@@ -476,7 +470,7 @@ impl Client {
         method: Method,
         url: &str,
         body: Full<Bytes>,
-        session: Option<(HeaderName, u64)>,
+        session: Option<u64>,
         track: &Track,
     ) -> Result<Response<Incoming>, Error> {
         let mut request = Request::new(body);
@@ -495,7 +489,8 @@ impl Client {
             }
             headers.insert(name, value);
         }
-        if let Some((name, session)) = session {
+        // For providers that keep a session's requests where its prompt cache is.
+        if let Some((name, session)) = self.dialect.session_header().zip(session) {
             headers.insert(name, HeaderValue::from(session));
         }
 

@@ -128,7 +128,7 @@ impl Searcher {
 /// The text of the last user message, on one line: what a web search looks for.
 fn question(request: &ChatRequest) -> Option<String> {
     let message = request.messages.iter().rev().find(|m| m.role == Role::User)?;
-    let text = message.content.clone()?.into_text();
+    let text = message.content.as_ref()?.text();
     let words: Vec<&str> = text.split_whitespace().collect();
     (!words.is_empty()).then(|| words.join(" "))
 }
@@ -220,7 +220,7 @@ mod tests {
         request.messages.pop();
         add(&mut request, "found".into());
         assert_eq!(
-            request.messages[1].content.clone().unwrap().into_text(),
+            request.messages[1].content.as_ref().unwrap().text(),
             " What is\nnew? \n\nfound"
         );
         request.messages.push(Message::new(Role::Tool, "none"));

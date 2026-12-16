@@ -20,6 +20,7 @@ use slopfarm_types::{
 };
 use slopfarm_upstream::{Capabilities, Chunks, Feature, Normalize, Wire};
 
+use crate::held_back;
 use crate::trace::Settings;
 
 /// A request that the gateway can adapt to providers: chat and text completions.
@@ -506,15 +507,6 @@ fn earliest(text: &str, stops: &[String]) -> Option<usize> {
     stops.iter().filter_map(|stop| text.find(stop.as_str())).min()
 }
 
-/// How much of the end of the text could be the start of a stop sequence.
-fn held_back(text: &str, stops: &[String]) -> usize {
-    stops
-        .iter()
-        .flat_map(|stop| (1..stop.len()).filter(move |&n| stop.is_char_boundary(n) && text.ends_with(&stop[..n])))
-        .max()
-        .unwrap_or(0)
-}
-
 /// Stop sequences in a stream, which may span chunks.
 #[derive(Debug, Default)]
 struct Stops {
@@ -543,7 +535,7 @@ impl Stops {
             return;
         }
         if finish.is_none() {
-            let keep = held_back(&all, &self.stops);
+            let keep = held_back(&all, self.stops.iter().map(String::as_str));
             *held = all.split_off(all.len() - keep);
         }
         *text = all;

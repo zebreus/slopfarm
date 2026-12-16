@@ -8,8 +8,9 @@ use std::hash::{DefaultHasher, Hasher};
 use std::sync::{LazyLock, Mutex};
 
 use slopfarm_types::{CompletionTokensDetails, PromptTokensDetails, Usage, Value};
+use slopfarm_upstream::ENCRYPTED;
 
-use crate::blobs::{self, Blobs};
+use crate::blobs::Blobs;
 use crate::lock;
 
 /// What an image, audio, video or file part counts as, in tokens, and an image of a
@@ -36,7 +37,7 @@ pub(crate) fn count(value: &Value, blobs: &Blobs) -> u64 {
         Value::Array(items) => items.iter().map(|item| count(item, blobs)).sum(),
         Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
             Some("image_url" | "input_audio" | "video_url" | "file" | "image") => MEDIA_TOKENS,
-            Some(blobs::ENCRYPTED) => fields
+            Some(ENCRYPTED) => fields
                 .get("data")
                 .and_then(Value::as_str)
                 .map_or(0, |data| blobs.tokens(data)),

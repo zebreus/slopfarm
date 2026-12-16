@@ -1,6 +1,6 @@
 //! Benchmarks from [Artificial Analysis](https://artificialanalysis.ai/), which asks for
-//! attribution wherever they are shown: each model's Intelligence Index, and the cost and
-//! time of one task of the index (time only with a Pro key).
+//! attribution wherever they are shown: each model's Intelligence Index, the cost and
+//! time of one task of the index (time only with a Pro key), and the prices it assumes.
 //!
 //! The list is fetched when someone asks for it, at most every 10 minutes and no more
 //! often than the daily quota allows with a fifth to spare, also across restarts. The

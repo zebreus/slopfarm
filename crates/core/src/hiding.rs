@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use slopfarm_types::TEXT_FIELDS;
 use slopfarm_upstream::Chunks;
 
+use crate::held_back;
 use crate::journal::{Store, all, first, millis, time};
 use crate::secret::random_hex;
 
@@ -894,17 +895,7 @@ impl Hidden {
             .filter_map(|placeholder| text.rfind(placeholder.as_str()).map(|at| at + placeholder.len()))
             .max()
             .unwrap_or(0);
-        let mut cut = text.len();
-        for placeholder in self.0.keys() {
-            let begun = (1..placeholder.len().min(text.len() - whole + 1))
-                .rev()
-                .filter(|&len| placeholder.is_char_boundary(len))
-                .find(|&len| text.ends_with(&placeholder[..len]));
-            if let Some(len) = begun {
-                cut = cut.min(text.len() - len);
-            }
-        }
-        cut
+        text.len() - held_back(&text[whole..], self.0.keys().map(String::as_str))
     }
 }
 

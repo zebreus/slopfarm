@@ -5,8 +5,9 @@
 //! price, at the model's share of a plan. Routing compares what a request is expected to
 //! cost on each candidate, as budgets would count it: its input at the price of cached
 //! input, since requests go where their start is cached, and an answer as long as the
-//! model's answers on average, at the price of output; at Artificial Analysis's price where
-//! slopfarm knows none, a guess that budgets never make; on a plan, times the plan's pace.
+//! routing model expects of the model, at the price of output; at Artificial Analysis's
+//! price where slopfarm knows none, a guess that budgets never make; on a plan, times the
+//! plan's pace.
 //!
 //! A plan's pace is how fast its windows are used for how fast they pass: of each window
 //! that limits the model, the share of its time that is left over the share of its

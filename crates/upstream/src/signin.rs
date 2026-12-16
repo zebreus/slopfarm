@@ -150,11 +150,10 @@ impl Web {
                 .post(&format!("{issuer}/oauth/token"), JSON, body.to_string())
                 .await?,
         )?;
-        let old = tokens.clone();
         Ok(Tokens {
-            id_token: new.id_token.or(old.id_token),
-            access_token: new.access_token.unwrap_or(old.access_token),
-            refresh_token: new.refresh_token.unwrap_or(old.refresh_token),
+            id_token: new.id_token.or_else(|| tokens.id_token.clone()),
+            access_token: new.access_token.unwrap_or_else(|| tokens.access_token.clone()),
+            refresh_token: new.refresh_token.unwrap_or_else(|| tokens.refresh_token.clone()),
         })
     }
 }

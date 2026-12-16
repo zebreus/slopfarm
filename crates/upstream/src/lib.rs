@@ -42,6 +42,7 @@ pub use normalize::Normalize;
 pub use offer::{Offer, Uncensored};
 pub use price::Price;
 pub use quota::Window;
+pub use responses::ENCRYPTED;
 pub use search::{Found, Page, Search};
 pub use signin::{Device, ISSUER, Tokens};
 pub use stream::Chunks;
