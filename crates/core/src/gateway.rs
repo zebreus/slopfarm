@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -36,12 +36,12 @@ use crate::lists::Lists;
 use crate::meter::{Asked, Metered, Ticket, Within};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
-use crate::quota::{Limits, Quotas};
+use crate::quota::{Learned, Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
 use crate::signin::SignIns;
-use crate::tokens;
+use crate::{lock, tokens};
 
 /// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
 /// a copy of the request for each choice, all at once.
@@ -102,6 +102,8 @@ pub(crate) struct Provider {
     pub(crate) plan: bool,
     /// What its plan costs a month, if configured.
     pub(crate) plan_price: Option<f64>,
+    /// What slopfarm's requests used of its plan, where slopfarm learns the plan's share.
+    pub(crate) learned: Mutex<Learned>,
     pub(crate) client: Watched<slopfarm_upstream::Client>,
     /// What all its models answer that most models refuse, as configured.
     pub(crate) uncensored: Vec<Uncensored>,
@@ -110,6 +112,17 @@ pub(crate) struct Provider {
 }
 
 impl Provider {
+    /// What its plan costs a month where slopfarm learns what a USD at API price uses of
+    /// it: with a `plan_price`, of a dialect that knows no shares of plans, such as Codex.
+    pub(crate) fn learning(&self) -> Option<f64> {
+        self.plan_price.filter(|_| self.dialect.plan_shares().is_empty())
+    }
+
+    /// What a USD at API price uses of its plan, in USD of it, where slopfarm learns it.
+    pub(crate) fn learned_share(&self) -> Option<f64> {
+        Some(lock(&self.learned).share(self.learning()?))
+    }
+
     /// What its model list says about a model, with what the configuration says of it:
     /// what it lacks besides, the context it takes, and what it answers that most models
     /// refuse.
@@ -295,6 +308,7 @@ impl Gateway {
                     multiplier: provider.cost_multiplier,
                     plan: provider.on_plan(),
                     plan_price: provider.plan_price,
+                    learned: Mutex::default(),
                     client,
                     uncensored: provider.uncensored.clone(),
                     models: provider.models.clone(),
@@ -311,8 +325,12 @@ impl Gateway {
         let prices = Prices::new(config.prices.clone(), providers.values(), store.clone()).await;
         let fetch = |client: Arc<Client>| Box::pin(async move { client.models().await.map(|list| list.data) }) as _;
         let models = Arc::new(Lists::new("model_lists", fetch, providers.values(), store.clone()).await);
-        let quotas = Arc::new(Quotas::new(providers.values().cloned().collect(), models.clone()));
-        quotas.load(&store).await?;
+        let quotas = Arc::new(Quotas::new(
+            providers.values().cloned().collect(),
+            models.clone(),
+            store.clone(),
+        ));
+        quotas.load().await?;
         let cooldowns = Arc::<Cooldowns>::default();
         let lives = (config.providers.iter())
             .flat_map(|(name, provider)| provider.models.iter().map(move |(model, m)| (name, model, m)))
@@ -1224,7 +1242,8 @@ impl Gateway {
             };
             request.model_mut().clone_from(&upstream_model);
             let start = |ticket: &mut Ticket| {
-                let watching = self.quotas.watch(&provider.name, &upstream_model);
+                let share = pricing.share.unwrap_or(1.0);
+                let watching = self.quotas.watch(&provider.name, &upstream_model, share);
                 ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching)
             };
             let error = match E::attempt(self, provider, &capabilities, &mut request, stream, &mut ticket, start).await

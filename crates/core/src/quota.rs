@@ -1,12 +1,13 @@
 //! The usage limits that providers report for their keys. The gateway skips a provider
 //! whose limit for a model is used up, and the dashboard shows the limits, with the pace
 //! of each plan. They are fetched again once they are a minute old, and after a provider
-//! refused a request. Where a plan publishes no allowance, such as MiniMax's, slopfarm
-//! sizes its windows from the plan's price, and reads them before and after its own
-//! requests, to compare the points that the requests used with those that the models'
-//! shares of the plan expect. Where a provider reports what each search costs but not
-//! what is left of its credit, such as Exa, slopfarm counts what it spent this month,
-//! also across restarts.
+//! refused a request. Where a plan publishes no allowance, such as MiniMax's and Codex's,
+//! slopfarm sizes its windows from the plan's price, and reads them before and after its
+//! own requests, to compare the points that the requests used with those that the models'
+//! shares of the plan expect. Where slopfarm knows no shares, as of Codex, it learns one
+//! from these points, also across restarts. Where a provider reports what each search
+//! costs but not what is left of its credit, such as Exa, slopfarm counts what it spent
+//! this month, also across restarts.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -21,7 +22,7 @@ use crate::cache::{Cache, Fetch, WAIT};
 use crate::cooldown::{Cooldown, Cooldowns};
 use crate::cost;
 use crate::gateway::Provider;
-use crate::journal::Store;
+use crate::journal::{Store, all};
 use crate::lists::Lists;
 use crate::lock;
 
@@ -30,6 +31,10 @@ const CURRENT: Duration = Duration::from_secs(60);
 /// How long after a request its provider's windows show it: MiniMax took 0.2 s (seen
 /// live on 2026-12-09).
 const BOOKED: Duration = Duration::from_millis(500);
+/// What a learned share counts as used before slopfarm saw any use, in months of the plan,
+/// at API prices: so the share begins at 1 and moves to what the windows show as they
+/// show more.
+const PRIOR: f64 = 0.01;
 
 /// The providers, the latest limits of each, by name, the model lists that state the
 /// models' shares of a plan, and the plans whose windows slopfarm sizes, watched.
@@ -41,6 +46,7 @@ pub(crate) struct Quotas {
     watched: HashMap<Arc<str>, Arc<Watched>>,
     /// What slopfarm spent with each provider this month, for the credits that it counts.
     spent: HashMap<Arc<str>, Spent>,
+    store: Store,
 }
 
 /// What slopfarm spent with a provider in the month of its credit, by the costs that its
@@ -94,6 +100,9 @@ pub struct ProviderQuota {
     /// The points of the windows that slopfarm's requests used, by window and model, where
     /// slopfarm sizes the windows.
     pub points: Vec<PlanPoints>,
+    /// Where slopfarm learns what a USD at API price uses of the plan: that share, in USD of
+    /// the plan, and what it learned it from.
+    pub learned: Option<(f64, Learned)>,
     /// The pace of the provider's plan, which routing counts the plan's prices times, to a
     /// power that grows with each model's price; `None` off a plan and before a fetch
     /// succeeded.
@@ -116,6 +125,23 @@ pub struct PlanPoints {
     pub expected: f64,
 }
 
+/// What slopfarm's requests used of a plan whose share it learns, as the plan's windows
+/// went down while they ran, and what they cost at API prices.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Learned {
+    /// In months of the plan.
+    pub months: f64,
+    /// In USD.
+    pub usd: f64,
+}
+
+impl Learned {
+    /// What a USD at API price uses of a plan that costs `price` a month, in USD of it.
+    pub(crate) fn share(&self, price: f64) -> f64 {
+        (self.months + PRIOR) * price / (self.usd + PRIOR * price)
+    }
+}
+
 /// What the limits of a key leave of a model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelLeft {
@@ -127,7 +153,7 @@ pub struct ModelLeft {
 }
 
 impl Quotas {
-    pub(crate) fn new(providers: Vec<Arc<Provider>>, models: Arc<Lists<Vec<Model>>>) -> Self {
+    pub(crate) fn new(providers: Vec<Arc<Provider>>, models: Arc<Lists<Vec<Model>>>, store: Store) -> Self {
         let (mut limits, mut watched, mut spent) = (HashMap::new(), HashMap::new(), HashMap::new());
         for provider in &providers {
             limits.insert(provider.name.clone(), Cache::new(None, UNIX_EPOCH));
@@ -139,13 +165,14 @@ impl Quotas {
                     month,
                 },
             );
-            if provider.plan_price.is_some() && !provider.dialect.plan_shares().is_empty() {
+            if provider.plan_price.is_some() {
                 let watch = Mutex::default();
                 watched.insert(
                     provider.name.clone(),
                     Arc::new(Watched {
                         provider: provider.clone(),
                         watch,
+                        store: store.clone(),
                     }),
                 );
             }
@@ -156,16 +183,22 @@ impl Quotas {
             models,
             watched,
             spent,
+            store,
         }
     }
 
-    /// Counts what the providers' searches cost this month, as the journal holds it.
-    pub(crate) async fn load(&self, store: &Store) -> Result<(), turso::Error> {
+    /// Counts what the providers' searches cost this month, as the journal holds it, and
+    /// takes what the plans whose shares slopfarm learns were used.
+    pub(crate) async fn load(&self) -> Result<(), turso::Error> {
         let now = SystemTime::now();
         for (provider, spent) in &self.spent {
             if let Some(since) = spent.start(now) {
-                spent.add(now, store.search_cost(provider, since).await?);
+                spent.add(now, self.store.search_cost(provider, since).await?);
             }
+        }
+        let used = self.store.plan_use().await?;
+        for provider in &self.providers {
+            *lock(&provider.learned) = used.get(&*provider.name).copied().unwrap_or_default();
         }
         Ok(())
     }
@@ -275,13 +308,15 @@ impl Quotas {
     }
 
     /// Watches a request to a provider whose windows slopfarm sizes while the returned
-    /// guard lives, which notes what the request cost.
-    pub(crate) fn watch(&self, provider: &str, model: &str) -> Option<Watching> {
+    /// guard lives, which notes what the request cost. A USD at API price uses `share` of
+    /// the plan.
+    pub(crate) fn watch(&self, provider: &str, model: &str, share: f64) -> Option<Watching> {
         let watched = self.watched.get(provider)?.clone();
         watched.begin();
         Some(Watching {
             watched,
             model: model.to_owned(),
+            share,
             usd: 0.0,
         })
     }
@@ -322,6 +357,10 @@ impl Quotas {
                 windows,
                 models,
                 points: (self.watched.get(&provider.name)).map_or_else(Vec::new, |watched| watched.points()),
+                learned: (provider.learning()).map(|price| {
+                    let learned = *lock(&provider.learned);
+                    (learned.share(price), learned)
+                }),
                 error: latest.error,
             });
         }
@@ -353,12 +392,13 @@ fn pace(provider: &Provider, windows: &[Window], now: SystemTime) -> Option<f64>
 }
 
 /// What a provider's windows leave of each model whose share of the plan the model list
-/// states or the dialect knows, at its API price: of the windows that limit the model and
-/// say what they hold, the one that leaves the least.
+/// states, the dialect knows or slopfarm learns, at its API price: of the windows that
+/// limit the model and say what they hold, the one that leaves the least.
 fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelLeft> {
+    let learned = provider.learned_share();
     let listed = models.iter().filter_map(|model| {
         let offer = provider.dialect.offer(model);
-        Some((offer.model, offer.plan_share?))
+        Some((offer.model, offer.plan_share.or(learned)?))
     });
     let known = (provider.dialect.plan_shares().iter()).map(|(model, share)| ((*model).to_owned(), *share));
     let mut left: Vec<_> = (listed.chain(known))
@@ -383,12 +423,14 @@ fn left(provider: &Provider, windows: &[Window], models: &[Model]) -> Vec<ModelL
 
 /// A plan whose windows slopfarm sizes, watched around slopfarm's own requests: a period
 /// in which requests run begins with a read of the windows and ends with another, and
-/// their difference is compared with what the requests were expected to use. Requests
-/// elsewhere with the same key count only while slopfarm's requests run.
+/// their difference is compared with what the requests were expected to use, and learned
+/// from where slopfarm learns the plan's share. Requests elsewhere with the same key
+/// count only while slopfarm's requests run.
 #[derive(Debug)]
 struct Watched {
     provider: Arc<Provider>,
     watch: Mutex<Watch>,
+    store: Store,
 }
 
 #[derive(Debug, Default)]
@@ -404,8 +446,9 @@ struct Watch {
     /// The windows when the period began; `None` while unread, if the read failed, and if it
     /// came after a request had ended.
     before: Option<Vec<Window>>,
-    /// What the period's requests used of the plan, in USD of the plan, by model.
-    spent: BTreeMap<String, f64>,
+    /// What the period's requests used of the plan, in USD of the plan, and what they cost
+    /// at API prices, by model.
+    spent: BTreeMap<String, (f64, f64)>,
     /// The points seen and expected since slopfarm started, by window and model.
     points: BTreeMap<(String, String), (f64, f64)>,
 }
@@ -415,13 +458,15 @@ struct Watch {
 pub(crate) struct Watching {
     watched: Arc<Watched>,
     model: String,
-    /// What the request used of the plan, in USD of the plan.
+    /// What a USD at API price uses of the plan.
+    share: f64,
+    /// What the request cost at API prices, in USD.
     pub(crate) usd: f64,
 }
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        self.watched.end(&self.model, self.usd);
+        self.watched.end(&self.model, (self.usd * self.share, self.usd));
     }
 }
 
@@ -449,9 +494,10 @@ impl Watched {
         });
     }
 
-    fn end(self: &Arc<Self>, model: &str, usd: f64) {
+    fn end(self: &Arc<Self>, model: &str, (plan, usd): (f64, f64)) {
         let mut watch = lock(&self.watch);
-        *watch.spent.entry(model.to_owned()).or_default() += usd;
+        let spent = watch.spent.entry(model.to_owned()).or_default();
+        *spent = (spent.0 + plan, spent.1 + usd);
         watch.busy -= 1;
         watch.version += 1;
         if watch.busy > 0 {
@@ -472,11 +518,24 @@ impl Watched {
             let Ok(Some(after)) = read(&watched.provider).await else {
                 return;
             };
-            let points = compare(&before, &after, &spent);
-            let mut watch = lock(&watched.watch);
-            for (key, (seen, expected)) in points {
-                let total = watch.points.entry(key).or_default();
-                *total = (total.0 + seen, total.1 + expected);
+            let (points, (plan, usd)) = compare(&before, &after, &spent);
+            {
+                let mut watch = lock(&watched.watch);
+                for (key, (seen, expected)) in points {
+                    let total = watch.points.entry(key).or_default();
+                    *total = (total.0 + seen, total.1 + expected);
+                }
+            }
+            let provider = &watched.provider;
+            if let Some(price) = provider.learning().filter(|_| usd > 0.0) {
+                let learned = {
+                    let mut learned = lock(&provider.learned);
+                    (learned.months, learned.usd) = (learned.months + plan / price, learned.usd + usd);
+                    *learned
+                };
+                if let Err(error) = watched.store.use_plan(&provider.name, learned).await {
+                    tracing::warn!(%error, provider = &*provider.name, "cannot keep what the plan was used");
+                }
             }
         });
     }
@@ -495,13 +554,17 @@ impl Watched {
     }
 }
 
+/// The points seen and expected, by window and model.
+type Points = Vec<((String, String), (f64, f64))>;
+
 /// The points that each window went down by between two reads, and those that the
 /// requests that ran in between were expected to use: what they used of the plan as
-/// budgets estimate it, by window and model. A window's
-/// points go to the models that it limits, by what each was expected to use. A window that
-/// began anew in between, or that none of them was expected to use, counts nothing.
-fn compare(before: &[Window], after: &[Window], spent: &BTreeMap<String, f64>) -> Vec<((String, String), (f64, f64))> {
-    let mut points = Vec::new();
+/// budgets estimate it, by window and model. A window's points go to the models that it
+/// limits, by what each was expected to use. A window that began anew in between, or that
+/// none of them was expected to use, counts nothing. With them, what the windows went down
+/// by in USD of the plan, and what the requests that they limit cost at API prices.
+fn compare(before: &[Window], after: &[Window], spent: &BTreeMap<String, (f64, f64)>) -> (Points, (f64, f64)) {
+    let (mut points, mut used) = (Vec::new(), (0.0, 0.0));
     for window in after {
         let earlier = before
             .iter()
@@ -510,14 +573,18 @@ fn compare(before: &[Window], after: &[Window], spent: &BTreeMap<String, f64>) -
             continue;
         };
         let seen = ((window.used - earlier.used) * 100.0).round().max(0.0);
-        let expected: Vec<_> = (spent.iter())
-            .filter(|(model, _)| window.limits(model))
-            .map(|(model, usd)| (model, usd / holds * 100.0))
+        let limited = || spent.iter().filter(|(model, _)| window.limits(model));
+        let expected: Vec<_> = limited()
+            .map(|(model, (plan, _))| (model, plan / holds * 100.0))
             .collect();
         let total: f64 = expected.iter().map(|(_, points)| points).sum();
         if total == 0.0 {
             continue;
         }
+        used = (
+            used.0 + seen / 100.0 * holds,
+            used.1 + limited().map(|(_, (_, usd))| usd).sum::<f64>(),
+        );
         for (model, expected) in expected {
             points.push((
                 (window.name.clone(), model.clone()),
@@ -525,7 +592,26 @@ fn compare(before: &[Window], after: &[Window], spent: &BTreeMap<String, f64>) -
             ));
         }
     }
-    points
+    (points, used)
+}
+
+impl Store {
+    /// Keeps what a plan whose share slopfarm learns was used, in place of what it kept before.
+    async fn use_plan(&self, provider: &str, used: Learned) -> Result<(), turso::Error> {
+        let sql = "INSERT OR REPLACE INTO plan_use (provider, months, usd) VALUES (?1, ?2, ?3)";
+        self.connect()?.execute(sql, (provider, used.months, used.usd)).await?;
+        Ok(())
+    }
+
+    /// What the plans whose shares slopfarm learns were used, by provider.
+    async fn plan_use(&self) -> Result<HashMap<String, Learned>, turso::Error> {
+        let used = |row: &turso::Row| {
+            let (months, usd) = (row.get(1)?, row.get(2)?);
+            Ok((row.get(0)?, Learned { months, usd }))
+        };
+        let sql = "SELECT provider, months, usd FROM plan_use";
+        Ok(all(&self.connect()?, sql, (), used).await?.into_iter().collect())
+    }
 }
 
 /// Runs a task in the background, if a runtime runs.

@@ -89,6 +89,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # allowance, such as MiniMax; it puts the provider on a plan. A request counts at the
 # share of the plan that its model took when seen live, and the plan's windows hold their
 # share of this price. The dashboard compares both with what slopfarm's requests used.
+# Of Codex, whose shares are not known, the longest window holds its part of the price,
+# and slopfarm learns one share from what the window shows its requests used.
 # plan_price = 55
 # The routing models that may pick the provider's models (see [artificial_analysis]);
 # [] keeps it out, such as a provider paid by use that only aliases should reach.
@@ -140,13 +142,15 @@ base_url = "http://127.0.0.1:11434/v1"
 # Codex serves the models of a ChatGPT plan, such as Pro, to the account that signs in
 # on the dashboard: by a code to enter at OpenAI, or with the Codex CLI's
 # ~/.codex/auth.json, which slopfarm refreshes at once; then delete the CLI's file,
-# without `codex logout`, which revokes the tokens. It takes no key file: the database keeps the sign-in, and slopfarm refreshes it
-# a day before the access token expires. Only send your own requests: OpenAI's terms
-# forbid sharing an account. slopfarm counts the requests at OpenAI's API prices and
-# skips Codex once a window of the plan is used up, before the plan's credits would pay.
+# without `codex logout`, which revokes the tokens. It takes no key file: the database
+# keeps the sign-in, and slopfarm refreshes it a day before the access token expires.
+# Only send your own requests: OpenAI's terms forbid sharing an account. slopfarm counts
+# the requests at OpenAI's API prices times the share of the plan that it learns from the
+# plan's windows, and skips Codex once a window of the plan is used up, before the plan's
+# credits would pay.
 # [providers.codex]
 # base_url = "https://chatgpt.com/backend-api/codex"
-# plan = true
+# plan_price = 500  # Pro (`promax`): 500 USD a month
 
 # Decision models answer questions about a text with probabilities, at /v1/systemone in
 # the shape of TypeSafe's System One, and take no chats. OpenRouter's model list tells

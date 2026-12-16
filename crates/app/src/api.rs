@@ -125,11 +125,15 @@ pub struct LimitsRow {
     pub error: Option<String>,
     pub windows: Vec<WindowRow>,
     /// What the limits leave of each model, at its API price in USD, with the window that
-    /// leaves the least; for OpenCode Go and MiniMax.
+    /// leaves the least; for OpenCode Go, MiniMax and Codex.
     pub models: Vec<(String, f64, String)>,
     /// By model and window, the points that slopfarm's requests used since it started, and
-    /// those that the model's share of the plan expects; for MiniMax.
+    /// those that the model's share of the plan expects; for MiniMax and Codex.
     pub points: Vec<(String, String, f64, f64)>,
+    /// Where slopfarm learns what a USD at API price uses of the plan, as for Codex: that
+    /// share, in USD of the plan, and what it learned it from: the months of the plan that
+    /// slopfarm's requests used, and what they cost at API prices in USD.
+    pub learned: Option<(f64, f64, f64)>,
     /// The pace of its plan, which routing counts the plan's prices times, to a power that
     /// grows with each model's price; `None` off a plan.
     pub pace: Option<f64>,

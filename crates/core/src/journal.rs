@@ -1,6 +1,6 @@
 //! The database, in turso: one record per request with the providers it went to. The
 //! modules that keep more in it hold their own queries: bodies, hiding, benchmarks, lists,
-//! donations, sign-ins. Its schema grows by the migrations in `migrations/`, which run when it
+//! donations, sign-ins, the use of plans. Its schema grows by the migrations in `migrations/`, which run when it
 //! opens.
 //!
 //! Requests hand their records to a channel and never wait for the database; a
@@ -31,7 +31,7 @@ use crate::secret::private_parent;
 /// The schema as migrations, in order. A database runs those it has not run yet when it
 /// opens, each in a transaction. A released migration never changes; a change to the
 /// schema is a new one.
-const MIGRATIONS: [&str; 21] = [
+const MIGRATIONS: [&str; 22] = [
     include_str!("migrations/1_tables.sql"),
     include_str!("migrations/2_charged.sql"),
     include_str!("migrations/3_model_lists.sql"),
@@ -53,6 +53,7 @@ const MIGRATIONS: [&str; 21] = [
     include_str!("migrations/19_decisions_in_their_requests.sql"),
     include_str!("migrations/20_routes.sql"),
     include_str!("migrations/21_sign_ins.sql"),
+    include_str!("migrations/22_plan_use.sql"),
 ];
 
 const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, stream, status, error, \

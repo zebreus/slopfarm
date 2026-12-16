@@ -325,7 +325,8 @@ pub struct Provider {
     /// What the plan costs a month in USD, which a plan needs where the provider publishes
     /// no allowance, such as MiniMax. It puts the provider on a plan. slopfarm counts a
     /// request at the share of the plan seen live, and sizes the plan's windows by this
-    /// price.
+    /// price. Of Codex, whose shares are not known, the longest window holds its part of
+    /// the price, and slopfarm learns one share from what its requests used of it.
     pub plan_price: Option<f64>,
     /// The routing models that may pick the provider's models; `[]` keeps it out of all.
     #[serde(default = "recommended")]
@@ -718,8 +719,8 @@ mod tests {
         );
         let codex = &examples.providers["codex"];
         assert_eq!(
-            (codex.dialect(), codex.on_plan()),
-            (slopfarm_upstream::Dialect::Codex, true)
+            (codex.dialect(), codex.plan_price),
+            (slopfarm_upstream::Dialect::Codex, Some(500.0))
         );
         let entrim = &examples.providers["entrim"];
         assert_eq!(entrim.dialect(), slopfarm_upstream::Dialect::Entrim);

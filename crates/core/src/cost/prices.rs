@@ -21,11 +21,11 @@ static PUBLISHED: LazyLock<HashMap<Dialect, BTreeMap<String, Price>>> =
 
 /// What a request to a model counts against its provider's plan, in USD of the plan per
 /// USD of its API price, where the provider publishes no allowance: the share that its
-/// dialect knows.
+/// dialect knows, else the one that slopfarm learns.
 fn plan_share(provider: &Provider, model: &str) -> Option<f64> {
     let shares = provider.dialect.plan_shares();
     let share = shares.iter().find(|(name, _)| *name == model);
-    share.map(|(_, share)| *share).filter(|_| provider.plan)
+    (share.map(|(_, share)| *share).or_else(|| provider.learned_share())).filter(|_| provider.plan)
 }
 
 /// The price of `name` among prices by patterns of names: its own, else that of the
@@ -196,6 +196,8 @@ mod tests {
     use crate::config::{CostMultiplier, Source};
     use crate::cost::Tier;
     use crate::journal::Store;
+    use crate::lock;
+    use crate::quota::Learned;
     use crate::secret::Watched;
 
     fn price(input: f64) -> Price {
@@ -215,6 +217,7 @@ mod tests {
             multiplier: CostMultiplier::default(),
             plan,
             plan_price: plan.then_some(55.0),
+            learned: Default::default(),
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
             uncensored: Vec::new(),
             models: Default::default(),
@@ -373,6 +376,18 @@ mod tests {
         assert_eq!(share(&minimax, "MiniMax-M3"), None, "no share known");
         minimax.plan = false;
         assert_eq!(share(&minimax, "MiniMax-M4"), None, "paid by use");
+
+        // Codex's share is learned: list price before any use, then as its windows show.
+        let codex = provider("codex", Dialect::Codex, base, true);
+        assert_eq!(share(&codex, "gpt-6-sol"), Some(1.0));
+        *lock(&codex.learned) = Learned {
+            months: 0.09,
+            usd: 99.45,
+        };
+        // With a hundredth of a month of the plan, 0.55 USD, at list price before: 5.5 USD
+        // of the plan for 100 USD at API prices.
+        let learned = share(&codex, "gpt-6-sol").map(|share| (share * 1000.0).round());
+        assert_eq!(learned, Some(55.0));
     }
 
     #[test]

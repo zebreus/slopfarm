@@ -403,7 +403,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. A plan's pace is how fast its windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's, slopfarm counts each model at a share of the plan seen live, and sizes the windows by the plan's price. It reads them before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. A plan's pace is how fast its windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's and Codex's, slopfarm sizes the windows by the plan's price, and counts each model at a share of the plan: of MiniMax's as seen live. It reads the windows before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains. Codex's share slopfarm learns from these points, also across restarts: from list price towards what the windows show, as they show more." }
             div { class: "scroll",
                 table { class: "stacks",
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -430,6 +430,13 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
                                             part: w.used,
                                             amount: w.detail.unwrap_or_else(|| format!("{:.0}%", w.used * 100.0)),
                                             when: w.resets_in.map(|seconds| format!("resets in {}", age(seconds))),
+                                        }
+                                    }
+                                    if let Some((share, months, used)) = l.learned {
+                                        div { class: "muted",
+                                            "A USD at API prices uses {share:.3} USD of the plan, as learned from {months * 100.0:.2}% of a month of the plan that slopfarm's requests used, which cost "
+                                            {usd(used)}
+                                            " at API prices."
                                         }
                                     }
                                     if !l.models.is_empty() {

@@ -28,6 +28,9 @@ const BEGAN: [fn(SystemTime) -> Option<SystemTime>; 3] = [
 /// on 2026-12-08).
 const MINIMAX_WINDOWS: [f64; 2] = [0.023, 0.23];
 
+/// A month, as plans count it: a twelfth of 365.25 days.
+const MONTH: Duration = Duration::from_secs(2_629_800);
+
 /// new-api's units of spending per USD, as OpenLux counts them.
 pub(crate) const QUOTA_PER_USD: f64 = 500_000.0;
 
@@ -220,7 +223,8 @@ impl Dialect {
             }
             // A plan has a window of 5 hours, a week, or both. Past them, Codex may spend the
             // account's credits, so the fullest window counts as used up where the limit
-            // is reached.
+            // is reached. The longest window holds its part of what the plan costs a month;
+            // what a shorter one holds is unknown.
             Self::Codex => {
                 let CodexUsage { rate_limit } = parse(body)?;
                 let Some(limit) = rate_limit else {
@@ -229,6 +233,7 @@ impl Dialect {
                 let reached = limit.limit_reached || !limit.allowed;
                 let windows = [limit.primary_window, limit.secondary_window].into_iter().flatten();
                 let fullest = windows.clone().map(|window| window.used_percent).fold(0.0, f64::max);
+                let longest = windows.clone().map(|window| window.limit_window_seconds).max();
                 windows
                     .map(|window| {
                         let resets_at = UNIX_EPOCH + Duration::from_secs(window.reset_at);
@@ -240,7 +245,8 @@ impl Dialect {
                             starts_at: resets_at.checked_sub(length),
                             resets_at: Some(resets_at),
                             exhausted: window.used_percent >= 100.0 || reached && window.used_percent >= fullest,
-                            holds: None,
+                            holds: (plan_price.filter(|_| Some(window.limit_window_seconds) == longest))
+                                .map(|price| price * length.as_secs_f64() / MONTH.as_secs_f64()),
                             limits: |_| true,
                         }
                     })
@@ -636,6 +642,12 @@ mod tests {
         let windows = read(Dialect::Codex, usage(false, window(100, 18_000, 1_796_510_000)));
         let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.used, w.exhausted)).collect();
         assert_eq!(seen, [("week", 0.8, false), ("5 hours", 1.0, true)]);
+        // A plan of 55 USD a month: the week holds 7 days of 365.25 / 12.
+        let holds: Vec<_> = windows
+            .iter()
+            .map(|w| w.holds.map(|usd| (usd * 1000.0).round()))
+            .collect();
+        assert_eq!(holds, [Some(12_649.0), None]);
         let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
         assert_eq!(
             (windows[0].starts_at, windows[0].resets_at),

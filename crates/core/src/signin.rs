@@ -292,6 +292,7 @@ mod tests {
             multiplier: CostMultiplier::default(),
             plan: true,
             plan_price: None,
+            learned: Default::default(),
             client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
             uncensored: Vec::new(),
             models: BTreeMap::new(),

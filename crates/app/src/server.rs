@@ -396,6 +396,7 @@ impl State {
                     points: (p.points.into_iter())
                         .map(|p| (p.model, p.window, p.seen, p.expected))
                         .collect(),
+                    learned: p.learned.map(|(share, used)| (share, used.months, used.usd)),
                     pace: p.pace,
                     provider: p.provider,
                 })

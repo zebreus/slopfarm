@@ -835,9 +835,16 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   credits (`credits.balance`). A 429 `usage_limit_reached` makes slopfarm read the
   limits again. Answers carry them too, as headers such as
   `x-codex-primary-used-percent`, which slopfarm does not read.
-- Prices: its list has none. slopfarm counts requests at OpenAI's API prices
-  (`prices.toml`). Above 272,000 input tokens, the API costs twice as much for input and
-  1.5 times for output, which slopfarm does not count.
+- Prices: its list has none, and OpenAI publishes no allowance of its plans. The Codex
+  CLI calls `promax` "Pro 500" (`codex-rs/tui/src/subscription.rs`), and pricing pages
+  list Pro at 100, 200 and 500 USD a month, so `promax` costs 500 USD. slopfarm counts
+  requests at OpenAI's API prices (`prices.toml`), with `plan_price` times the share of
+  the plan that it learns: the longest window holds its part of the price, a week 0.23 of
+  it, and the share is what that window went down by around slopfarm's own requests, in
+  USD of the plan, per USD that they cost at API prices. `used_percent` comes in whole
+  points; a point of a Pro week is 1.15 USD of the plan, so the share settles over many
+  requests. Above 272,000 input tokens, the API costs twice as much for input and 1.5
+  times for output, which slopfarm does not count.
 - What it lacks: whole answers, since it only streams; `stop`, `seed`, penalties,
   sampling, `logit_bias`, `logprobs`, `prediction`, `n`, message names and `max_tokens`,
   which the Responses API does not have (`max_completion_tokens` becomes

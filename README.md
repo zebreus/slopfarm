@@ -299,7 +299,7 @@ api_key_file = "/run/secrets/opencode-go-2"
 # A ChatGPT plan through Codex: sign in on the dashboard; the database keeps the sign-in.
 [providers.codex]
 base_url = "https://chatgpt.com/backend-api/codex"
-plan = true
+plan_price = 500  # Pro; slopfarm learns what its requests use of the plan
 
 # Paid by use; slow to the first token and billed for requests given up on.
 [providers.openlux]
@@ -477,6 +477,17 @@ its API price: 0.45 for MiniMax-M4 and 0.097 for MiniMax-M3.1-Flash. The week ho
 of the plan's price, a week's share of a month, and the 5 hours a tenth of that. With
 these sizes, the dashboard shows what the windows leave of each model, as for OpenCode
 Go.
+
+Codex publishes no allowance either, and slopfarm knows no shares of its models. With
+`plan_price`, the longest window of the plan holds its part of the price, a week 0.23 of
+it, and slopfarm learns one share for every model: around its own requests it reads the
+windows before and after, and divides what the window went down by, in USD of the plan,
+by what the requests cost at API prices. Before it saw any use, a hundredth of a month of
+the plan counts as used at API prices, so the share begins at list price and moves to
+what the window shows as it shows more. The database keeps what slopfarm learned.
+Budgets and routing count Codex's requests at that share, and the dashboard shows it,
+with what the window leaves of each model. Without `plan_price`, Codex counts at API
+prices.
 
 The shares were seen on Explore, for 55 USD a month. Per USD, Go gives a sixth less use,
 and Build and Scale about 5% more; and MiniMax can change them. So slopfarm checks the
@@ -850,8 +861,8 @@ the tokens at OpenAI, may sign out slopfarm too. The database keeps the sign-in,
 and slopfarm refreshes it a day before the access token expires. A backup of the database
 from before the last refresh holds a refresh token that is used up: sign in again after
 restoring one. slopfarm translates chats to the Responses API and back,
-counts requests at OpenAI's API prices and skips Codex once a window of the plan is used
-up, before the plan's credits would pay. OpenAI's terms forbid sharing an account: keep
+counts requests at OpenAI's API prices times the share of the plan that it learns, and
+skips Codex once a window of the plan is used up, before the plan's credits would pay. OpenAI's terms forbid sharing an account: keep
 Codex to your own clients. [Codex](docs/providers.md#codex--codex-cli-device-code-sign-in)
 has the details.
 
