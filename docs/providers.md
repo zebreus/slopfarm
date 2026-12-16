@@ -843,7 +843,13 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   it, and the share is what that window went down by around slopfarm's own requests, in
   USD of the plan, per USD that they cost at API prices. `used_percent` comes in whole
   points; a point of a Pro week is 1.15 USD of the plan, so the share settles over many
-  requests. Above 272,000 input tokens, the API costs twice as much for input and 1.5
+  requests. It begins at 0.05: [Wokey](https://wokey.ai/codex-usage-limits) measured a
+  week of Pro 200 at 919 USD at API prices (9 accounts) and of Plus at 137 USD (211
+  accounts) in December 2026, and a week of Pro 200 is 46 USD of the plan, 0.05;
+  [Whizi](https://whizi.io/resources/chatgpt-pro-limits/) quotes OpenAI's notes for Pro
+  100, 200 and 500 at 10, 20 and 50 times the Plus allowance, as much or more per USD
+  than Pro 200. Since December 2026, ChatGPT and Codex share the allowance, so chats
+  elsewhere while slopfarm's requests run count as slopfarm's. Above 272,000 input tokens, the API costs twice as much for input and 1.5
   times for output, which slopfarm does not count.
 - What it lacks: whole answers, since it only streams; `stop`, `seed`, penalties,
   sampling, `logit_bias`, `logprobs`, `prediction`, `n`, message names and `max_tokens`,

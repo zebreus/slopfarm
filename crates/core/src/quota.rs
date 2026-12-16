@@ -32,8 +32,8 @@ const CURRENT: Duration = Duration::from_secs(60);
 /// live on 2026-12-09).
 const BOOKED: Duration = Duration::from_millis(500);
 /// What a learned share counts as used before slopfarm saw any use, in months of the plan,
-/// at API prices: so the share begins at 1 and moves to what the windows show as they
-/// show more.
+/// at the share that the dialect estimates, else at API prices: so the share begins there
+/// and moves to what the windows show as they show more.
 const PRIOR: f64 = 0.01;
 
 /// The providers, the latest limits of each, by name, the model lists that state the
@@ -136,9 +136,10 @@ pub struct Learned {
 }
 
 impl Learned {
-    /// What a USD at API price uses of a plan that costs `price` a month, in USD of it.
-    pub(crate) fn share(&self, price: f64) -> f64 {
-        (self.months + PRIOR) * price / (self.usd + PRIOR * price)
+    /// What a USD at API price uses of a plan that costs `price` a month, in USD of it,
+    /// where it was estimated to use `estimate`.
+    pub(crate) fn share(&self, price: f64, estimate: f64) -> f64 {
+        (self.months + PRIOR) * price / (self.usd + PRIOR * price / estimate)
     }
 }
 
@@ -357,10 +358,7 @@ impl Quotas {
                 windows,
                 models,
                 points: (self.watched.get(&provider.name)).map_or_else(Vec::new, |watched| watched.points()),
-                learned: (provider.learning()).map(|price| {
-                    let learned = *lock(&provider.learned);
-                    (learned.share(price), learned)
-                }),
+                learned: (provider.learned_share()).map(|share| (share, *lock(&provider.learned))),
                 error: latest.error,
             });
         }

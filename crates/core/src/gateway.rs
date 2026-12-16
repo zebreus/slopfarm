@@ -118,9 +118,11 @@ impl Provider {
         self.plan_price.filter(|_| self.dialect.plan_shares().is_empty())
     }
 
-    /// What a USD at API price uses of its plan, in USD of it, where slopfarm learns it.
+    /// What a USD at API price uses of its plan, in USD of it, where slopfarm learns it:
+    /// from what the dialect estimates, else from its API price.
     pub(crate) fn learned_share(&self) -> Option<f64> {
-        Some(lock(&self.learned).share(self.learning()?))
+        let estimate = self.dialect.estimated_share().unwrap_or(1.0);
+        Some(lock(&self.learned).share(self.learning()?, estimate))
     }
 
     /// What its model list says about a model, with what the configuration says of it:

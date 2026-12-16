@@ -377,15 +377,15 @@ mod tests {
         minimax.plan = false;
         assert_eq!(share(&minimax, "MiniMax-M4"), None, "paid by use");
 
-        // Codex's share is learned: list price before any use, then as its windows show.
+        // Codex's share is learned: as estimated before any use, then as its windows show.
         let codex = provider("codex", Dialect::Codex, base, true);
-        assert_eq!(share(&codex, "gpt-6-sol"), Some(1.0));
+        assert_eq!(share(&codex, "gpt-6-sol"), Some(0.05));
         *lock(&codex.learned) = Learned {
             months: 0.09,
-            usd: 99.45,
+            usd: 89.0,
         };
-        // With a hundredth of a month of the plan, 0.55 USD, at list price before: 5.5 USD
-        // of the plan for 100 USD at API prices.
+        // With a hundredth of a month of the plan, 0.55 USD, at the estimate, 11 USD at API
+        // prices, before: 5.5 USD of the plan for 100 USD at API prices.
         let learned = share(&codex, "gpt-6-sol").map(|share| (share * 1000.0).round());
         assert_eq!(learned, Some(55.0));
     }

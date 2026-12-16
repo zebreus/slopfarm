@@ -160,8 +160,8 @@ async fn a_signed_in_plan_answers_chats_with_reasoning_for_the_next_turn() {
 
 /// With its price, the plan's week holds its part of it: 7 days of a month of 365.25 / 12
 /// days, of 55 USD, 12.649 USD. Each answer takes a point of it, 0.12649 USD of the plan,
-/// and costs 1 USD at API prices. Before any use, a hundredth of a month of the plan counts
-/// as used at API prices.
+/// and costs 1 USD at API prices. Before any use, a hundredth of a month of the plan, 0.55
+/// USD, counts as used at the estimated share of 0.05, for 11 USD at API prices.
 #[tokio::test]
 async fn a_plan_learns_what_its_requests_use_of_it() {
     let (seen, base, dir) = signed_in().await;
@@ -177,7 +177,7 @@ async fn a_plan_learns_what_its_requests_use_of_it() {
     );
     let setup = Setup::new(seen, dir.clone(), &config).await;
     let learned = async || setup.limits.status().await[0].learned.unwrap();
-    assert_eq!(learned().await, (1.0, Learned::default()), "list price at first");
+    assert_eq!(learned().await, (0.05, Learned::default()), "the estimate at first");
 
     let ask = json!({"model": "internal/codex/gpt-6-sol", "stream": true,
         "messages": [{"role": "user", "content": "Say hi"}]});
@@ -188,14 +188,14 @@ async fn a_plan_learns_what_its_requests_use_of_it() {
     }
     let (share, used) = learned().await;
     assert!((used.months - 0.02 * week).abs() < 1e-9, "{used:?}");
-    // (0.02 × 0.23 + 0.01) × 55 USD of the plan for 2.55 USD at API prices.
-    assert!((share - 0.3149).abs() < 1e-4, "{share}");
+    // (0.02 × 0.23 + 0.01) × 55 USD of the plan for 13 USD at API prices.
+    assert!((share - 0.06177).abs() < 1e-5, "{share}");
 
     let models = &setup.limits.status().await[0].models;
     let left: Vec<_> = models.iter().map(|m| (m.model.as_str(), m.usd.round())).collect();
     assert_eq!(
         left,
-        [("gpt-6-sol", 30.0)],
+        [("gpt-6-sol", 154.0)],
         "75% of 12.649 USD of the plan, as read first, at the share"
     );
     let again = Setup::new(Seen::default(), dir, &config).await;
@@ -205,12 +205,12 @@ async fn a_plan_learns_what_its_requests_use_of_it() {
         "after a restart"
     );
 
-    // The first answer counts at list price, the second at the share learned from the first:
-    // (0.01 × 0.23 + 0.01) × 55 / 1.55.
+    // The first answer counts at the estimate, the second at the share learned from the
+    // first: (0.01 × 0.23 + 0.01) × 55 / 12.
     let costs: Vec<_> = (setup.records().await.iter())
         .map(|r| (r.cost.unwrap() * 10_000.0).round() / 10_000.0)
         .collect();
-    assert_eq!(costs, [1.0, 0.4364]);
+    assert_eq!(costs, [0.05, 0.0564]);
 }
 
 #[tokio::test]

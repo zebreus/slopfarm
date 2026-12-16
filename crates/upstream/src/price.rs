@@ -20,6 +20,12 @@ pub(crate) const GO_ALLOWANCE: f64 = 60.0;
 /// API prices and 28 of MiniMax-M4, and a week is 0.23 of a month.
 const MINIMAX_PLAN: [(&str, f64); 2] = [("MiniMax-M4", 0.45), ("MiniMax-M3.1-Flash", 0.097)];
 
+/// What a request to any model is estimated to count against a ChatGPT plan, in USD of the
+/// plan per USD of its API price. OpenAI publishes no allowance. Wokey measured a week of
+/// Pro 200 at 919 USD at API prices in December 2026, and a week of it is 46 USD of the
+/// plan; Pro 100 and Pro 500 are said to hold as much per USD of their price, or more.
+const CODEX_PLAN: f64 = 0.05;
+
 impl Dialect {
     /// What a request to each model counts against the provider's plans, in USD of the
     /// plan per USD of its API price, where the provider publishes no allowance: as seen
@@ -28,6 +34,16 @@ impl Dialect {
         match self {
             Self::MiniMax => &MINIMAX_PLAN,
             _ => &[],
+        }
+    }
+
+    /// What a request to any model is estimated to count against the provider's plans, in
+    /// USD of the plan per USD of its API price, where the provider publishes no allowance
+    /// and the share is not known: as others measured it.
+    pub fn estimated_share(self) -> Option<f64> {
+        match self {
+            Self::Codex => Some(CODEX_PLAN),
+            _ => None,
         }
     }
 }

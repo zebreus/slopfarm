@@ -482,9 +482,13 @@ Codex publishes no allowance either, and slopfarm knows no shares of its models.
 `plan_price`, the longest window of the plan holds its part of the price, a week 0.23 of
 it, and slopfarm learns one share for every model: around its own requests it reads the
 windows before and after, and divides what the window went down by, in USD of the plan,
-by what the requests cost at API prices. Before it saw any use, a hundredth of a month of
-the plan counts as used at API prices, so the share begins at list price and moves to
-what the window shows as it shows more. The database keeps what slopfarm learned.
+by what the requests cost at API prices. The share begins at 0.05, from what others
+measured: a week of Pro 200 held 919 USD at API prices in December 2026, and is 46 USD
+of the plan. A hundredth of a month of the plan counts as used at that share before
+slopfarm saw any use, so the share moves from the estimate to what the window shows as
+it shows more. ChatGPT and Codex share the plan's allowance: what other devices use of
+it while slopfarm's requests run counts as slopfarm's, and makes the share higher. The
+database keeps what slopfarm learned.
 Budgets and routing count Codex's requests at that share, and the dashboard shows it,
 with what the window leaves of each model. Without `plan_price`, Codex counts at API
 prices.
