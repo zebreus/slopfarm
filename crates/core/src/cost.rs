@@ -151,7 +151,7 @@ pub struct Quote {
 
 impl Quote {
     /// What routing compares: the USD at the plan's pace.
-    pub fn paced(&self) -> Option<f64> {
+    pub(crate) fn paced(&self) -> Option<f64> {
         Some(self.usd? * self.pace.unwrap_or(1.0))
     }
 }

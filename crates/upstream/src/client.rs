@@ -26,7 +26,7 @@ use crate::stream::read_json;
 use crate::tape::Track;
 use crate::{Capabilities, Chunks, Dialect, Error, Found, Price, Search, Tape, Window, Wire, price};
 
-/// The largest error body that is read; the rest is cut off.
+/// The largest error body that is read, the rest cut off, and the largest body of a sign-in.
 const ERROR_BODY_LIMIT: usize = 64 * 1024;
 /// How long a lookup may take: the model list, a web search, or the limits or prices of
 /// the key.
@@ -117,9 +117,6 @@ impl Web {
         })
         .await
     }
-}
-
-impl Web {
     /// The body of the answer to a POST of `body`, which is of `content_type`, without
     /// redirects; an error for an answer that is no success.
     pub(crate) async fn post(&self, url: &str, content_type: &str, body: String) -> Result<Bytes, Error> {
@@ -130,18 +127,11 @@ impl Web {
         .map_err(|e| Error::Config(format!("invalid URL {url}: {e}")))?;
         timed(LOOKUP, async {
             let response = self.http.request(request).await.map_err(Error::Request)?;
-            let status = response.status();
-            let body = (Limited::new(response.into_body(), ERROR_BODY_LIMIT).collect().await)
-                .map_err(Error::Body)?
-                .to_bytes();
-            if status.is_success() {
-                return Ok(body);
+            if !response.status().is_success() {
+                return Err(failure(response, &Track::default()).await);
             }
-            Err(Error::Api {
-                status,
-                body: Box::new(error_body(&body)),
-                retry_after: None,
-            })
+            let body = Limited::new(response.into_body(), ERROR_BODY_LIMIT).collect().await;
+            Ok(body.map_err(Error::Body)?.to_bytes())
         })
         .await
     }
@@ -495,25 +485,31 @@ impl Client {
         }
 
         let response = self.http.request(request).await.map_err(Error::Request)?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response);
+        match response.status().is_success() {
+            true => Ok(response),
+            false => Err(failure(response, track).await),
         }
-        let retry_after = (response.headers().get(RETRY_AFTER))
-            .and_then(|after| after.to_str().ok()?.parse().ok())
-            .map(Duration::from_secs);
-        let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
-        track.record(&bytes);
-        let mut body = error_body(&bytes);
-        if body.message.is_empty() {
-            body.message = status.to_string();
-        }
-        Err(refusal_or(&bytes, body, |body| Error::Api {
-            status,
-            body,
-            retry_after,
-        }))
     }
+}
+
+/// The error that an answer which is no success stands for, by its status, its
+/// `retry-after` and the start of its body, which goes on the tape.
+async fn failure(response: Response<Incoming>, track: &Track) -> Error {
+    let status = response.status();
+    let retry_after = (response.headers().get(RETRY_AFTER))
+        .and_then(|after| after.to_str().ok()?.parse().ok())
+        .map(Duration::from_secs);
+    let bytes = read_prefix(response.into_body(), ERROR_BODY_LIMIT).await;
+    track.record(&bytes);
+    let mut body = error_body(&bytes);
+    if body.message.is_empty() {
+        body.message = status.to_string();
+    }
+    refusal_or(&bytes, body, |body| Error::Api {
+        status,
+        body,
+        retry_after,
+    })
 }
 
 /// The result of `work`, or [`Error::Timeout`] after `limit`.
