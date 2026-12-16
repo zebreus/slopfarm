@@ -459,7 +459,6 @@ impl State {
             sign_ins: (self.sign_ins.status().into_iter())
                 .map(|s| SignInRow {
                     provider: s.provider,
-                    file: s.file.display().to_string(),
                     account: s.account,
                     plan: s.plan,
                     expires_in: s.expires.map(|at| secs(now, at)),

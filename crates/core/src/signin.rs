@@ -1,46 +1,48 @@
 //! The providers whose key is a sign-in to an account, Codex's. The dashboard starts a
-//! sign-in by device code; once a day before the access token expires, slopfarm refreshes
-//! the tokens. A sign-in lives in its provider's key file, in the shape of Codex's
-//! `auth.json`. slopfarm creates the file without tokens where it is missing, writes it
-//! anew for each sign-in and refresh, and the provider's client takes the new access
-//! token within a second.
+//! sign-in by device code, or takes the sign-in of a Codex CLI's `auth.json`. The database
+//! keeps the tokens; a day before the access token expires, slopfarm refreshes them, and
+//! the provider's client takes the new access token at once.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use slopfarm_upstream::{Device, ISSUER, SignIn, Tokens, Web};
+use serde::Deserialize;
+use slopfarm_upstream::{Client, Device, ISSUER, Tokens, Web};
 
-use crate::config::ConfigError;
-use crate::secret::create_file;
+use crate::gateway::Provider;
+use crate::journal::{Store, all};
 
-/// How long before the access token expires slopfarm refreshes it. The Codex CLI
-/// refreshes its own 2 days before, so a copy of its sign-in is never refreshed first.
+/// How long before the access token expires slopfarm refreshes it.
 const AHEAD: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the sign-ins are checked for a refresh, also after one failed.
 const CHECK: Duration = Duration::from_secs(60 * 60);
 
 /// The sign-ins of the providers whose key is one, by provider. Cloning is cheap.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone)]
 pub struct SignIns(Arc<Inner>);
 
-#[derive(Debug, Default)]
 struct Inner {
     web: Web,
     /// Where OpenAI signs in; a mock in tests.
     issuer: String,
-    files: BTreeMap<String, PathBuf>,
-    /// The device code that each provider waits for, and its last error.
-    states: Mutex<HashMap<String, State>>,
+    store: Store,
+    providers: BTreeMap<String, Signing>,
 }
 
-#[derive(Debug, Default)]
+/// A provider that signs in, with its sign-in.
+struct Signing {
+    provider: Arc<Provider>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
 struct State {
+    tokens: Option<Tokens>,
+    /// The device code that the provider waits for.
     device: Option<Device>,
+    /// Why the last sign-in or refresh failed.
     error: Option<String>,
 }
 
@@ -48,7 +50,6 @@ struct State {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignInStatus {
     pub provider: String,
-    pub file: PathBuf,
     /// The ChatGPT account and its plan, once signed in.
     pub account: Option<String>,
     pub plan: Option<String>,
@@ -61,21 +62,40 @@ pub struct SignInStatus {
 }
 
 impl SignIns {
-    /// The sign-ins in these files, by provider, created without tokens where missing.
-    pub(crate) fn new(files: BTreeMap<String, PathBuf>) -> Result<Self, ConfigError> {
-        for file in files.values() {
-            create_file(file, "{}\n")?;
+    /// The sign-ins of these providers as the database keeps them, each in its provider's
+    /// client.
+    pub(crate) async fn new(store: Store, providers: impl IntoIterator<Item = Arc<Provider>>) -> Self {
+        Self::at(ISSUER.into(), store, providers).await
+    }
+
+    async fn at(issuer: String, store: Store, providers: impl IntoIterator<Item = Arc<Provider>>) -> Self {
+        let mut kept = store.sign_ins().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the sign-ins");
+            HashMap::new()
+        });
+        let providers = (providers.into_iter())
+            .map(|provider| {
+                let state = Mutex::default();
+                (provider.name.to_string(), Signing { provider, state })
+            })
+            .collect();
+        let inner = Inner {
+            web: Web::default(),
+            issuer,
+            store,
+            providers,
+        };
+        for (name, signing) in &inner.providers {
+            if let Some(Err(error)) = kept.remove(name).map(|tokens| signing.sign_in(tokens)) {
+                tracing::warn!(provider = name, error, "cannot use the sign-in");
+            }
         }
-        Ok(Self(Arc::new(Inner {
-            issuer: ISSUER.into(),
-            files,
-            ..Inner::default()
-        })))
+        Self(Arc::new(inner))
     }
 
     /// Refreshes the tokens in the background from now on, once due.
     pub(crate) fn keep_fresh(&self) {
-        for provider in self.0.files.keys() {
+        for provider in self.0.providers.keys() {
             let (inner, provider) = (self.0.clone(), provider.clone());
             tokio::spawn(async move {
                 loop {
@@ -90,69 +110,99 @@ impl SignIns {
     /// slopfarm waits for it in the background for 15 minutes.
     pub async fn start(&self, provider: &str) -> Result<Device, String> {
         let inner = &self.0;
-        if !inner.files.contains_key(provider) {
-            return Err(format!("{provider} does not sign in"));
-        }
+        let signing = inner.signing(provider)?;
         let device = (inner.web.device_code(&inner.issuer).await).map_err(|e| e.to_string())?;
-        inner.set(provider, Some(device.clone()), None);
+        let mut state = signing.state();
+        (state.device, state.error) = (Some(device.clone()), None);
+        drop(state);
         let (inner, provider, waited) = (inner.clone(), provider.to_owned(), device.clone());
         tokio::spawn(async move {
-            let signed_in = inner.web.signed_in(&inner.issuer, &waited).await;
-            let error = (signed_in.map_err(|e| e.to_string()))
-                .and_then(|tokens| inner.write(&provider, tokens))
-                .err();
-            // A newer sign-in of the provider took over.
-            let current = crate::lock(&inner.states).get(&provider).and_then(|s| s.device.clone());
-            if current.is_some_and(|device| device.code == waited.code) {
+            let error = match inner.web.signed_in(&inner.issuer, &waited).await {
+                Ok(tokens) => inner.keep(&provider, tokens).await.err(),
+                Err(error) => Some(error.to_string()),
+            };
+            let mut state = inner.providers[&provider].state();
+            // Unless a newer sign-in of the provider took over.
+            if state.device.as_ref().is_some_and(|device| device.code == waited.code) {
                 match &error {
                     Some(error) => tracing::warn!(provider, error, "the sign-in failed"),
                     None => tracing::info!(provider, "signed in"),
                 }
-                inner.set(&provider, None, error);
+                (state.device, state.error) = (None, error);
             }
         });
         Ok(device)
     }
 
+    /// Takes the sign-in of a Codex CLI's `auth.json` and refreshes it at once, so that its
+    /// refresh token is slopfarm's alone. The CLI that it came from cannot refresh it then,
+    /// and has to sign in again once its access token expires.
+    pub async fn import(&self, provider: &str, auth: &str) -> Result<(), String> {
+        #[derive(Deserialize)]
+        struct Auth {
+            tokens: Tokens,
+        }
+        let inner = &self.0;
+        let signing = inner.signing(provider)?;
+        // The error would quote the tokens.
+        let Ok(Auth { tokens }) = serde_json::from_str(auth) else {
+            return Err("not a Codex CLI's auth.json with tokens".into());
+        };
+        let tokens = (inner.web.refresh(&inner.issuer, &tokens).await).map_err(|e| e.to_string())?;
+        inner.keep(provider, tokens).await?;
+        signing.state().error = None;
+        tracing::info!(provider, "took a sign-in");
+        Ok(())
+    }
+
     /// The sign-ins as they stand.
     pub fn status(&self) -> Vec<SignInStatus> {
-        let states = crate::lock(&self.0.states);
-        (self.0.files.iter())
-            .map(|(provider, file)| {
-                let tokens = read(file).ok().and_then(|sign_in| sign_in.tokens);
-                let state = states.get(provider);
+        (self.0.providers.iter())
+            .map(|(provider, signing)| {
+                let state = signing.state();
+                let tokens = state.tokens.as_ref();
                 SignInStatus {
                     provider: provider.clone(),
-                    file: file.clone(),
-                    account: tokens.as_ref().and_then(Tokens::account),
-                    plan: tokens.as_ref().and_then(Tokens::plan),
-                    expires: tokens.as_ref().and_then(Tokens::expires),
-                    device: (state.and_then(|s| s.device.as_ref())).map(|d| (d.code.clone(), d.url.clone())),
-                    error: state.and_then(|s| s.error.clone()),
+                    account: tokens.and_then(Tokens::account),
+                    plan: tokens.and_then(Tokens::plan),
+                    expires: tokens.and_then(Tokens::expires),
+                    device: (state.device.as_ref()).map(|d| (d.code.clone(), d.url.clone())),
+                    error: state.error.clone(),
                 }
             })
             .collect()
     }
 }
 
+impl fmt::Debug for SignIns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SignIns").field(&self.0.providers.keys()).finish()
+    }
+}
+
 impl Inner {
-    fn set(&self, provider: &str, device: Option<Device>, error: Option<String>) {
-        crate::lock(&self.states).insert(provider.to_owned(), State { device, error });
+    fn signing(&self, provider: &str) -> Result<&Signing, String> {
+        (self.providers.get(provider)).ok_or_else(|| format!("{provider} does not sign in"))
+    }
+
+    /// Signs the provider in with the tokens, and keeps them in the database in place of
+    /// the ones before.
+    async fn keep(&self, provider: &str, tokens: Tokens) -> Result<(), String> {
+        self.providers[provider].sign_in(tokens.clone())?;
+        let kept = self.store.sign_in(provider, &tokens).await;
+        kept.map_err(|e| format!("cannot keep the sign-in: {e}"))
     }
 
     /// Refreshes the tokens of a provider that are due, keeping why it failed.
     async fn refresh(&self, provider: &str) {
-        let file = &self.files[provider];
-        let tokens = match read(file) {
-            Ok(SignIn { tokens: Some(tokens) }) => tokens,
-            Ok(_) => return,
-            Err(error) => return tracing::warn!(provider, %error, "cannot read the sign-in"),
-        };
-        if tokens.expires().is_some_and(|at| at > SystemTime::now() + AHEAD) {
+        let tokens = self.providers[provider].state().tokens.clone();
+        let Some(tokens) = tokens.filter(|t| t.expires().is_none_or(|at| at <= SystemTime::now() + AHEAD)) else {
             return;
-        }
-        let refreshed = self.web.refresh(&self.issuer, &tokens).await.map_err(|e| e.to_string());
-        let error = refreshed.and_then(|tokens| self.write(provider, tokens)).err();
+        };
+        let error = match self.web.refresh(&self.issuer, &tokens).await {
+            Ok(tokens) => self.keep(provider, tokens).await.err(),
+            Err(error) => Some(error.to_string()),
+        };
         match &error {
             Some(error) => tracing::warn!(
                 provider,
@@ -161,30 +211,44 @@ impl Inner {
             ),
             None => tracing::info!(provider, "refreshed the sign-in"),
         }
-        let mut states = crate::lock(&self.states);
-        states.entry(provider.to_owned()).or_default().error = error;
-    }
-
-    /// Replaces the sign-in in the provider's file with one of `tokens`, as a whole: a
-    /// new file that takes the old one's place.
-    fn write(&self, provider: &str, tokens: Tokens) -> Result<(), String> {
-        let file = &self.files[provider];
-        let text = serde_json::to_string_pretty(&SignIn { tokens: Some(tokens) }).expect("tokens serialize");
-        let new = file.with_extension("new");
-        let written = (fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600))
-        .open(&new)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&new, file));
-        written.map_err(|e| format!("cannot write {}: {e}", file.display()))
+        self.providers[provider].state().error = error;
     }
 }
 
-fn read(file: &Path) -> io::Result<SignIn> {
-    serde_json::from_slice(&fs::read(file)?).map_err(io::Error::other)
+impl Signing {
+    fn state(&self) -> MutexGuard<'_, State> {
+        crate::lock(&self.state)
+    }
+
+    /// Gives the provider's client the access token of `tokens`.
+    fn sign_in(&self, tokens: Tokens) -> Result<(), String> {
+        let client = Client::clone(&self.provider.client.get()).signed_in(&tokens);
+        self.provider.client.set(client.map_err(|e| e.to_string())?);
+        self.state().tokens = Some(tokens);
+        Ok(())
+    }
+}
+
+/// The table `sign_ins`.
+impl Store {
+    /// Keeps the sign-in of a provider in place of the one before.
+    pub async fn sign_in(&self, provider: &str, tokens: &Tokens) -> Result<(), turso::Error> {
+        let tokens = serde_json::to_string(tokens).expect("tokens serialize");
+        let sql = "INSERT OR REPLACE INTO sign_ins (provider, tokens) VALUES (?1, ?2)";
+        self.connect()?.execute(sql, (provider, tokens.as_str())).await?;
+        Ok(())
+    }
+
+    /// The sign-ins by provider.
+    async fn sign_ins(&self) -> Result<HashMap<String, Tokens>, turso::Error> {
+        let sign_in = |row: &turso::Row| {
+            let tokens = serde_json::from_str(&row.get::<String>(1)?)
+                .map_err(|e| turso::Error::Error(format!("a sign-in is not valid: {e}")))?;
+            Ok((row.get(0)?, tokens))
+        };
+        let sign_ins = all(&self.connect()?, "SELECT provider, tokens FROM sign_ins", (), sign_in).await?;
+        Ok(sign_ins.into_iter().collect())
+    }
 }
 
 #[cfg(test)]
@@ -194,8 +258,11 @@ mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::{Value, json};
+    use slopfarm_upstream::Dialect;
 
     use super::*;
+    use crate::config::CostMultiplier;
+    use crate::secret::Watched;
 
     /// An access token that expires in `seconds`, unsigned.
     fn access(seconds: u64) -> String {
@@ -208,17 +275,31 @@ mod tests {
         format!("e30.{}.", URL_SAFE_NO_PAD.encode(claims.to_string()))
     }
 
-    fn sign_ins(files: BTreeMap<String, PathBuf>, issuer: String) -> SignIns {
-        SignIns(Arc::new(Inner {
-            issuer,
-            files,
-            ..Inner::default()
-        }))
+    fn tokens(access: String, refresh: &str) -> Tokens {
+        Tokens {
+            id_token: None,
+            access_token: access,
+            refresh_token: refresh.into(),
+        }
     }
 
-    #[tokio::test]
-    async fn tokens_are_refreshed_a_day_before_they_expire() {
-        let fresh = access(2 * 24 * 60 * 60);
+    /// Codex without a sign-in.
+    fn codex() -> Arc<Provider> {
+        let client = Client::new("https://chatgpt.com/backend-api/codex").unwrap();
+        Arc::new(Provider {
+            name: "codex".into(),
+            dialect: Dialect::Codex,
+            multiplier: CostMultiplier::default(),
+            plan: true,
+            plan_price: None,
+            client: Watched::new(Vec::new(), move |_| Ok(client.clone())).unwrap(),
+            uncensored: Vec::new(),
+            models: BTreeMap::new(),
+        })
+    }
+
+    /// The issuer, which refreshes the refresh token `old` alone, to `new`.
+    async fn issuer() -> String {
         let router = Router::new().route(
             "/oauth/token",
             post(|body: axum::Json<Value>| async move {
@@ -226,24 +307,37 @@ mod tests {
                 axum::Json(json!({"access_token": access(10 * 24 * 60 * 60), "refresh_token": "new"}))
             }),
         );
-        let issuer = crate::serve(router).await;
-        let dir = crate::temp_dir();
-        let file = dir.join("codex.json");
-        let sign_ins = sign_ins([("codex".to_owned(), file.clone())].into(), issuer);
-        let write = |access: &str| {
-            let tokens = json!({"tokens": {"access_token": access, "refresh_token": "old"}});
-            fs::write(&file, tokens.to_string()).unwrap();
+        crate::serve(router).await
+    }
+
+    #[tokio::test]
+    async fn tokens_are_refreshed_a_day_before_they_expire_and_kept() {
+        let issuer = issuer().await;
+        let store = Store::open(&crate::temp_dir().join("slopfarm.db")).await.unwrap();
+        let provider = codex();
+        let start = |access: String| {
+            let store = store.clone();
+            let (issuer, provider) = (issuer.clone(), provider.clone());
+            async move {
+                store.sign_in("codex", &tokens(access, "old")).await.unwrap();
+                SignIns::at(issuer, store, [provider]).await
+            }
         };
-        let refresh_token = || read(&file).unwrap().tokens.unwrap().refresh_token;
+        let kept = async || store.sign_ins().await.unwrap()["codex"].refresh_token.clone();
 
-        write(&fresh);
+        let sign_ins = start(access(2 * 24 * 60 * 60)).await;
         sign_ins.0.refresh("codex").await;
-        assert_eq!(refresh_token(), "old", "two days before it expires");
+        assert_eq!(kept().await, "old", "two days before it expires");
+        assert_eq!(sign_ins.status()[0].account.as_deref(), Some("acct-1"));
 
-        write(&access(60 * 60));
+        let sign_ins = start(access(60 * 60)).await;
+        let old = provider.client.get();
         sign_ins.0.refresh("codex").await;
-        assert_eq!(refresh_token(), "new");
-        assert!(!dir.join("codex.new").exists());
+        assert_eq!(kept().await, "new");
+        assert!(
+            !Arc::ptr_eq(&old, &provider.client.get()),
+            "the client takes the new token"
+        );
         let [status] = &sign_ins.status()[..] else {
             panic!("one sign-in")
         };
@@ -252,19 +346,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_refresh_is_shown_and_a_missing_file_created() {
-        let issuer = crate::serve(Router::new()).await;
-        let dir = crate::temp_dir();
-        let file = dir.join("sign-ins").join("codex.json");
-        let files = BTreeMap::from([("codex".to_owned(), file.clone())]);
-        let created = SignIns::new(files.clone()).unwrap();
-        assert!(read(&file).unwrap().tokens.is_none());
-        assert_eq!(created.status()[0].account, None);
-        assert!(created.start("openrouter").await.is_err(), "no sign-in");
+    async fn a_sign_in_of_the_codex_cli_is_refreshed_when_taken() {
+        let store = Store::open(&crate::temp_dir().join("slopfarm.db")).await.unwrap();
+        let sign_ins = SignIns::at(issuer().await, store.clone(), [codex()]).await;
+        assert_eq!(sign_ins.status()[0].account, None);
+        assert!(sign_ins.start("openrouter").await.is_err(), "no sign-in");
+        let error = sign_ins
+            .import("codex", r#"{"tokens": "sk-secret"}"#)
+            .await
+            .unwrap_err();
+        assert!(!error.contains("sk-secret"));
 
-        let sign_ins = sign_ins(files, issuer);
-        let expired = json!({"tokens": {"access_token": access(0), "refresh_token": "old"}});
-        fs::write(&file, expired.to_string()).unwrap();
+        let auth = json!({"OPENAI_API_KEY": null, "tokens": {"access_token": access(0), "refresh_token": "old",
+            "account_id": "acct-1"}, "last_refresh": "2026-12-14T10:00:00Z"});
+        sign_ins.import("codex", &auth.to_string()).await.unwrap();
+        assert_eq!(store.sign_ins().await.unwrap()["codex"].refresh_token, "new");
+        assert!(sign_ins.status()[0].expires.unwrap() > SystemTime::now());
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_is_shown() {
+        let issuer = crate::serve(Router::new()).await;
+        let store = Store::open(&crate::temp_dir().join("slopfarm.db")).await.unwrap();
+        store.sign_in("codex", &tokens(access(0), "old")).await.unwrap();
+        let sign_ins = SignIns::at(issuer, store, [codex()]).await;
         sign_ins.0.refresh("codex").await;
         assert!(sign_ins.status()[0].error.as_ref().is_some_and(|e| e.contains("404")));
     }

@@ -296,10 +296,9 @@ api_key_file = "/run/secrets/opencode-go-1"
 base_url = "https://opencode.ai/inference/go/openai/v1"
 api_key_file = "/run/secrets/opencode-go-2"
 
-# A ChatGPT plan through Codex: sign in on the dashboard; the file keeps the sign-in.
+# A ChatGPT plan through Codex: sign in on the dashboard; the database keeps the sign-in.
 [providers.codex]
 base_url = "https://chatgpt.com/backend-api/codex"
-api_key_file = "/var/lib/slopfarm/codex.json"  # writable: slopfarm creates and refreshes it
 plan = true
 
 # Paid by use; slow to the first token and billed for requests given up on.
@@ -842,12 +841,14 @@ api_key_file = "/run/secrets/entrim"
 its models take text only and how to rate its abliterated ones.
 
 Codex serves the models of a ChatGPT plan, such as Pro, in the Responses API alone, to the
-account that signs in. slopfarm creates its key file without a sign-in; the Sign-ins card
-of the dashboard then shows a code to enter at OpenAI. The file keeps the tokens in the
-shape of the Codex CLI's `~/.codex/auth.json`, and slopfarm writes it anew a day before
-the access token expires, so it must be writable, as in the state directory. A copy of the
-Codex CLI's file works until the CLI or slopfarm refreshes it, which logs the other out;
-sign in anew for slopfarm. slopfarm translates chats to the Responses API and back,
+account that signs in. It takes no key file: the Sign-ins card of the dashboard shows a
+code to enter at OpenAI, or takes the Codex CLI's `~/.codex/auth.json`. slopfarm
+refreshes such a sign-in at once, so that its refresh token is slopfarm's alone. Then
+delete the CLI's `auth.json`: the CLI's next refresh, or `codex logout`, which revokes
+the tokens at OpenAI, may sign out slopfarm too. The database keeps the sign-in,
+and slopfarm refreshes it a day before the access token expires. A backup of the database
+from before the last refresh holds a refresh token that is used up: sign in again after
+restoring one. slopfarm translates chats to the Responses API and back,
 counts requests at OpenAI's API prices and skips Codex once a window of the plan is used
 up, before the plan's credits would pay. OpenAI's terms forbid sharing an account: keep
 Codex to your own clients. [Codex](docs/providers.md#codex--codex-cli-device-code-sign-in)

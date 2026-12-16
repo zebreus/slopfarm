@@ -1,6 +1,6 @@
 //! Signing in to a ChatGPT account for OpenAI's Codex backend, as the Codex CLI does: by a
 //! device code that the user enters on OpenAI's site, with tokens that are refreshed before
-//! they expire. A file keeps the sign-in in the shape of Codex's `auth.json`.
+//! they expire.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,16 +22,10 @@ const DEVICE_CODE_LIFE: Duration = Duration::from_secs(15 * 60);
 const JSON: &str = "application/json";
 const FORM: &str = "application/x-www-form-urlencoded";
 
-/// A sign-in as its file keeps it: the tokens, once signed in. Codex's `auth.json` has this
-/// shape; slopfarm reads only the tokens of it.
-#[derive(Default, Serialize, Deserialize)]
-pub struct SignIn {
-    pub tokens: Option<Tokens>,
-}
-
 /// The tokens of a sign-in: the access token, a JWT that requests carry and that names the
-/// account and when it expires, and the refresh token that gets new ones once. `Debug`
-/// is left out, so that they are never logged.
+/// account and when it expires, and the refresh token that gets new ones once. They are
+/// kept as JSON, in the shape of `tokens` in the Codex CLI's `auth.json`. `Debug` is left
+/// out, so that they are never logged.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,9 +172,8 @@ mod tests {
     fn the_access_token_names_the_account_its_plan_and_its_expiry() {
         let access = jwt(&json!({"exp": 1_800_000_000,
             "https://api.openai.com/auth": {"chatgpt_account_id": "acct-1", "chatgpt_plan_type": "pro"}}));
-        let file = json!({"OPENAI_API_KEY": null, "last_refresh": "2026-12-16T00:00:00Z",
-            "tokens": {"id_token": "i", "access_token": access, "refresh_token": "r", "account_id": "acct-1"}});
-        let tokens = serde_json::from_value::<SignIn>(file).unwrap().tokens.unwrap();
+        let tokens = json!({"id_token": "i", "access_token": access, "refresh_token": "r", "account_id": "acct-1"});
+        let tokens: Tokens = serde_json::from_value(tokens).unwrap();
         assert_eq!(tokens.account().as_deref(), Some("acct-1"));
         assert_eq!(tokens.plan().as_deref(), Some("pro"));
         assert_eq!(tokens.expires(), Some(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
@@ -190,6 +183,5 @@ mod tests {
             ..tokens
         };
         assert_eq!((broken.account(), broken.expires()), (None, None));
-        assert!(serde_json::from_str::<SignIn>("{}").unwrap().tokens.is_none());
     }
 }

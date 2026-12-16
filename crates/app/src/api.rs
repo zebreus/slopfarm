@@ -40,8 +40,6 @@ pub struct Dashboard {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SignInRow {
     pub provider: String,
-    /// The file that keeps the sign-in.
-    pub file: String,
     /// The account and its plan, once signed in.
     pub account: Option<String>,
     pub plan: Option<String>,
@@ -560,5 +558,17 @@ pub async fn body(id: i64, attempt: u32, exchange: u32, answer: bool) -> Result<
 #[post("/api/sign-in/{provider}", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
 pub async fn sign_in(provider: String) -> Result<()> {
     state.sign_ins.start(&provider).await.map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+/// Signs a provider in with the sign-in of a Codex CLI's `auth.json`, which slopfarm
+/// refreshes at once.
+#[post("/api/sign-in/{provider}/import", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
+pub async fn import_sign_in(provider: String, auth: String) -> Result<()> {
+    state
+        .sign_ins
+        .import(&provider, &auth)
+        .await
+        .map_err(std::io::Error::other)?;
     Ok(())
 }

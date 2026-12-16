@@ -255,12 +255,13 @@ impl Gateway {
     /// creating missing client keys, and reads what the store kept for them and fetches
     /// what it did not.
     pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, StartError> {
-        let signing_in = (config.providers.iter())
-            .filter(|(_, provider)| provider.dialect().signs_in())
-            .filter_map(|(name, provider)| Some((name.clone(), provider.api_key_file.clone()?)));
-        let sign_ins = SignIns::new(signing_in.collect())?;
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
+            if provider.dialect().signs_in() && (provider.api_key_file.is_some() || !provider.secret_headers.is_empty())
+            {
+                let message = format!("provider {name} signs in on the dashboard and takes no key files");
+                return Err(ConfigError::Invalid(message).into());
+            }
             let base = base_client(name, provider)?;
             tracing::debug!(provider = name, dialect = ?provider.dialect(), lacks = ?base.capabilities().lacks().collect::<Vec<_>>(), "provider");
             // The key file first, then the files of the secret headers, in this order.
@@ -300,6 +301,8 @@ impl Gateway {
                 }),
             );
         }
+        let signing_in = providers.values().filter(|provider| provider.dialect.signs_in());
+        let sign_ins = SignIns::new(store.clone(), signing_in.cloned()).await;
 
         let names = config.clients.keys().map(String::as_str);
         let budgets =

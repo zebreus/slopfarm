@@ -795,10 +795,15 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   a refresh token. The access token is a JWT that names the account
   (`chatgpt_account_id`, which requests carry as `chatgpt-account-id`), its plan and its
   expiry, 10 days after it was issued. A refresh gives new tokens and uses the old
-  refresh token up. The Codex CLI refreshes 8 days after its last refresh; slopfarm a
-  day before the access token expires, so it never refreshes a copy of the CLI's
-  sign-in first. The key file keeps the tokens as the CLI's `auth.json` does:
-  `{"tokens": {"id_token", "access_token", "refresh_token"}}`.
+  refresh token up; the Codex CLI reports a used-up one as `refresh_token_reused` and
+  asks to sign in again. The CLI refreshes 8 days after its last refresh; slopfarm a
+  day before the access token expires. The database keeps the tokens in table
+  `sign_ins`, in the shape of `tokens` in the CLI's `auth.json`: `{"id_token",
+  "access_token", "refresh_token"}`. The dashboard also takes the CLI's `auth.json` and
+  refreshes its tokens at once, so that the refresh token is slopfarm's alone. The CLI's
+  copy must not be used after that: `codex logout` revokes its refresh token at
+  `/oauth/revoke` (`codex-rs/login/src/auth/revoke.rs`), and whether that revokes the
+  tokens that replaced it is not known; delete the file instead.
 - Requests: `POST /responses` with `stream: true` and `store: false`; slopfarm sends
   `include: ["reasoning.encrypted_content"]`, `reasoning.summary: "auto"`, and a
   `prompt_cache_key` from the start of the prompt where the consumer sends none. Seen

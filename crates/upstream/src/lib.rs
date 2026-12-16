@@ -43,7 +43,7 @@ pub use offer::{Offer, Uncensored};
 pub use price::Price;
 pub use quota::Window;
 pub use search::{Found, Page, Search};
-pub use signin::{Device, ISSUER, SignIn, Tokens};
+pub use signin::{Device, ISSUER, Tokens};
 pub use stream::Chunks;
 pub use tape::{Exchange, Tape};
 

@@ -137,17 +137,15 @@ base_url = "http://127.0.0.1:11434/v1"
 # api_key_file = "/run/secrets/openlux"
 # routing_models = []
 
-# Codex serves the models of a ChatGPT plan, such as Pro, to the account that signs in:
-# on the dashboard, by a code to enter at OpenAI. The key file keeps the sign-in, in the
-# shape of the Codex CLI's ~/.codex/auth.json; slopfarm creates it, and writes it anew a
-# day before the access token expires, so it must be writable, as in the state
-# directory. A copy of the Codex CLI's file works until the CLI refreshes its tokens;
-# sign in anew for slopfarm alone. Only send your own requests: OpenAI's terms forbid
-# sharing an account. slopfarm counts the requests at OpenAI's API prices and skips
-# Codex once a window of the plan is used up, before the plan's credits would pay.
+# Codex serves the models of a ChatGPT plan, such as Pro, to the account that signs in
+# on the dashboard: by a code to enter at OpenAI, or with the Codex CLI's
+# ~/.codex/auth.json, which slopfarm refreshes at once; then delete the CLI's file,
+# without `codex logout`, which revokes the tokens. It takes no key file: the database keeps the sign-in, and slopfarm refreshes it
+# a day before the access token expires. Only send your own requests: OpenAI's terms
+# forbid sharing an account. slopfarm counts the requests at OpenAI's API prices and
+# skips Codex once a window of the plan is used up, before the plan's credits would pay.
 # [providers.codex]
 # base_url = "https://chatgpt.com/backend-api/codex"
-# api_key_file = "/var/lib/slopfarm/codex.json"
 # plan = true
 
 # Decision models answer questions about a text with probabilities, at /v1/systemone in

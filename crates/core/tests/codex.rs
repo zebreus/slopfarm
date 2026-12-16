@@ -1,6 +1,6 @@
 //! A provider whose key is a sign-in, Codex: chats go to the Responses API with the access
-//! token of the sign-in file, encrypted reasoning comes back to it, and its plan's windows
-//! limit it. Against a mock of Codex's backend.
+//! token of the sign-in that the database keeps, encrypted reasoning comes back to it, and
+//! its plan's windows limit it. Against a mock of Codex's backend.
 
 mod common;
 
@@ -15,6 +15,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 
 use common::{Setup, chunks, serve, sse, temp_dir, text};
+use slopfarm_core::{Config, Gateway, Source, Store};
+use slopfarm_upstream::Tokens;
 
 /// The bodies that the backend got.
 type Seen = Arc<Mutex<Vec<Value>>>;
@@ -71,14 +73,18 @@ async fn a_signed_in_plan_answers_chats_with_reasoning_for_the_next_turn() {
     let seen = Seen::default();
     let base = serve(codex(seen.clone())).await.replace("/v1", "/backend-api/codex");
     let dir = temp_dir();
-    let sign_in = json!({"tokens": {"id_token": "i", "access_token": access(), "refresh_token": "r"}});
-    std::fs::write(dir.join("codex.json"), sign_in.to_string()).unwrap();
+    let tokens = Tokens {
+        id_token: None,
+        access_token: access(),
+        refresh_token: "r".into(),
+    };
+    let store = Store::open(&dir.join("journal.db")).await.unwrap();
+    store.sign_in("codex", &tokens).await.unwrap();
     let config = format!(
         r#"
         [providers.codex]
         base_url = "{base}"
         dialect = "codex"
-        api_key_file = "$DIR/codex.json"
         plan = true
         "#
     );
@@ -133,4 +139,18 @@ async fn a_signed_in_plan_answers_chats_with_reasoning_for_the_next_turn() {
     let records = setup.records().await;
     let usage: Vec<_> = records.iter().map(|r| (r.prompt_tokens, r.reasoning_tokens)).collect();
     assert_eq!(usage, [(Some(20), Some(8)), (Some(20), Some(8))]);
+}
+
+#[tokio::test]
+async fn a_provider_that_signs_in_takes_no_key_file() {
+    let config = r#"
+        [providers.codex]
+        base_url = "https://chatgpt.com/backend-api/codex"
+        api_key_file = "/run/secrets/codex"
+    "#;
+    let config = Config::parse(config, Source::Builtin).unwrap();
+    let store = Store::open(&temp_dir().join("journal.db")).await.unwrap();
+    let (journal, _writer) = store.journal(config.retention()).unwrap();
+    let error = Gateway::new(&config, journal, store).await.unwrap_err();
+    assert!(error.to_string().contains("signs in on the dashboard"), "{error}");
 }

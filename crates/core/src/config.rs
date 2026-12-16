@@ -242,9 +242,9 @@ pub struct Provider {
     /// The URL below which `/chat/completions` is, such as `https://api.openai.com/v1`;
     /// for a provider that only searches, that of its API, such as `https://api.tavily.com`.
     pub base_url: String,
-    /// The file that holds the API key. slopfarm reads it again when it changes. For a
-    /// provider whose key is a sign-in to an account, Codex, the file that keeps the
-    /// sign-in, which slopfarm creates and writes: it must be writable.
+    /// The file that holds the API key. slopfarm reads it again when it changes. A
+    /// provider whose key is a sign-in to an account, Codex, takes none: it signs in on
+    /// the dashboard.
     pub api_key_file: Option<PathBuf>,
     /// Headers to send with each request.
     #[serde(default)]

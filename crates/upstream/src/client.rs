@@ -21,7 +21,7 @@ use tokio::time::Instant;
 use crate::error::{error_body, refusal_or};
 use crate::normalize::Normalize;
 use crate::reach::Reach;
-use crate::signin::SignIn;
+use crate::signin::Tokens;
 use crate::stream::EventStream;
 use crate::stream::read_json;
 use crate::tape::Track;
@@ -270,29 +270,21 @@ impl Client {
 
     /// Authenticates requests with the key: as `Authorization: Bearer <key>`, or as the
     /// dialect wants it.
-    /// Codex's key is a sign-in, in the shape that [`SignIn`] reads: its access token, for
-    /// the account that the token names; a sign-in without tokens leaves the client
-    /// without a key.
     pub fn api_key(mut self, key: &str) -> Result<Self, Error> {
-        let key = match self.dialect {
-            Dialect::Codex => {
-                let sign_in: SignIn =
-                    serde_json::from_str(key).map_err(|e| Error::Config(format!("not a sign-in: {e}")))?;
-                let Some(tokens) = sign_in.tokens else {
-                    return Ok(self);
-                };
-                if let Some(account) = tokens.account() {
-                    self = self.secret_header("chatgpt-account-id", &account)?;
-                }
-                tokens.access_token
-            }
-            _ => key.to_owned(),
-        };
         let mut key =
             HeaderValue::try_from(key).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
         key.set_sensitive(true);
         self.key = Some(key);
         Ok(self)
+    }
+
+    /// Authenticates requests with a sign-in to a ChatGPT account, Codex's key: its access
+    /// token, for the account that the token names.
+    pub fn signed_in(mut self, tokens: &Tokens) -> Result<Self, Error> {
+        if let Some(account) = tokens.account() {
+            self = self.secret_header("chatgpt-account-id", &account)?;
+        }
+        self.api_key(&tokens.access_token)
     }
 
     /// Sends a header with every request, for example to identify the application.

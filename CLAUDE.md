@@ -56,7 +56,7 @@ files changed, and asks once per set of changes to fit them into the project.
   a model's own words (`judge.rs`), the journal with each request's
   attempts and, deduplicated and compressed, its bodies (`bodies.rs`), the keys that
   visitors of the farm donate (`donations.rs`), the sign-ins of providers whose key is
-  one, kept in their key files and refreshed (`signin.rs`), and for OpenTelemetry the instruments
+  one, kept in the database and refreshed (`signin.rs`), and for OpenTelemetry the instruments
   (`metrics.rs`) and each request's spans and measurements in the terms of the GenAI
   semantic conventions (`trace.rs`).
   `app`: command line, server, logging and the OTLP export (`telemetry.rs`), the Dioxus

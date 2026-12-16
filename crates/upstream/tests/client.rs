@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{CompletionRequest, FinishReason, Prompt};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, SignIn, Tape, Tokens, Web};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, Tape, Tokens, Web};
 use tokio::sync::mpsc;
 
 use common::{chat, chunk, connect, event_stream, request, serve, sse};
@@ -535,11 +535,15 @@ async fn a_chat_streams_from_the_responses_api() {
             }),
         );
     let base = serve(router).await.replace("/v1", "/backend-api/codex");
-    let sign_in = json!({"tokens": {"access_token": token, "refresh_token": "r"}}).to_string();
+    let tokens = Tokens {
+        id_token: None,
+        access_token: token,
+        refresh_token: "r".into(),
+    };
     let client = Client::new(&base)
         .unwrap()
         .with_dialect(Dialect::Codex)
-        .api_key(&sign_in)
+        .signed_in(&tokens)
         .unwrap();
 
     let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
@@ -554,11 +558,7 @@ async fn a_chat_streams_from_the_responses_api() {
     let windows = client.quota(None).await.unwrap().unwrap();
     assert_eq!((windows[0].name.as_str(), windows[0].used), ("week", 0.25));
 
-    let unsigned = Client::new(&base)
-        .unwrap()
-        .with_dialect(Dialect::Codex)
-        .api_key("{}")
-        .unwrap();
+    let unsigned = Client::new(&base).unwrap().with_dialect(Dialect::Codex);
     let refused = unsigned.stream(&mut request()).await.err().unwrap();
     assert!(
         matches!(
@@ -569,13 +569,6 @@ async fn a_chat_streams_from_the_responses_api() {
             }
         ),
         "a client without a key sends none"
-    );
-    assert!(
-        Client::new(&base)
-            .unwrap()
-            .with_dialect(Dialect::Codex)
-            .api_key("sk-1")
-            .is_err()
     );
 }
 
@@ -644,11 +637,6 @@ async fn a_device_code_signs_in_and_tokens_are_refreshed() {
         refresh_token: "refresh-2".into(),
     };
     assert!(refreshed == expected, "the issuer left out the id token, which stays");
-
-    let file = serde_json::to_string(&SignIn {
-        tokens: Some(refreshed),
-    })
-    .unwrap();
-    let read: SignIn = serde_json::from_str(&file).unwrap();
-    assert!(read.tokens == Some(expected));
+    let kept: Tokens = serde_json::from_str(&serde_json::to_string(&refreshed).unwrap()).unwrap();
+    assert!(kept == expected);
 }

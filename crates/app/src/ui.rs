@@ -319,7 +319,7 @@ fn SignIns(sign_ins: Vec<SignInRow>) -> Element {
     rsx! {
         section { class: "card",
             h2 { "Sign-ins" }
-            p { class: "muted", "Providers whose key is a sign-in to an account, such as Codex with a ChatGPT plan. Signing in shows a code to enter at OpenAI within 15 minutes. slopfarm keeps the sign-in in the provider's key file and refreshes it a day before the access token expires." }
+            p { class: "muted", "Providers whose key is a sign-in to an account, such as Codex with a ChatGPT plan. Signing in shows a code to enter at OpenAI within 15 minutes. A Codex CLI's auth.json signs in too: slopfarm refreshes it at once; then delete the CLI's file, without codex logout, which revokes the tokens. The database keeps the sign-in, and slopfarm refreshes it a day before the access token expires." }
             div { class: "scroll",
                 table {
                     thead { tr { th { "Provider" } th { "Account" } th { "Access token" } th { "Sign in" } } }
@@ -338,17 +338,26 @@ fn SignIns(sign_ins: Vec<SignInRow>) -> Element {
 #[component]
 fn SignInLine(row: SignInRow) -> Element {
     let mut failed = use_signal(|| None::<String>);
+    let mut pasted = use_signal(String::new);
     let provider = row.provider.clone();
     let start = move |_| {
         let provider = provider.clone();
         async move { failed.set(api::sign_in(provider).await.err().map(|e| e.to_string())) }
     };
+    let provider = row.provider.clone();
+    let import = move |_| {
+        let provider = provider.clone();
+        async move {
+            let imported = api::import_sign_in(provider, pasted()).await;
+            if imported.is_ok() {
+                pasted.set(String::new());
+            }
+            failed.set(imported.err().map(|e| e.to_string()));
+        }
+    };
     rsx! {
         tr {
-            td {
-                code { "{row.provider}" }
-                div { class: "muted", code { "{row.file}" } }
-            }
+            td { code { "{row.provider}" } }
             td {
                 if let Some(account) = &row.account {
                     code { "{account}" }
@@ -377,6 +386,11 @@ fn SignInLine(row: SignInRow) -> Element {
                     a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{url}" }
                 } else {
                     button { class: "more", onclick: start, if row.account.is_some() { "Sign in again" } else { "Sign in" } }
+                    details {
+                        summary { class: "muted", "or paste a Codex CLI's auth.json" }
+                        textarea { rows: 3, spellcheck: false, autocomplete: "off", value: "{pasted}", oninput: move |e| pasted.set(e.value()) }
+                        button { class: "more", onclick: import, "Sign in with it" }
+                    }
                 }
             }
         }
