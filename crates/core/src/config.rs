@@ -12,7 +12,7 @@ use slopfarm_types::ReasoningEffort;
 use slopfarm_upstream::Price;
 
 use crate::journal::Retention;
-use crate::recommend::RoutingModel;
+use crate::recommend::{RoutingModel, Scoring};
 
 /// The configuration that applies when there is no configuration file.
 pub const BUILTIN: &str = include_str!("builtin.toml");
@@ -98,6 +98,9 @@ pub struct Config {
     /// DecisionBench's scores of decision models, which the routing models' decisions go
     /// by, if it is configured.
     pub decision_bench: Option<DecisionBench>,
+    /// How `slopfarm/recommended-option` weighs the benchmarks' scores.
+    #[serde(default)]
+    pub recommended_option: RecommendedOption,
     /// The decision model that tells refusals in answers, if it is configured.
     pub judge: Option<Judge>,
 }
@@ -136,10 +139,50 @@ pub struct ModelsDev {
 pub struct DecisionBench {
     /// Where its leaderboard is; `https://www.decisionbench.lol/leaderboard.json` if not set.
     pub url: Option<String>,
-    /// The score that the decision models of `slopfarm/recommended-option` must have at
-    /// least; 60 if not set.
-    #[serde(default = "decision_floor")]
-    pub score_floor: f64,
+}
+
+/// How `slopfarm/recommended-option` weighs the scores of each endpoint's benchmark.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecommendedOption {
+    /// Chats, by Artificial Analysis's Intelligence Index at a model's best setting; at
+    /// least 29 if no floor is set.
+    #[serde(default)]
+    pub chats: Scores,
+    /// Decisions, by DecisionBench's score; at least 60 if no floor is set.
+    #[serde(default)]
+    pub decisions: Scores,
+}
+
+/// The score that an endpoint's candidates have at least, and one that its picks prefer:
+/// a model's chance grows from 5 points below it to 4 times at it and above.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scores {
+    pub floor: Option<f64>,
+    pub preference: Option<f64>,
+}
+
+impl RecommendedOption {
+    /// How chats weigh the scores.
+    pub(crate) fn chat_scoring(&self) -> Scoring {
+        self.chats.scoring(29.0)
+    }
+
+    /// How decisions weigh the scores.
+    pub(crate) fn decision_scoring(&self) -> Scoring {
+        self.decisions.scoring(60.0)
+    }
+}
+
+impl Scores {
+    /// How the scores weigh, with `floor` where none is set.
+    fn scoring(self, floor: f64) -> Scoring {
+        Scoring {
+            floor: self.floor.unwrap_or(floor),
+            preference: self.preference,
+        }
+    }
 }
 
 /// Where the benchmarks of Artificial Analysis come from.
@@ -155,13 +198,6 @@ pub struct ArtificialAnalysis {
     /// They replace slopfarm's own of the same models, such as Muse Spark 1.3's -6.
     #[serde(default)]
     pub ratings: BTreeMap<String, Rating>,
-    /// The score that the models of `slopfarm/recommended-option` must have at least at
-    /// their best setting; 29 if not set.
-    #[serde(default = "score_floor")]
-    pub score_floor: f64,
-    /// A score that the routing models prefer, if set: a model's chance grows from 5 points
-    /// below it to 4 times at it and above.
-    pub score_preference: Option<f64>,
 }
 
 /// A model rated like one that Artificial Analysis lists: at that model's settings, at its
@@ -596,14 +632,6 @@ fn review_at() -> f64 {
     0.25
 }
 
-fn score_floor() -> f64 {
-    29.0
-}
-
-fn decision_floor() -> f64 {
-    60.0
-}
-
 fn recommended() -> Vec<RoutingModel> {
     vec![RoutingModel::Recommended]
 }
@@ -702,17 +730,21 @@ mod tests {
         let ollama = &examples.providers["ollama"];
         assert_eq!(ollama.dialect(), slopfarm_upstream::Dialect::Ollama);
         assert_eq!(ollama.models["qwen3.5:9b"].cache_life, Some(Duration::from_secs(300)));
-        let aa = examples.artificial_analysis.unwrap();
+        assert_eq!(examples.artificial_analysis.unwrap().ratings.len(), 3);
+        let (chats, decisions) = (
+            examples.recommended_option.chat_scoring(),
+            examples.recommended_option.decision_scoring(),
+        );
         assert_eq!(
-            (aa.ratings.len(), aa.score_floor, aa.score_preference),
-            (3, 29.0, Some(45.0))
+            (chats.floor, chats.preference, decisions.floor),
+            (29.0, Some(45.0), 60.0)
         );
         let models_dev = examples.models_dev.unwrap().url;
         assert_eq!(models_dev.as_deref(), Some("https://models.dev/api.json"));
         let decisions = examples.decision_bench.unwrap();
         assert_eq!(
-            (decisions.url.as_deref(), decisions.score_floor),
-            (Some("https://www.decisionbench.lol/leaderboard.json"), 60.0)
+            decisions.url.as_deref(),
+            Some("https://www.decisionbench.lol/leaderboard.json")
         );
         let judge = examples.judge.unwrap();
         assert_eq!(

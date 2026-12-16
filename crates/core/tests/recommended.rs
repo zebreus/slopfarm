@@ -1022,7 +1022,7 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let seen = Seen::default();
     let go = go("go-1", false, 50, seen.clone()).await;
     let config = format!(
-        "{aa}score_floor = 25\nscore_preference = 45\n\
+        "{aa}[recommended_option]\nchats = {{ floor = 25, preference = 45 }}\n\
         [providers.go-1]\nbase_url = \"{go}\"\ndialect = \"opencode\"\n"
     );
     let setup = Setup::new(seen, dir, &config).await;

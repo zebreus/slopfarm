@@ -528,7 +528,8 @@ base_url = "https://artificialanalysis.ai/api/v2"  # default
 With the benchmarks, slopfarm also offers a routing model, `slopfarm/recommended-option`.
 It picks among the models of the providers that name it in `routing_models`, as every
 provider does by default. Of those, it takes the models that Artificial Analysis scores
-at least `score_floor`, 29 by default, in its Intelligence Index at their best setting,
+at least the `floor` of `chats` under `[recommended_option]`, 29 by default, in its
+Intelligence Index at their best setting,
 and that take 350,000 tokens of input, as their provider's model list or the
 configuration says (`context`). `routing_models = []` keeps a provider out, such as one
 paid by use that only aliases should reach. Without a provider that names it, the
@@ -537,7 +538,8 @@ routing model does not exist.
 With the scores of [DecisionBench](https://www.decisionbench.lol/) under
 `[decision_bench]`, the routing model takes decisions at `/v1/systemone` too. They go to
 the decision models of those providers: the models that take decisions and no chats, of
-those that DecisionBench scores at least `score_floor`, 60 by default, and whose context
+those that DecisionBench scores at least the `floor` of `decisions` under
+`[recommended_option]`, 60 by default, and whose context
 their provider's model list or the configuration states. DecisionBench gives every
 decision model of OpenRouter the same seven benchmarks, such as following written rules,
 weighing risk and reading long documents, and each model an overall score from 0 to 100:
@@ -547,7 +549,7 @@ as for Artificial Analysis, so that `perplexity/pplx-decider-v1.3:free` has the 
 `perplexity/pplx-decider-v1.3`. A model that it scores on some benchmarks only counts as
 unscored. slopfarm fetches the list at most every hour, and the database keeps it as
 fetched last. A pick among the decision models goes by score and cost as for chats, with
-5 points worth twice the cost and no preferred score. Most decision models list no price
+5 points worth twice the cost. Most decision models list no price
 of cached input, which then is that of input, and none of output. A free one counts
 against budgets at the least price that a provider asks for the same model, such as
 `perplexity/pplx-decider-v1.3:free` at that of `perplexity/pplx-decider-v1.3`. A decision
@@ -564,7 +566,6 @@ may take: 100,000, or less if no decision model takes as many.
 ```toml
 [decision_bench]
 url = "https://www.decisionbench.lol/leaderboard.json"  # default
-score_floor = 60                                        # default
 ```
 
 When a provider refuses a request, by a content filter or a policy, in an error or in its
@@ -705,15 +706,15 @@ how far the model is from its provider's frontier of score and cost, since model
 waste the provider's limits: with how many doublings it costs more than the cheapest
 model of its provider that scores as high, and with how many points it scores less than
 the best model of its provider that costs no more. So models of about the same value
-share the picks, and one that its provider has better for less gets few. With
-`score_preference`, a model's chance grows from 5 points below that score to 4 times at
-it and above, a little more near it.
+share the picks, and one that its provider has better for less gets few. With a
+`preference`, a model's chance grows from 5 points below that score to 4 times at it and
+above, a little more near it. The floors and preferences belong to the routing model, for
+chats and decisions each:
 
 ```toml
-[artificial_analysis]
-api_key_file = "/run/secrets/artificial-analysis"
-score_floor = 30
-score_preference = 45
+[recommended_option]
+chats = { floor = 30, preference = 45 }  # default: floor 29, no preference
+decisions = { floor = 60 }               # default: floor 60, no preference
 ```
 
 Providers cache what a prompt starts with, and a later prompt that starts the same reads

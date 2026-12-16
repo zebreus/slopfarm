@@ -93,7 +93,7 @@ async fn decision_bench(floor: f64) -> String {
     let leaderboard = move || async move { axum::Json(board) };
     let base = serve(Router::new().route("/leaderboard.json", get(leaderboard))).await;
     let url = format!("{}/leaderboard.json", base.trim_end_matches("/v1"));
-    format!("[decision_bench]\nurl = \"{url}\"\nscore_floor = {floor}\n")
+    format!("[decision_bench]\nurl = \"{url}\"\n[recommended_option]\ndecisions = {{ floor = {floor} }}\n")
 }
 
 /// The gateway in front of the mock as OpenRouter, and as OpenAI, whose decisions take

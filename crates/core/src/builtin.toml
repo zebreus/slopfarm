@@ -241,15 +241,12 @@ base_url = "http://127.0.0.1:11434/v1"
 # listed, with values scaled through later changes of the index.
 # With them, the routing model `slopfarm/recommended-option` sends each request to one of
 # the models of the providers that name it in `routing_models`, of those known to take
-# 350,000 tokens and to score at least `score_floor` at their best setting. With
-# `score_preference`, a model's chance grows from 5 points below that score to 4 times at
-# it and above, a little more near it.
+# 350,000 tokens and to score at least the floor of `[recommended_option]` (below) at
+# their best setting.
 # slopfarm's README says how the models are picked and at which effort they run.
 # [artificial_analysis]
 # api_key_file = "/run/secrets/artificial-analysis"
 # base_url = "https://artificialanalysis.ai/api/v2"
-# score_floor = 29       # default: 29
-# score_preference = 45  # default: none
 # A model that Artificial Analysis does not list counts for the routing models if it is
 # rated like one it lists: at that model's settings, at its own price, and with `points`
 # added to its score. With `effort`, it runs at that effort unless the request asks for
@@ -265,14 +262,21 @@ base_url = "http://127.0.0.1:11434/v1"
 # Scores of decision models from DecisionBench (https://www.decisionbench.lol/, CC BY
 # 4.0): every decision model of OpenRouter takes its seven benchmarks, for an overall
 # score from 0 to 100. With them, the routing model takes decisions: it sends each to one
-# of the decision models that DecisionBench scores at least `score_floor`, by their names
-# at OpenRouter, of those whose context the model list or the configuration states and
-# takes the decision, and picks as for chats, by score and cost. A decision takes at most
-# 100,000 tokens. The list is fetched at most every hour; the
-# database keeps it as fetched last.
+# of the decision models that DecisionBench scores at least the floor of
+# `[recommended_option]` (below), by their names at OpenRouter, of those whose context the
+# model list or the configuration states and takes the decision, and picks as for chats,
+# by score and cost. A decision takes at most 100,000 tokens. The list is fetched at most
+# every hour; the database keeps it as fetched last.
 # [decision_bench]
 # url = "https://www.decisionbench.lol/leaderboard.json"  # default
-# score_floor = 60  # default: 60
+
+# How `slopfarm/recommended-option` weighs the benchmarks' scores: of chats, Artificial
+# Analysis's Intelligence Index at a model's best setting; of decisions, DecisionBench's
+# score. Its candidates score at least `floor`. With `preference`, a model's chance grows
+# from 5 points below that score to 4 times at it and above, a little more near it.
+# [recommended_option]
+# chats = { floor = 29, preference = 45 }  # default: floor 29, no preference
+# decisions = { floor = 60 }               # default: floor 60, no preference
 
 # A decision model that judges answers. Models also refuse in their own words, at
 # length and with offers of other help, which no pattern catches. With a judge, each
