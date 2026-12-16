@@ -85,6 +85,8 @@ impl Dialect {
             Self::Tavily => Some(format!("{base}/usage")),
             // The credits of the team's plan in its billing month.
             Self::Firecrawl => Some(format!("{base}/team/credit-usage")),
+            // The windows of the ChatGPT plan, as the Codex CLI shows them.
+            Self::Codex => Some(format!("{}/backend-api/wham/usage", origin(base))),
             _ => None,
         }
     }
@@ -216,6 +218,34 @@ impl Dialect {
                     limits: |_| true,
                 }]
             }
+            // A plan has a window of 5 hours, a week, or both. Past them, Codex may spend the
+            // account's credits, so the fullest window counts as used up where the limit
+            // is reached.
+            Self::Codex => {
+                let CodexUsage { rate_limit } = parse(body)?;
+                let Some(limit) = rate_limit else {
+                    return Ok(Vec::new());
+                };
+                let reached = limit.limit_reached || !limit.allowed;
+                let windows = [limit.primary_window, limit.secondary_window].into_iter().flatten();
+                let fullest = windows.clone().map(|window| window.used_percent).fold(0.0, f64::max);
+                windows
+                    .map(|window| {
+                        let resets_at = UNIX_EPOCH + Duration::from_secs(window.reset_at);
+                        let length = Duration::from_secs(window.limit_window_seconds);
+                        Window {
+                            name: span(length),
+                            used: window.used_percent / 100.0,
+                            detail: None,
+                            starts_at: resets_at.checked_sub(length),
+                            resets_at: Some(resets_at),
+                            exhausted: window.used_percent >= 100.0 || reached && window.used_percent >= fullest,
+                            holds: None,
+                            limits: |_| true,
+                        }
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         };
         for window in &mut windows {
@@ -249,6 +279,37 @@ impl Dialect {
             limits: |_| true,
         })
     }
+}
+
+/// The name of a window of this length, such as `5 hours` or `week`.
+fn span(length: Duration) -> String {
+    match length.as_secs() {
+        604_800 => "week".into(),
+        86_400 => "day".into(),
+        seconds if seconds % 3600 == 0 => format!("{} hours", seconds / 3600),
+        seconds => format!("{} minutes", seconds / 60),
+    }
+}
+
+#[derive(Deserialize)]
+struct CodexUsage {
+    rate_limit: Option<RateLimit>,
+}
+
+#[derive(Deserialize)]
+struct RateLimit {
+    allowed: bool,
+    limit_reached: bool,
+    primary_window: Option<CodexWindow>,
+    secondary_window: Option<CodexWindow>,
+}
+
+/// A window of a ChatGPT plan; `reset_at` in seconds since 1970.
+#[derive(Clone, Deserialize)]
+struct CodexWindow {
+    used_percent: f64,
+    limit_window_seconds: u64,
+    reset_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -552,7 +613,38 @@ mod tests {
             url(Dialect::Firecrawl, "https://api.firecrawl.dev/v2").as_deref(),
             Some("https://api.firecrawl.dev/v2/team/credit-usage")
         );
+        assert_eq!(
+            url(Dialect::Codex, "https://chatgpt.com/backend-api/codex").as_deref(),
+            Some("https://chatgpt.com/backend-api/wham/usage")
+        );
         assert_eq!(url(Dialect::OpenAi, "https://api.openai.com/v1"), None);
+    }
+
+    // As seen live on 2026-12-16, with a window of 5 hours added as the Codex CLI reads it.
+    #[test]
+    fn codex_reports_the_windows_of_the_plan() {
+        let window = |used, seconds, at| {
+            serde_json::json!({"used_percent": used,
+            "limit_window_seconds": seconds, "reset_after_seconds": 0, "reset_at": at})
+        };
+        let usage = |reached: bool, secondary| {
+            serde_json::json!({"plan_type": "pro", "rate_limit": {
+            "allowed": !reached, "limit_reached": reached,
+            "primary_window": window(80, 604_800, 1_797_890_775), "secondary_window": secondary},
+            "credits": {"has_credits": true, "balance": "100"}})
+        };
+        let windows = read(Dialect::Codex, usage(false, window(100, 18_000, 1_796_510_000)));
+        let seen: Vec<_> = windows.iter().map(|w| (w.name.as_str(), w.used, w.exhausted)).collect();
+        assert_eq!(seen, [("week", 0.8, false), ("5 hours", 1.0, true)]);
+        let at = |secs| Some(UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(
+            (windows[0].starts_at, windows[0].resets_at),
+            (at(1_797_285_975), at(1_797_890_775))
+        );
+
+        let reached = read(Dialect::Codex, usage(true, serde_json::Value::Null));
+        assert_eq!((reached.len(), reached[0].exhausted), (1, true), "the fullest window");
+        assert!(read(Dialect::Codex, serde_json::json!({"rate_limit": null})).is_empty());
     }
 
     // Answers as seen live on 2026-12-05.

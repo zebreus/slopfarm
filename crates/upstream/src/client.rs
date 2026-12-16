@@ -14,13 +14,16 @@ use hyper_util::client::legacy;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use ipnet::IpNet;
+use serde::de::DeserializeOwned;
 use slopfarm_types::{ModelList, Streamed};
+use tokio::time::Instant;
 
 use crate::error::{error_body, refusal_or};
 use crate::normalize::Normalize;
 use crate::reach::Reach;
+use crate::signin::SignIn;
 use crate::stream::EventStream;
-use crate::stream::{parse, read_json};
+use crate::stream::read_json;
 use crate::tape::Track;
 use crate::{Capabilities, Chunks, Dialect, Error, Found, Price, Search, Tape, Window, Wire, price};
 
@@ -112,6 +115,34 @@ impl Web {
                     }
                 }
             }
+        })
+        .await
+    }
+}
+
+impl Web {
+    /// The body of the answer to a POST of `body`, which is of `content_type`, without
+    /// redirects; an error for an answer that is no success.
+    pub(crate) async fn post(&self, url: &str, content_type: &str, body: String) -> Result<Bytes, Error> {
+        let request = (Request::post(url)
+            .header(USER_AGENT, AGENT)
+            .header(CONTENT_TYPE, content_type))
+        .body(Full::from(body))
+        .map_err(|e| Error::Config(format!("invalid URL {url}: {e}")))?;
+        timed(LOOKUP, async {
+            let response = self.http.request(request).await.map_err(Error::Request)?;
+            let status = response.status();
+            let body = (Limited::new(response.into_body(), ERROR_BODY_LIMIT).collect().await)
+                .map_err(Error::Body)?
+                .to_bytes();
+            if status.is_success() {
+                return Ok(body);
+            }
+            Err(Error::Api {
+                status,
+                body: Box::new(error_body(&body)),
+                retry_after: None,
+            })
         })
         .await
     }
@@ -239,7 +270,24 @@ impl Client {
 
     /// Authenticates requests with the key: as `Authorization: Bearer <key>`, or as the
     /// dialect wants it.
+    /// Codex's key is a sign-in, in the shape that [`SignIn`] reads: its access token, for
+    /// the account that the token names; a sign-in without tokens leaves the client
+    /// without a key.
     pub fn api_key(mut self, key: &str) -> Result<Self, Error> {
+        let key = match self.dialect {
+            Dialect::Codex => {
+                let sign_in: SignIn =
+                    serde_json::from_str(key).map_err(|e| Error::Config(format!("not a sign-in: {e}")))?;
+                let Some(tokens) = sign_in.tokens else {
+                    return Ok(self);
+                };
+                if let Some(account) = tokens.account() {
+                    self = self.secret_header("chatgpt-account-id", &account)?;
+                }
+                tokens.access_token
+            }
+            _ => key.to_owned(),
+        };
         let mut key =
             HeaderValue::try_from(key).map_err(|_| Error::Config("API key is not a valid header value".into()))?;
         key.set_sensitive(true);
@@ -287,8 +335,12 @@ impl Client {
     ) -> Result<Chunks<E::Chunk>, Error> {
         *request.stream_mut() = Some(true);
         self.check(request, true)?;
-        let start = tokio::time::Instant::now() + self.timeout;
+        let start = Instant::now() + self.timeout;
         timed(self.timeout, async {
+            // Codex speaks only the Responses API.
+            if self.dialect == Dialect::Codex {
+                return request.respond(self, start).await;
+            }
             let (response, track) = self.post(request).await?;
             let json = response
                 .headers()
@@ -310,7 +362,7 @@ impl Client {
             return Ok(ModelList::new(Vec::new()));
         }
         timed(LOOKUP, async {
-            parse(&self.get(&self.url(self.dialect.models_path())).await?)
+            (self.dialect).read_models(&self.get(&self.url(self.dialect.models_path())).await?)
         })
         .await
     }
@@ -382,12 +434,37 @@ impl Client {
     async fn post<E: Wire>(&self, request: &E) -> Result<(Response<Incoming>, Track), Error> {
         let spelled = request.spell(self.dialect);
         let body = serde_json::to_vec(spelled.as_ref().unwrap_or(request)).expect("wire types always serialize");
+        let session = (self.dialect.session_header()).and_then(|name| Some((name, request.session()?)));
+        self.post_body(E::PATH, body, session).await
+    }
+
+    /// Posts a body to a path below the base URL, on the tape if there is one; the answer
+    /// and where its bytes go.
+    async fn post_body(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        session: Option<(HeaderName, u64)>,
+    ) -> Result<(Response<Incoming>, Track), Error> {
         let body = Bytes::from(body);
         let track = (self.tape.as_ref()).map_or_else(Track::default, |tape| tape.start(body.clone()));
-        let url = self.url(E::PATH);
-        let session = (self.dialect.session_header()).and_then(|name| Some((name, request.session()?)));
-        let response = (self.execute(Method::POST, &url, Full::new(body), session, &track)).await?;
+        let response = (self.execute(Method::POST, &self.url(path), Full::new(body), session, &track)).await?;
         Ok((response, track))
+    }
+
+    /// Posts a body to a path below the base URL and streams the events of the answer,
+    /// whose first may take until `start`.
+    pub(crate) async fn post_events<T>(&self, path: &str, body: Vec<u8>, start: Instant) -> Result<Chunks<T>, Error>
+    where
+        T: DeserializeOwned + Normalize + Unpin + Send + 'static,
+    {
+        let (response, track) = self.post_body(path, body, None).await?;
+        Ok(Box::pin(EventStream::new(
+            response.into_body(),
+            start,
+            self.idle_timeout,
+            track,
+        )))
     }
 
     /// The URL of a path below the base URL.

@@ -2,16 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::future::Future;
 
 use serde::{Deserialize, Serialize};
 use slopfarm_types::{
-    ChatRequest, CompletionRequest, Content, ContentPart, DecisionRequest, Endpoint, Message, Modality,
-    NamedToolChoice, ResponseFormat, Role, Tool, ToolChoice, ToolChoiceMode,
+    ChatCompletionChunk, ChatRequest, CompletionRequest, Content, ContentPart, DecisionRequest, Endpoint, Message,
+    Modality, NamedToolChoice, ResponseFormat, Role, Streamed, Tool, ToolChoice, ToolChoiceMode,
 };
+use tokio::time::Instant;
 
-use crate::Dialect;
 use crate::dialect::stable_hash;
 use crate::normalize::Normalize;
+use crate::{Chunks, Client, Dialect, Error};
 
 /// A part of the API, OpenAI's or System One's, that an endpoint may lack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -170,6 +172,19 @@ pub trait Wire: Endpoint<Response: Normalize> {
         None
     }
 
+    /// Streams the request from a provider that speaks only the Responses API, whose first
+    /// event may take until `start`; a request that has no form there fails.
+    fn respond(
+        &self,
+        _client: &Client,
+        _start: Instant,
+    ) -> impl Future<Output = Result<Chunks<Self::Chunk>, Error>> + Send
+    where
+        Self: Streamed,
+    {
+        async { Err(Error::Unsupported(Self::ENDPOINT)) }
+    }
+
     /// The features a request sent this way uses.
     fn features_when(&self, streaming: bool) -> BTreeSet<Feature> {
         let mut used = self.features();
@@ -190,6 +205,14 @@ impl Wire for ChatRequest {
 
     fn spell(&self, dialect: Dialect) -> Option<Self> {
         dialect.spell_chat(self)
+    }
+
+    fn respond(
+        &self,
+        client: &Client,
+        start: Instant,
+    ) -> impl Future<Output = Result<Chunks<ChatCompletionChunk>, Error>> + Send {
+        client.respond(self, start)
     }
 
     /// A hash of the tools and the first message, such as an agent's system prompt, with

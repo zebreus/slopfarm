@@ -49,6 +49,9 @@ pub enum Dialect {
     Entrim,
     /// OpenLux, a relay that bills by use and runs a fork of new-api.
     OpenLux,
+    /// The backend of OpenAI's Codex, which serves a ChatGPT plan to an account signed in
+    /// by device code, and speaks only the Responses API.
+    Codex,
     OpenRouter,
     Requesty,
     /// Vercel's AI Gateway.
@@ -112,6 +115,7 @@ impl Dialect {
             _ if on("ablitron.com") => Self::Ablitron,
             _ if on("entrim.ai") => Self::Entrim,
             _ if on("openlux.ai") => Self::OpenLux,
+            _ if on("chatgpt.com") && uri.path().starts_with("/backend-api/codex") => Self::Codex,
             _ if on("openrouter.ai") => Self::OpenRouter,
             _ if on("router.requesty.ai") || on("router.eu.requesty.ai") => Self::Requesty,
             _ if on("ai-gateway.vercel.sh") => Self::Vercel,
@@ -410,6 +414,36 @@ impl Dialect {
                 Functions,
                 Decisions,
             ],
+            // Seen live on 2026-12-16: `temperature` and `top_p` get 400. The Responses API
+            // has no stop sequences, choices, seeds, penalties, logit biases, message names,
+            // predicted outputs or `max_tokens`. slopfarm translates what Codex itself
+            // sends: streams, with images inline, without the faster tiers that use more
+            // of the plan and without web search. The rest counts as lacking.
+            Self::Codex => &[
+                WholeAnswers,
+                MultipleChoices,
+                Stop,
+                Seed,
+                LogitBias,
+                Penalties,
+                Sampling,
+                Logprobs,
+                Prediction,
+                EndUserIds,
+                Metadata,
+                ServiceTier,
+                WebSearch,
+                JsonObject,
+                AudioOutput,
+                AudioInput,
+                Files,
+                RemoteImages,
+                Functions,
+                MessageNames,
+                MaxTokens,
+                TextCompletions,
+                Decisions,
+            ],
             // OpenRouter passes parameters it does not list to providers that may ignore them.
             // Some of its models have no endpoint that fetches image URLs.
             Self::OpenRouter => &[
@@ -461,6 +495,8 @@ impl Dialect {
     pub(crate) fn models_path(self) -> &'static str {
         match self {
             Self::OpenRouter => "/models?output_modalities=text,decisions",
+            // Codex lists the models that a client of its version may use.
+            Self::Codex => "/models?client_version=0.178.0",
             _ => "/models",
         }
     }

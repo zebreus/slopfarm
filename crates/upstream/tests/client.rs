@@ -3,16 +3,20 @@
 mod common;
 
 use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::{any, get, post};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use slopfarm_types::{CompletionRequest, FinishReason, Prompt};
-use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, Tape, Web};
+use slopfarm_upstream::{Capabilities, Client, Dialect, Error, Exchange, Feature, SignIn, Tape, Tokens, Web};
 use tokio::sync::mpsc;
 
 use common::{chat, chunk, connect, event_stream, request, serve, sse};
@@ -480,4 +484,171 @@ async fn what_the_provider_lacks_is_refused_before_sending() {
         0,
         "nothing reached the provider"
     );
+}
+
+// Codex: the client against a mock of its backend, and the sign-in against a mock of
+// OpenAI's.
+
+/// An access token of the account `acct-1`, unsigned.
+fn access(exp: u64) -> String {
+    let claims = json!({"exp": exp, "https://api.openai.com/auth": {"chatgpt_account_id": "acct-1"}});
+    format!("e30.{}.", URL_SAFE_NO_PAD.encode(claims.to_string()))
+}
+
+fn event(value: Value) -> String {
+    format!("event: {}\ndata: {value}\n\n", value["type"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn a_chat_streams_from_the_responses_api() {
+    let token = access(1_900_000_000);
+    let expected = format!("Bearer {token}");
+    let router = Router::new()
+        .route(
+            "/backend-api/codex/responses",
+            post(move |headers: HeaderMap, body: axum::Json<Value>| async move {
+                let Some(authorization) = headers.get(header::AUTHORIZATION) else {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                };
+                assert_eq!(authorization, &expected);
+                assert_eq!(headers["chatgpt-account-id"], "acct-1");
+                assert_eq!(body["input"][0]["content"][0], json!({"type": "input_text", "text": "hi"}));
+                assert_eq!((&body["store"], &body["stream"]), (&json!(false), &json!(true)));
+                sse([
+                    event(json!({"type": "response.created", "response": {"id": "resp_1", "created_at": 1, "model": "m"}})),
+                    event(json!({"type": "response.output_text.delta", "delta": "hello"})),
+                    event(json!({"type": "response.completed", "response": {"usage": {
+                        "input_tokens": 3, "output_tokens": 1, "total_tokens": 4}}})),
+                ])
+                .into_response()
+            }),
+        )
+        .route(
+            "/backend-api/codex/models",
+            get(|| async { axum::Json(json!({"models": [{"slug": "m", "visibility": "list"}]})) }),
+        )
+        .route(
+            "/backend-api/wham/usage",
+            get(|| async {
+                axum::Json(json!({"rate_limit": {"allowed": true, "limit_reached": false, "primary_window":
+                    {"used_percent": 25, "limit_window_seconds": 604_800, "reset_at": 1_900_000_000}}}))
+            }),
+        );
+    let base = serve(router).await.replace("/v1", "/backend-api/codex");
+    let sign_in = json!({"tokens": {"access_token": token, "refresh_token": "r"}}).to_string();
+    let client = Client::new(&base)
+        .unwrap()
+        .with_dialect(Dialect::Codex)
+        .api_key(&sign_in)
+        .unwrap();
+
+    let chunks: Vec<_> = client.stream(&mut request()).await.unwrap().collect().await;
+    let chunks: Vec<_> = chunks.into_iter().map(Result::unwrap).collect();
+    let text: String = (chunks.iter())
+        .filter_map(|c| c.choices.first()?.delta.content.clone())
+        .collect();
+    assert_eq!((text.as_str(), chunks[0].id.as_str()), ("hello", "resp_1"));
+    assert_eq!(chunks.last().unwrap().usage.as_ref().unwrap().total_tokens, 4);
+
+    assert_eq!(client.models().await.unwrap().data[0].id, "m");
+    let windows = client.quota(None).await.unwrap().unwrap();
+    assert_eq!((windows[0].name.as_str(), windows[0].used), ("week", 0.25));
+
+    let unsigned = Client::new(&base)
+        .unwrap()
+        .with_dialect(Dialect::Codex)
+        .api_key("{}")
+        .unwrap();
+    let refused = unsigned.stream(&mut request()).await.err().unwrap();
+    assert!(
+        matches!(
+            refused,
+            Error::Api {
+                status: StatusCode::UNAUTHORIZED,
+                ..
+            }
+        ),
+        "a client without a key sends none"
+    );
+    assert!(
+        Client::new(&base)
+            .unwrap()
+            .with_dialect(Dialect::Codex)
+            .api_key("sk-1")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_device_code_signs_in_and_tokens_are_refreshed() {
+    let polls = Arc::new(Mutex::new(0));
+    let polled = polls.clone();
+    let router = Router::new()
+        .route(
+            "/api/accounts/deviceauth/usercode",
+            post(|body: axum::Json<Value>| async move {
+                assert_eq!(body["client_id"], "app_EMoamEEZ73f0CkXaXp7hrann");
+                axum::Json(json!({"device_auth_id": "dev-1", "user_code": "ABCD-1234", "interval": "1"}))
+            }),
+        )
+        .route(
+            "/api/accounts/deviceauth/token",
+            post(move |body: axum::Json<Value>| async move {
+                assert_eq!(*body, json!({"device_auth_id": "dev-1", "user_code": "ABCD-1234"}));
+                let mut polls = polled.lock().unwrap();
+                *polls += 1;
+                match *polls {
+                    1 => StatusCode::FORBIDDEN.into_response(),
+                    _ => axum::Json(json!({"authorization_code": "code-1", "code_challenge": "c",
+                        "code_verifier": "verifier-1"}))
+                    .into_response(),
+                }
+            }),
+        )
+        .route(
+            "/oauth/token",
+            post(|headers: HeaderMap, body: String| async move {
+                let tokens = match headers[header::CONTENT_TYPE].to_str().unwrap() {
+                    "application/x-www-form-urlencoded" => {
+                        assert!(body.contains("grant_type=authorization_code&client_id=app_EMoamEEZ73f0CkXaXp7hrann"));
+                        assert!(body.contains("code=code-1") && body.contains("code_verifier=verifier-1"));
+                        assert!(body.contains("redirect_uri=http%3A%2F%2F"));
+                        json!({"id_token": "id-1", "access_token": "access-1", "refresh_token": "refresh-1"})
+                    }
+                    _ => {
+                        let body: Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(
+                            (&body["grant_type"], &body["refresh_token"]),
+                            (&json!("refresh_token"), &json!("refresh-1"))
+                        );
+                        json!({"access_token": "access-2", "refresh_token": "refresh-2"})
+                    }
+                };
+                axum::Json(tokens)
+            }),
+        );
+    let issuer = serve(router).await.replace("/v1", "");
+    let web = Web::default();
+
+    let device = web.device_code(&issuer).await.unwrap();
+    assert_eq!(
+        (device.code.as_str(), device.url.clone()),
+        ("ABCD-1234", format!("{issuer}/codex/device"))
+    );
+    let tokens = web.signed_in(&issuer, &device).await.unwrap();
+    assert_eq!(*polls.lock().unwrap(), 2, "once before the user entered the code");
+    let refreshed = web.refresh(&issuer, &tokens).await.unwrap();
+    let expected = Tokens {
+        id_token: Some("id-1".into()),
+        access_token: "access-2".into(),
+        refresh_token: "refresh-2".into(),
+    };
+    assert!(refreshed == expected, "the issuer left out the id token, which stays");
+
+    let file = serde_json::to_string(&SignIn {
+        tokens: Some(refreshed),
+    })
+    .unwrap();
+    let read: SignIn = serde_json::from_str(&file).unwrap();
+    assert!(read.tokens == Some(expected));
 }

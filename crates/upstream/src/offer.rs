@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use slopfarm_types::{Model, ReasoningEffort, Value};
+use slopfarm_types::{Extra, Model, ModelList, ReasoningEffort, Value};
 
 use crate::price::GO_PRICE;
-use crate::{Dialect, Feature, Price};
+use crate::stream::parse;
+use crate::{Dialect, Error, Feature, Price};
 
 /// A model as its provider's model list describes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +55,41 @@ impl fmt::Display for Uncensored {
     }
 }
 
+/// What slopfarm keeps of the models in Codex's list, which also holds their instructions
+/// and Codex's settings for them.
+const CODEX_KEEPS: [&str; 6] = [
+    "display_name",
+    "description",
+    "context_window",
+    "max_context_window",
+    "input_modalities",
+    "supported_reasoning_levels",
+];
+
 impl Dialect {
+    /// The provider's model list in OpenAI's shape. Codex lists `models` by their `slug`,
+    /// some hidden from its picker, which slopfarm leaves out too.
+    pub(crate) fn read_models(self, body: &[u8]) -> Result<ModelList, Error> {
+        if self != Self::Codex {
+            return parse(body);
+        }
+        #[derive(Deserialize)]
+        struct Codex {
+            models: Vec<Extra>,
+        }
+        let Codex { models } = parse(body)?;
+        let listed = models
+            .into_iter()
+            .filter(|model| model.get("visibility").is_none_or(|v| v == "list"));
+        let models = listed.filter_map(|mut extra| {
+            let mut model = Model::new(extra.remove("slug")?.as_str()?, "openai");
+            extra.retain(|name, _| CODEX_KEEPS.contains(&name.as_str()));
+            model.extra = extra;
+            Some(model)
+        });
+        Ok(ModelList::new(models.collect()))
+    }
+
     /// What the provider's model list says about a model.
     pub fn offer(self, model: &Model) -> Offer {
         let extra = &model.extra;
@@ -149,14 +184,25 @@ impl Dialect {
                     offer.lacks.push(Feature::ToolChoice);
                 }
             }
+            // Seen live on 2026-12-16: models took 300,000 tokens within a `context_window`
+            // of 272,000, which is where Codex compacts a conversation.
+            Self::Codex => {
+                offer.context = extra.get("max_context_window").and_then(Value::as_u64);
+                offer.efforts = (extra.get("supported_reasoning_levels").and_then(Value::as_array)).map(|levels| {
+                    let named = levels.iter().filter_map(|level| level["effort"].as_str());
+                    named.map(ReasoningEffort::from).collect()
+                });
+            }
             _ => {}
         }
         // Lists that name the input a model takes, or flag it: OpenRouter's
         // `architecture.input_modalities`, the `modalities.input` of OpenCode and Vercel,
-        // which name media types such as `image/png` and PDFs as `pdf`, Requesty's
-        // `supports_vision` and `supports_vision_url`, and Mistral's `capabilities`.
+        // which name media types such as `image/png` and PDFs as `pdf`, Codex's
+        // `input_modalities`, Requesty's `supports_vision` and `supports_vision_url`, and
+        // Mistral's `capabilities`.
         let modalities = (extra.get("architecture").and_then(|a| a["input_modalities"].as_array()))
-            .or_else(|| extra.get("modalities").and_then(|m| m["input"].as_array()));
+            .or_else(|| extra.get("modalities").and_then(|m| m["input"].as_array()))
+            .or_else(|| extra.get("input_modalities").and_then(Value::as_array));
         let takes =
             |name: &str| modalities.map(|list| (list.iter().filter_map(Value::as_str)).any(|m| kind(m) == name));
         let flag = |name: &str| extra.get(name).and_then(Value::as_bool);
@@ -209,6 +255,29 @@ mod tests {
 
     fn model(value: Value) -> Model {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn codex_lists_the_models_of_its_picker() {
+        let list = json!({"models": [
+            {"slug": "gpt-6-sol", "visibility": "list", "context_window": 272_000, "max_context_window": 872_000,
+             "input_modalities": ["text"], "base_instructions": "You are Codex.",
+             "supported_reasoning_levels": [{"effort": "low", "description": "Fast"}, {"effort": "ultra"}]},
+            {"slug": "codex-auto-review", "visibility": "hide"},
+        ]});
+        let list = Dialect::Codex.read_models(list.to_string().as_bytes()).unwrap();
+        let [sol] = &list.data[..] else {
+            panic!("one listed model")
+        };
+        assert_eq!(
+            (sol.id.as_str(), sol.extra.get("base_instructions")),
+            ("gpt-6-sol", None)
+        );
+        let offer = Dialect::Codex.offer(sol);
+        assert_eq!(offer.context, Some(872_000));
+        let efforts = [ReasoningEffort::Low, ReasoningEffort::from("ultra")];
+        assert_eq!(offer.efforts.as_deref(), Some(&efforts[..]));
+        assert_eq!(offer.lacks, [Feature::Images, Feature::AudioInput, Feature::Files]);
     }
 
     // Trimmed from the lists as seen live on 2026-12-06.

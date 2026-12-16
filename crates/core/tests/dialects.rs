@@ -463,6 +463,64 @@ fn entrim(b: &Value) -> Option<&'static str> {
     ])
 }
 
+/// Codex documents no API. Its request fields, as the Codex CLI sends them
+/// (`codex-rs/codex-api`, rust-v0.178.0), and `max_output_tokens`, seen live on 2026-12-16,
+/// as were 400 for `temperature`, `top_p` and system messages. It streams, stores nothing,
+/// takes function and custom tools, text and image parts, and images inline, as Codex
+/// sends them.
+fn codex(b: &Value) -> Option<&'static str> {
+    let listed = [
+        "model",
+        "instructions",
+        "input",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "store",
+        "stream",
+        "include",
+        "service_tier",
+        "prompt_cache_key",
+        "text",
+        "client_metadata",
+        "max_output_tokens",
+    ];
+    let input = b["input"].as_array().cloned().unwrap_or_default();
+    let parts: Vec<_> = (input.iter())
+        .filter_map(|item| item["content"].as_array().cloned())
+        .flatten()
+        .collect();
+    let kinds = ["input_text", "input_image", "output_text", "refusal"];
+    first([
+        (unlisted(b, &listed), "not a request field"),
+        (
+            b["stream"] != true || b["store"] != false,
+            "it streams and stores nothing",
+        ),
+        (
+            input.iter().any(|item| item["role"] == "system"),
+            "system messages are not allowed",
+        ),
+        (
+            b["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["type"] != "function" && t["type"] != "custom")),
+            "function and custom tools",
+        ),
+        (
+            parts.iter().any(|p| !kinds.iter().any(|kind| p["type"] == *kind)),
+            "text and image parts",
+        ),
+        (
+            parts
+                .iter()
+                .any(|p| p["image_url"].as_str().is_some_and(|url| url.starts_with("http"))),
+            "images inline",
+        ),
+    ])
+}
+
 /// [Chat completions](https://doc.openlux.ai/en/reference/): its request body; seen live on
 /// 2026-12-06, the groups that resell Codex return one choice and ignore `stop`.
 fn openlux(b: &Value) -> Option<&'static str> {
@@ -768,7 +826,7 @@ fn generic(_: &Value) -> Option<&'static str> {
     None
 }
 
-const PROVIDERS: [(&str, Rules); 33] = [
+const PROVIDERS: [(&str, Rules); 34] = [
     ("generic", generic),
     ("openai", openai),
     ("azure", openai),
@@ -792,6 +850,7 @@ const PROVIDERS: [(&str, Rules); 33] = [
     ("ablitron", ablitron),
     ("entrim", entrim),
     ("openlux", openlux),
+    ("codex", codex),
     ("vllm", vllm),
     ("perplexity", perplexity),
     ("cohere", cohere),
@@ -915,13 +974,30 @@ fn requests(image: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// A provider that answers what its documentation allows and records what it does not.
+/// A provider that answers what its documentation allows and records what it does not,
+/// with chat completions or, for Codex, the Responses API.
 fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
+    let refused = move |body: &Value| {
+        let reason = rules(body)?;
+        broken.lock().unwrap().push(format!("{reason}: {body}"));
+        let error = json!({"error": {"message": reason, "type": "invalid_request_error"}});
+        Some((StatusCode::BAD_REQUEST, axum::Json(error)).into_response())
+    };
+    let respond = refused.clone();
+    let respond = move |axum::Json(body): axum::Json<Value>| async move {
+        if let Some(refusal) = respond(&body) {
+            return refusal;
+        }
+        sse([
+            json!({"type": "response.created", "response": {"id": "up", "created_at": 1, "model": "m"}}),
+            json!({"type": "response.output_text.delta", "delta": "ok"}),
+            json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 2,
+                "total_tokens": 5}}}),
+        ])
+    };
     let answer = move |axum::Json(body): axum::Json<Value>| async move {
-        if let Some(reason) = rules(&body) {
-            broken.lock().unwrap().push(format!("{reason}: {body}"));
-            let error = json!({"error": {"message": reason, "type": "invalid_request_error"}});
-            return (StatusCode::BAD_REQUEST, axum::Json(error)).into_response();
+        if let Some(refusal) = refused(&body) {
+            return refusal;
         }
         let n = body["n"].as_u64().unwrap_or(1);
         let usage = json!({"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5});
@@ -948,7 +1024,9 @@ fn provider(rules: Rules, broken: Arc<Mutex<Vec<String>>>) -> Router {
         axum::Json(json!({"id": "up", "object": "chat.completion", "created": 1, "model": "m", "usage": usage, "choices": choices}))
             .into_response()
     };
-    Router::new().route("/v1/chat/completions", post(answer))
+    Router::new()
+        .route("/v1/chat/completions", post(answer))
+        .route("/v1/responses", post(respond))
 }
 
 /// What the consumer got, if it is neither a complete answer nor a clean refusal.
