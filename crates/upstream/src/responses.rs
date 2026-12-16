@@ -46,8 +46,7 @@ impl Normalize for Value {
 }
 
 /// A chat request as a Responses request: streamed, stored nowhere, with the reasoning that
-/// the model encrypts for the next turns, and a prompt cache key for the start of the
-/// prompt where the consumer sends none.
+/// the model encrypts for the next turns, and the session as its prompt cache key.
 fn request(chat: &ChatRequest, session: Option<u64>) -> Value {
     let custom: HashSet<&str> = (chat.messages.iter())
         .flat_map(|message| message.tool_calls.iter().flatten())
@@ -142,18 +141,23 @@ fn request(chat: &ChatRequest, session: Option<u64>) -> Value {
         _ => Value::Null,
     };
     let text = compact(json!({"verbosity": chat.verbosity, "format": format}));
-    // The session, as the `session-id` header names it too, as Codex's own client does.
-    let cache_key = (chat.prompt_cache_key.clone()).or_else(|| Some(session?.to_string()));
+    // A choice among no tools means nothing, and Codex rejects `required` without tools.
+    let tools = (!tools.is_empty()).then_some(tools);
+    let (tool_choice, parallel_tool_calls) = match tools {
+        Some(_) => (tool_choice, chat.parallel_tool_calls),
+        None => (None, None),
+    };
     compact(json!({
         "model": chat.model,
         "input": input,
-        "tools": (!tools.is_empty()).then_some(tools),
+        "tools": tools,
         "tool_choice": tool_choice,
-        "parallel_tool_calls": chat.parallel_tool_calls,
+        "parallel_tool_calls": parallel_tool_calls,
         "reasoning": compact(json!({"effort": chat.reasoning_effort, "summary": "auto"})),
         "text": (text != json!({})).then_some(text),
         "max_output_tokens": chat.max_completion_tokens,
-        "prompt_cache_key": cache_key,
+        // The session, as the `session-id` header names it too, as Codex's own client does.
+        "prompt_cache_key": session.map(|session| session.to_string()),
         "include": ["reasoning.encrypted_content"],
         "store": false,
         "stream": true,
@@ -312,7 +316,7 @@ mod tests {
             {"type": "custom", "custom": {"name": "patch", "format": {"type": "grammar",
                 "grammar": {"syntax": "lark", "definition": "start: /.+/"}}}},
         ], "tool_choice": {"type": "function", "function": {"name": "look"}}, "reasoning_effort": "high",
-           "max_completion_tokens": 100, "verbosity": "low", "prompt_cache_key": "k",
+           "max_completion_tokens": 100, "verbosity": "low",
            "response_format": {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}}))
         .unwrap();
         assert_eq!(
@@ -333,15 +337,17 @@ mod tests {
             ], "tool_choice": {"type": "function", "name": "look"},
                "reasoning": {"effort": "high", "summary": "auto"},
                "text": {"verbosity": "low", "format": {"type": "json_schema", "name": "a", "schema": {"type": "object"}}},
-               "max_output_tokens": 100, "prompt_cache_key": "k", "include": ["reasoning.encrypted_content"],
+               "max_output_tokens": 100, "prompt_cache_key": chat.session().unwrap().to_string(),
+               "include": ["reasoning.encrypted_content"],
                "store": false, "stream": true})
         );
-        let plain = ChatRequest::new("m", vec![slopfarm_types::Message::user("hi")]);
-        let key = request(&plain, plain.session())["prompt_cache_key"].clone();
+        let toolless: ChatRequest = serde_json::from_value(json!({"model": "m", "messages": [],
+            "tools": [], "tool_choice": "required", "parallel_tool_calls": true}))
+        .unwrap();
+        let sent = request(&toolless, None);
         assert_eq!(
-            key,
-            json!(plain.session().unwrap().to_string()),
-            "the session names the cache"
+            (&sent["tool_choice"], &sent["parallel_tool_calls"]),
+            (&Value::Null, &Value::Null)
         );
     }
 

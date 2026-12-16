@@ -414,11 +414,13 @@ impl Dialect {
                 Functions,
                 Decisions,
             ],
-            // Seen live on 2026-12-16: `temperature` and `top_p` get 400. The Responses API
-            // has no stop sequences, choices, seeds, penalties, logit biases, message names,
-            // predicted outputs or `max_tokens`. slopfarm translates what Codex itself
-            // sends: streams, with images inline, without the faster tiers that use more
-            // of the plan and without web search. The rest counts as lacking.
+            // Seen live on 2026-12-16: `temperature` and `top_p` get 400; on 2026-12-17
+            // `prompt_cache_retention`, `prompt_cache_options` and cache breakpoints, so
+            // Codex lacks prompt caching, and slopfarm sends the session as its key. The
+            // Responses API has no stop sequences, choices, seeds, penalties, logit biases,
+            // message names, predicted outputs or `max_tokens`. slopfarm translates what
+            // Codex itself sends: streams, with images inline, without the faster tiers that
+            // use more of the plan and without web search. The rest counts as lacking.
             Self::Codex => &[
                 WholeAnswers,
                 MultipleChoices,
@@ -429,6 +431,7 @@ impl Dialect {
                 Sampling,
                 Logprobs,
                 Prediction,
+                PromptCaching,
                 EndUserIds,
                 Metadata,
                 ServiceTier,

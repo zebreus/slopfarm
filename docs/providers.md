@@ -368,7 +368,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files`, `decisions` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
 | `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions`, `decisions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
-| `codex` | `chatgpt.com/backend-api/codex` | `whole_answers`, `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `prediction`, `end_user_ids`, `metadata`, `service_tier`, `web_search`, `json_object`, `audio_output`, `audio_input`, `files`, `remote_images`, `functions`, `message_names`, `max_tokens`, `text_completions`, `decisions` | Speaks only the Responses API: chats go there translated, system messages as developer messages. The key is a sign-in to a ChatGPT account, which slopfarm refreshes; it reads the windows of the plan (see [Codex](#codex--codex-cli-device-code-sign-in)). Sends the session as `session-id` and, where the consumer names no key, as `prompt_cache_key` (see [sessions](#sessions)). |
+| `codex` | `chatgpt.com/backend-api/codex` | `whole_answers`, `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `service_tier`, `web_search`, `json_object`, `audio_output`, `audio_input`, `files`, `remote_images`, `functions`, `message_names`, `max_tokens`, `text_completions`, `decisions` | Speaks only the Responses API: chats go there translated, system messages as developer messages. The key is a sign-in to a ChatGPT account, which slopfarm refreshes; it reads the windows of the plan (see [Codex](#codex--codex-cli-device-code-sign-in)). Sends the session as `session-id` and as `prompt_cache_key` (see [sessions](#sessions)). |
 | `entrim` | `entrim.ai` | `multiple_choices`, `stop`, `seed`, `functions`, `audio_input`, `audio_output`, `web_search`, `message_names`, `remote_images`, `suffix`, `decisions` | slopfarm reads prices and input limits from its model list (see [Entrim](#entrim--models-abliterated-models-pricing-terms)). |
 
 ### Routers
@@ -806,8 +806,8 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   tokens that replaced it is not known; delete the file instead.
 - Requests: `POST /responses` with `stream: true` and `store: false`; slopfarm sends
   `include: ["reasoning.encrypted_content"]`, `reasoning.summary: "auto"`, and the
-  session (see [sessions](#sessions)) as the `session-id` header and, where the consumer
-  sends no `prompt_cache_key`, as that, as the CLI does. Seen
+  session (see [sessions](#sessions)) as the `session-id` header and as
+  `prompt_cache_key`, as the CLI does. Seen
   live: `temperature` and `top_p` get 400 "Unsupported parameter", and system messages
   400 "System messages are not allowed", so slopfarm sends them as developer messages.
   `max_output_tokens` is honoured: the answer ends with `response.incomplete` for
@@ -816,6 +816,11 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   without their `id` work. The `originator` header that the CLI sends is not needed.
   Function tools are strict in the Responses API unless they say otherwise; slopfarm
   sends `strict: false` unless the consumer set it, as in chat completions.
+  Seen live on 2026-12-17: `prompt_cache_retention` gets 400 "Unsupported parameter",
+  and `prompt_cache_options` and `prompt_cache_breakpoint` 400 "not supported on this
+  model", so Codex lacks prompt caching; its answers echo `prompt_cache_retention:
+  "24h"`. `tool_choice: "required"` without tools gets 400, so slopfarm sends a tool
+  choice only with tools, as to every provider.
 - Events become chunks: text and refusals, reasoning summaries as `reasoning` (their
   parts as paragraphs), function and custom tool calls, encrypted reasoning as a
   `reasoning.encrypted` detail of `reasoning_details` with `format:

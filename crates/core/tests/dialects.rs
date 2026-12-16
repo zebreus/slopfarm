@@ -465,9 +465,9 @@ fn entrim(b: &Value) -> Option<&'static str> {
 
 /// Codex documents no API. Its request fields, as the Codex CLI sends them
 /// (`codex-rs/codex-api`, rust-v0.178.0), and `max_output_tokens`, seen live on 2026-12-16,
-/// as were 400 for `temperature`, `top_p` and system messages. It streams, stores nothing,
-/// takes function and custom tools, text and image parts, and images inline, as Codex
-/// sends them.
+/// as were 400 for `temperature`, `top_p` and system messages; on 2026-12-17 400 for
+/// `tool_choice: "required"` without tools. It streams, stores nothing, takes function and
+/// custom tools, text and image parts, and images inline, as Codex sends them.
 fn codex(b: &Value) -> Option<&'static str> {
     let listed = [
         "model",
@@ -501,6 +501,10 @@ fn codex(b: &Value) -> Option<&'static str> {
         (
             input.iter().any(|item| item["role"] == "system"),
             "system messages are not allowed",
+        ),
+        (
+            b.get("tools").is_none() && b.get("tool_choice").is_some(),
+            "a tool choice needs tools",
         ),
         (
             b["tools"]
