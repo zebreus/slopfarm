@@ -140,6 +140,13 @@ const CURRENT: Duration = Duration::from_secs(10 * 60);
 const BUILD: Duration = Duration::from_secs(60);
 /// How far back answers count for how long a model's answers are.
 const ANSWERS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How many answers what Artificial Analysis says of a model's answers counts as, next to
+/// the model's own: a model with few answers is expected to answer mostly as it says.
+const ESTIMATED: f64 = 10.0;
+/// How many tokens an answer takes per token of output that a task of Artificial
+/// Analysis's index takes the model, before answers say: 0.0009 over the 2,400 answers to
+/// chats on slopfarm.de in the week to 2026-12-16.
+const PER_TASK_TOKEN: f64 = 0.001;
 /// Efforts from the least to the most.
 const EFFORTS: [ReasoningEffort; 7] = [
     ReasoningEffort::None,
@@ -180,10 +187,14 @@ pub struct Candidate {
     /// How its requests are paid; a chat model's with Artificial Analysis's price as the
     /// guess.
     pub pricing: Pricing,
-    /// How many tokens the model's answers took on average over the last 7 days, at any
-    /// provider; the average of its endpoint's models if it has none, and 0 while there
-    /// are none.
+    /// How many tokens its answers are expected to take: see [`expect_answers`].
     pub answer: f64,
+    /// How many of its answers of the last 7 days that rests on.
+    pub answers: u64,
+    /// How many tokens of output a task of Artificial Analysis's index takes the model: its
+    /// cost per task over its price of output there, how much it writes whatever its
+    /// price. `None` for a decision model, and where Artificial Analysis states neither.
+    pub task_tokens: Option<f64>,
     /// Its score at the benchmark of its endpoint: a chat model's Intelligence Index of
     /// Artificial Analysis, with a rating's points; a decision model's score at
     /// DecisionBench.
@@ -453,6 +464,10 @@ impl Seller {
             efforts: offer.efforts.clone(),
             pricing,
             answer: 0.0,
+            answers: 0,
+            task_tokens: (benchmark.cost_per_task.zip(benchmark.price))
+                .filter(|(_, price)| price.output > 0.0)
+                .map(|(cost, price)| cost / price.output * 1e6),
             score: benchmark.intelligence.unwrap_or_default() + points,
             benchmark: match rating {
                 Some(_) => format!("{} {points:+}", benchmark.name),
@@ -507,6 +522,8 @@ fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Can
             efforts: None,
             pricing: *pricing,
             answer: 0.0,
+            answers: 0,
+            task_tokens: None,
             score: scored.score,
             benchmark: scored.label.clone(),
             price: listed.get(&name).copied().filter(|_| pricing.tier() == Tier::Free),
@@ -523,22 +540,57 @@ fn by_cost(a: Option<f64>, b: Option<f64>) -> Ordering {
     a.unwrap_or(f64::INFINITY).total_cmp(&b.unwrap_or(f64::INFINITY))
 }
 
-/// How many tokens a model's answers at an endpoint take on average, by its name at every
-/// provider, from their sums by endpoint and the provider's name of the model: the
-/// endpoint's average for a model without answers there, and 0 while there are none.
-fn lengths(answers: Vec<(String, String, u64, u64)>) -> impl Fn(&str, &str) -> f64 {
-    let mut sums: HashMap<(String, Option<String>), (u64, u64)> = HashMap::new();
-    for (endpoint, model, tokens, count) in answers {
-        for name in [Some(key(&model)), None] {
-            let sum = sums.entry((endpoint.clone(), name)).or_default();
-            sum.0 += tokens;
-            sum.1 += count;
-        }
+/// The path of an endpoint of [`ENDPOINTS`].
+fn path(endpoint: Feature) -> &'static str {
+    match endpoint {
+        Feature::Decisions => DecisionRequest::PATH,
+        _ => ChatRequest::PATH,
     }
-    move |endpoint, name| {
-        let sum = |name: Option<&str>| sums.get(&(endpoint.to_owned(), name.map(str::to_owned))).copied();
-        let (tokens, count) = sum(Some(name)).or_else(|| sum(None)).unwrap_or_default();
-        tokens as f64 / count.max(1) as f64
+}
+
+/// How many tokens each candidate's answers are expected to take, from the completion
+/// tokens of the routing model's answers, summed by endpoint and the provider's name of
+/// the model that answered, with how many there were. A model's are what its answers to
+/// the endpoint took at every provider, together with an estimate counted as [`ESTIMATED`]
+/// answers: its task tokens times how many tokens an answer takes per task token, which
+/// the answers of the endpoint's models with task tokens tell, with [`PER_TASK_TOKEN`]
+/// counted as [`ESTIMATED`] answers. A model without task tokens counts as the endpoint's
+/// median one; where none has any, as with decisions, the estimate is the endpoint's
+/// average answer.
+fn expect_answers(candidates: &mut [Candidate], answers: &[(String, String, u64, u64)]) {
+    for endpoint in ENDPOINTS {
+        let mut sums: HashMap<String, (u64, u64)> = HashMap::new();
+        for (_, model, tokens, count) in answers.iter().filter(|a| a.0 == path(endpoint)) {
+            let sum = sums.entry(key(model)).or_default();
+            *sum = (sum.0 + tokens, sum.1 + count);
+        }
+        let (median, per_task_token, average) = {
+            let task_tokens: HashMap<&str, f64> = (candidates.iter())
+                .filter(|c| c.endpoint == endpoint)
+                .filter_map(|c| Some((c.name.as_str(), c.task_tokens?)))
+                .collect();
+            let mut sorted: Vec<f64> = task_tokens.values().copied().collect();
+            sorted.sort_by(f64::total_cmp);
+            // The answers of the models with task tokens, and those tokens in all.
+            let (tokens, spent, count) = (task_tokens.iter())
+                .filter_map(|(name, task)| sums.get(*name).map(|(tokens, count)| (*tokens, *count, task)))
+                .fold((0.0, 0.0, 0.0), |sum, (tokens, count, task)| {
+                    (sum.0 + tokens as f64, sum.1 + count as f64 * task, sum.2 + count as f64)
+                });
+            let learned = if spent > 0.0 { tokens / spent } else { PER_TASK_TOKEN };
+            let (all, answered) = (sums.values()).fold((0, 0), |sum, (tokens, count)| (sum.0 + tokens, sum.1 + count));
+            (
+                sorted.get(sorted.len() / 2).copied(),
+                (count * learned + ESTIMATED * PER_TASK_TOKEN) / (count + ESTIMATED),
+                all as f64 / answered.max(1) as f64,
+            )
+        };
+        for candidate in candidates.iter_mut().filter(|c| c.endpoint == endpoint) {
+            let estimate = (candidate.task_tokens.or(median)).map_or(average, |task| task * per_task_token);
+            let (tokens, count) = sums.get(&candidate.name).copied().unwrap_or_default();
+            candidate.answers = count;
+            candidate.answer = (tokens as f64 + ESTIMATED * estimate) / (count as f64 + ESTIMATED);
+        }
     }
 }
 
@@ -752,7 +804,9 @@ struct Inner {
     providers: Vec<Arc<Provider>>,
     shared: Shared,
     catalog: Arc<Cache<Arc<Catalog>>>,
-    /// The input tokens of the latest request to each endpoint, for the dashboard.
+    /// The input tokens of the latest request to each endpoint, for the dashboard; until
+    /// the first since the start, those of the latest in the journal, as its provider
+    /// counted them.
     latest: Mutex<BTreeMap<Feature, u64>>,
 }
 
@@ -1187,16 +1241,16 @@ impl Recommender {
         // counts the same, so routing leaves those out for a client with one.
         candidates.retain(|c| !budgeted || c.countable());
         let mut errors = Vec::new();
-        let answers = (store.answers(SystemTime::now() - ANSWERS).await)
+        let answers = (store.answers(self.0.model.name(), SystemTime::now() - ANSWERS).await)
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
-        let length = lengths(answers);
-        for candidate in &mut candidates {
-            let endpoint = match candidate.endpoint {
-                Feature::Decisions => DecisionRequest::PATH,
-                _ => ChatRequest::PATH,
-            };
-            candidate.answer = length(endpoint, &candidate.name);
+        expect_answers(&mut candidates, &answers);
+        // Before the first request since the start, the dashboard shows the order for the
+        // latest one in the journal.
+        for endpoint in ENDPOINTS {
+            if let Ok(Some(tokens)) = store.latest_prompt(self.0.model.name(), path(endpoint)).await {
+                lock(&self.0.latest).entry(endpoint).or_insert(tokens);
+            }
         }
         let scored = by_model(&benchmarks.models);
         let unrated = (ratings.iter())
@@ -2110,21 +2164,70 @@ mod tests {
         assert!(near(preferred(60.0, Some(45.0)), 4.0));
     }
 
+    /// A model's answers count with what Artificial Analysis's cost per task says, as 10
+    /// answers. GLM-5.3 spends 1,000,000 tokens of output on a task, Kimi K3.1 Pro 500,000
+    /// and Small 100,000; Muse has no cost per task and counts as the median, Kimi. Kimi's
+    /// 90 answers took 300 tokens and GLM's 2 took 30: 27,060 tokens for 47,000,000 task
+    /// tokens, with 10 answers at 0.001 before them, 0.000617 per task token. Decision
+    /// models have no task tokens, and count with their endpoint's average answer.
     #[test]
-    fn answers_count_by_the_model_at_every_provider() {
+    fn answers_are_expected_as_they_were_and_as_the_benchmark_says() {
+        let benchmarks = [
+            benchmark("GLM-5.3", "glm-5-3", 50.0, 4.0, (1.0, 4.0)),
+            benchmark("Kimi K3.1 Pro", "kimi-k3-1-pro", 50.0, 5.0, (1.0, 10.0)),
+            benchmark("Small", "small", 50.0, 0.1, (0.1, 1.0)),
+            Benchmark {
+                cost_per_task: None,
+                ..benchmark("Muse", "muse", 50.0, 0.0, (1.0, 1.0))
+            },
+        ];
+        let models = ["glm-5.3", "kimi-k3.1-pro", "small", "muse"].map(|m| offer(m, Some((1.0, 1.0)), None, None));
+        let go = seller("go", false, 1.0, models.to_vec());
+        let router = seller(
+            "router",
+            false,
+            1.0,
+            vec![offer("moonshotai/kimi-k3.1-pro", Some((1.0, 1.0)), None, None)],
+        );
+        let mut candidates = catalog(&benchmarks, &BTreeMap::new(), 40.0, &[go, router]);
+        let decider = Candidate {
+            endpoint: Feature::Decisions,
+            model: "perplexity/pplx-decider-v1.3".into(),
+            name: "pplx-decider-v1-3".into(),
+            task_tokens: None,
+            ..candidates[0].clone()
+        };
+        candidates.push(decider);
+        let expected = |candidates: &[Candidate]| {
+            (candidates.iter())
+                .map(|c| (c.target(), (c.answer.round(), c.answers)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        expect_answers(&mut candidates, &[]);
+        let before = expected(&candidates);
+        let before = ["go/glm-5.3", "go/small", "go/muse", "go/perplexity/pplx-decider-v1.3"].map(|t| before[t].0);
+        assert_eq!(before, [1000.0, 100.0, 500.0, 0.0], "0.001 per task token");
+
         let (chats, decisions) = (ChatRequest::PATH, DecisionRequest::PATH);
-        let length = lengths(vec![
-            (chats.into(), "moonshotai/kimi-k3.1-pro".into(), 3000, 2),
-            (chats.into(), "kimi-k3.1-pro".into(), 1000, 2),
-            (chats.into(), "MiniMax-M4".into(), 400, 4),
-            (decisions.into(), "perplexity/pplx-decider-v1.3".into(), 6, 2),
-        ]);
-        assert_eq!(length(chats, "kimi-k3-1-pro"), 1000.0);
-        assert_eq!(length(chats, "minimax-m4"), 100.0);
-        assert_eq!(length(chats, "glm-5-3"), 550.0, "every chat model's average");
-        assert_eq!(length(decisions, "pplx-decider-v1-3"), 3.0);
-        assert_eq!(length(decisions, "d1-3-ultra"), 3.0, "every decision model's average");
-        assert_eq!(lengths(Vec::new())(chats, "glm-5-3"), 0.0, "none yet");
+        let answers = [
+            (chats, "moonshotai/kimi-k3.1-pro", 18_000, 60),
+            (chats, "kimi-k3.1-pro", 9_000, 30),
+            (chats, "glm-5.3", 60, 2),
+            (decisions, "perplexity/pplx-decider-v1.3", 6, 2),
+            (decisions, "other-decider", 33, 1),
+        ];
+        let answers = answers.map(|(endpoint, model, tokens, count)| (endpoint.into(), model.into(), tokens, count));
+        expect_answers(&mut candidates, &answers);
+        let wanted = [
+            ("go/glm-5.3", (519.0, 2)),
+            ("go/kimi-k3.1-pro", (301.0, 90)),
+            ("go/muse", (309.0, 0)),
+            ("go/perplexity/pplx-decider-v1.3", (11.0, 2)),
+            ("go/small", (62.0, 0)),
+            ("router/moonshotai/kimi-k3.1-pro", (301.0, 90)),
+        ];
+        let wanted = wanted.map(|(target, expected)| (target.to_owned(), expected)).into();
+        assert_eq!(expected(&candidates), wanted);
     }
 
     #[test]

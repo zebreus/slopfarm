@@ -552,13 +552,29 @@ impl Store {
             .collect())
     }
 
-    /// The completion tokens of the answers since `since`, summed by endpoint and the
-    /// provider's name of the model, with how many answers there were.
-    pub(crate) async fn answers(&self, since: SystemTime) -> Result<Vec<(String, String, u64, u64)>, turso::Error> {
+    /// The prompt tokens of the latest answered request for `model` to `endpoint`, as its
+    /// provider counted them.
+    pub(crate) async fn latest_prompt(&self, model: &str, endpoint: &str) -> Result<Option<u64>, turso::Error> {
+        let sql = "SELECT prompt_tokens FROM requests WHERE model = ?1 AND endpoint = ?2 AND status = 200 \
+                   AND prompt_tokens > 0 ORDER BY at DESC LIMIT 1";
+        Ok(all(&self.connect()?, sql, (model, endpoint), |row| count(row, 0))
+            .await?
+            .pop())
+    }
+
+    /// The completion tokens of the answers to requests for `model` since `since`, summed by
+    /// endpoint and the provider's name of the model that answered, with how many answers
+    /// there were.
+    pub(crate) async fn answers(
+        &self,
+        model: &str,
+        since: SystemTime,
+    ) -> Result<Vec<(String, String, u64, u64)>, turso::Error> {
         let sql = "SELECT endpoint, upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
-                   WHERE at >= ?1 AND status = 200 AND completion_tokens > 0 GROUP BY endpoint, upstream_model";
+                   WHERE at >= ?1 AND model = ?2 AND status = 200 AND completion_tokens > 0 \
+                   GROUP BY endpoint, upstream_model";
         let answers = |row: &Row| Ok((row.get(0)?, row.get(1)?, count(row, 2)?, count(row, 3)?));
-        all(&self.connect()?, sql, (millis(since),), answers).await
+        all(&self.connect()?, sql, (millis(since), model), answers).await
     }
 }
 
@@ -1420,9 +1436,11 @@ mod tests {
         assert_eq!(targets, took);
     }
 
-    /// How long answers are, by endpoint and model: of those answered with tokens alone.
+    /// How long the answers to requests for a model are, by endpoint and the model that
+    /// answered: of those answered with tokens alone. And the input of the latest answered
+    /// one, each a millisecond after the one before, with one more token.
     #[tokio::test]
-    async fn answers_sum_by_endpoint_and_model() {
+    async fn answers_sum_by_endpoint_and_the_model_that_answered() {
         let dir = crate::temp_dir();
         let store = Store::open(&dir.join("journal.db")).await.unwrap();
         let retention = Retention {
@@ -1433,26 +1451,31 @@ mod tests {
         let (journal, writer) = store.journal(retention).unwrap();
         let now = SystemTime::now();
         let answers = [
-            ("/chat/completions", 200, Some(100)),
-            ("/chat/completions", 200, Some(300)),
-            ("/chat/completions", 502, Some(50)),
-            ("/chat/completions", 200, None),
-            ("/systemone", 200, Some(4)),
+            ("/chat/completions", "slopfarm/recommended-option", 200, Some(100)),
+            ("/chat/completions", "slopfarm/recommended-option", 200, Some(300)),
+            ("/chat/completions", "slopfarm/recommended-option", 502, Some(50)),
+            ("/chat/completions", "slopfarm/recommended-option", 200, None),
+            ("/chat/completions", "go/m", 200, Some(5)),
+            ("/systemone", "slopfarm/recommended-option", 200, Some(4)),
         ];
-        for (endpoint, status, completion_tokens) in answers {
+        for (i, (endpoint, model, status, completion_tokens)) in answers.into_iter().enumerate() {
             let record = Record {
                 endpoint: endpoint.into(),
                 status,
+                prompt_tokens: Some(i as u64 + 1),
                 completion_tokens,
-                ..record(now, "m")
+                ..record(now + Duration::from_millis(i as u64), model)
             };
             journal.record(record, Trail::default());
         }
         drop(journal);
         writer.await;
-        let mut answers = store.answers(now - Duration::from_secs(1)).await.unwrap();
+        let since = now - Duration::from_secs(1);
+        let mut answers = store.answers("slopfarm/recommended-option", since).await.unwrap();
         answers.sort();
         let chats = ("/chat/completions".to_owned(), "m".to_owned(), 400, 2);
         assert_eq!(answers, [chats, ("/systemone".into(), "m".into(), 4, 1)]);
+        let latest = store.latest_prompt("slopfarm/recommended-option", "/chat/completions");
+        assert_eq!(latest.await.unwrap(), Some(4), "of the latest answered request");
     }
 }

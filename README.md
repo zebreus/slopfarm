@@ -482,9 +482,9 @@ Codex publishes no allowance either, and slopfarm knows no shares of its models.
 `plan_price`, the longest window of the plan holds its part of the price, a week 0.23 of
 it, and slopfarm learns one share for every model: around its own requests it reads the
 windows before and after, and divides what the window went down by, in USD of the plan,
-by what the requests cost at API prices. The share begins at 0.05, from what others
-measured: a week of Pro 200 held 919 USD at API prices in December 2026, and is 46 USD
-of the plan. A hundredth of a month of the plan counts as used at that share before
+by what the requests cost at API prices. The share begins at 0.021, as measured on
+slopfarm.de: a point of a week of Pro 500, 1.15 USD of the plan, took 53 to 55 USD at API
+prices in December 2026. A hundredth of a month of the plan counts as used at that share before
 slopfarm saw any use, so the share moves from the estimate to what the window shows as
 it shows more. ChatGPT and Codex share the plan's allowance: what other devices use of
 it while slopfarm's requests run counts as slopfarm's, and makes the share higher. The
@@ -674,10 +674,18 @@ the configuration replaces slopfarm's, such as one that counts its own score:
 
 A request is expected to cost on each target its input at the price of cached input,
 since requests go where their start is cached and read it from the provider's cache, and
-an answer as long as the model's answers of the last 7 days in the journal on average,
-at any provider, at the price of output. A model without answers counts at the average of
-the models of its endpoint, chats or decisions, and while the journal has none, the input
-alone counts. The prices are those
+its answer at the price of output. The answer is expected to be as long as the model's
+answers to the routing model of the last 7 days in the journal, at any provider, together
+with an estimate that counts as 10 answers, so that a model with few answers counts
+mostly at the estimate. The estimate comes from Artificial Analysis: the cost per task of
+the Intelligence Index over the price of output that it assumes is how many tokens of
+output a task takes the model, whatever its price. That times how many tokens an answer
+takes per such token, as the answers of all chat models with a cost per task say,
+counted from 0.001 as 10 answers (0.0009 on slopfarm.de in December 2026), is the
+estimate; a model without a cost per task counts as the median one. Decision models have
+none, and their estimate is the average answer of the decision models, 0 while the
+journal has none. Requests to other names, such as aliases, count for no routing model,
+as their answers may be cut short on purpose. The prices are those
 that budgets count: the configured or published price, else the one in the provider's
 model list (OpenRouter's, OpenCode's and Entrim's, with cached input); else Artificial Analysis's,
 a guess that budgets never make; times the
@@ -829,9 +837,11 @@ only for those it has none of, up to a minute; a list that cannot be fetched cou
 the one fetched last. Requests never wait for them. The dashboard shows each routing
 model: how much it is used, by the targets that answered, with their token shares, their
 speed, what the requests cost and what they counted against its budgets, and every
-candidate in the order for a request with the input of the latest: the input it takes,
+candidate in the order for a request with the input of the latest (before the first since
+the start, the latest in the journal, as its provider counted it): the input it takes,
 the effort and benchmark of its best setting, its score there and the tokens it gets, its
-prices of cached input and output, how long its answers are, what the request is expected
+prices of cached input and output, how long its answers are expected to be, with how many
+answers and tokens per task that rests on, what the request is expected
 to cost and on a plan the pace it counts at, the chance that a pick gets it, whether it
 can answer now, how many prompts it likely has cached that no later one went on from, and
 how many blobs of encrypted reasoning it wrote; and marks what each answers that most

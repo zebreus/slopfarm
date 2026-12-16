@@ -21,10 +21,11 @@ pub(crate) const GO_ALLOWANCE: f64 = 60.0;
 const MINIMAX_PLAN: [(&str, f64); 2] = [("MiniMax-M4", 0.45), ("MiniMax-M3.1-Flash", 0.097)];
 
 /// What a request to any model is estimated to count against a ChatGPT plan, in USD of the
-/// plan per USD of its API price. OpenAI publishes no allowance. Wokey measured a week of
-/// Pro 200 at 919 USD at API prices in December 2026, and a week of it is 46 USD of the
-/// plan; Pro 100 and Pro 500 are said to hold as much per USD of their price, or more.
-const CODEX_PLAN: f64 = 0.05;
+/// plan per USD of its API price. OpenAI publishes no allowance. On slopfarm.de on
+/// 2026-12-16, a point of a week of Pro 500, 1.15 USD of the plan, took 53 to 55 USD of
+/// uncached input at API prices. Pro 500 is said to hold 50 times Plus, whose week Wokey
+/// measured at 137 USD at API prices: 0.017. Wokey measured Pro 200 at 0.05.
+const CODEX_PLAN: f64 = 0.021;
 
 impl Dialect {
     /// What a request to each model counts against the provider's plans, in USD of the

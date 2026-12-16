@@ -615,6 +615,8 @@ fn candidate_row(c: CandidateStatus, now: SystemTime) -> CandidateRow {
         rates: (c.candidate.pricing.rates()).map(|r| (r.cached(), r.output)),
         context: c.candidate.context,
         answer: c.candidate.answer,
+        answers: c.candidate.answers,
+        task_tokens: c.candidate.task_tokens,
         expected: c.quote.usd,
         pace: c.quote.pace,
         unusable: match c.usability {

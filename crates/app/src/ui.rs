@@ -403,7 +403,7 @@ fn Limits(limits: Vec<LimitsRow>) -> Element {
     rsx! {
         section { class: "card limits",
             h2 { "Upstream limits" }
-            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. A plan's pace is how fast its windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's and Codex's, slopfarm sizes the windows by the plan's price, and counts each model at a share of the plan: of MiniMax's as seen live. It reads the windows before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains. Codex's share slopfarm learns from these points, also across restarts: from an estimate of 0.05, from what others measured, towards what the windows show, as they show more." }
+            p { class: "muted", "What providers report about the limits of their keys, fetched again once a minute old. slopfarm skips a provider whose limit for a model, or for its web search, is used up; OpenCode Go serves its free models past its limits. A plan's pace is how fast its windows are used for how fast they pass; routing counts the plan's prices times it, to a power that grows with each model's price. Tavily and Firecrawl report the credits of the month. Exa reports what each search costs but not what is left, so slopfarm counts what its searches cost this month against Exa's monthly 10 USD; that window never counts as used up. Where a plan publishes no allowance, such as MiniMax's and Codex's, slopfarm sizes the windows by the plan's price, and counts each model at a share of the plan: of MiniMax's as seen live. It reads the windows before and after its own requests, and compares the points that the requests used with those that the shares expect. A share is wrong where they differ by more than a point, by more than a quarter, and by more than chance explains. Codex's share slopfarm learns from these points, also across restarts: from an estimate of 0.021, as measured on slopfarm.de, towards what the windows show, as they show more." }
             div { class: "scroll",
                 table { class: "stacks",
                     thead { tr { th { "Provider" } th { "Limits" } } }
@@ -509,7 +509,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores at least {floor} and that take {count(most)} tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
-                "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and an answer as long as the model's answers of the last 7 days on average, at the price of output; as long as every chat model's for a model without answers. "
+                "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and its answer at the price of output (Answer): as long as the model's answers to the routing model of the last 7 days, at any provider, together with an estimate that counts as 10 answers. The estimate is the tokens of output that a task of the Intelligence Index takes the model, its cost per task over its price of output, times the tokens that answers take per such token, as the routing model's answers say, with 0.001 counted as 10 answers; the median model's for a model without a cost per task. Decision models have no such estimate, and count at their average answer. "
                 "On a plan, routing counts that times the plan's pace (Pace): of each window that limits the model, the share of its time that is left over the share of its allowance that is left, from 0.1 to 10; the longest window in full, the shorter ones to the power of 0.1. A model counts that pace to a power that grows with its price of uncached input, from 0.3 at 0.1 USD per million tokens to 1.3 at 1.50 USD, so that an allowance left unused goes to the plan's better, dearer models, and one that runs out is saved on its cheap ones. "
                 "A request that no model has a start of cached gets a pick: one at random of the models that can answer. "
                 "A model's chance falls with how far it is from the best value, in doublings of that cost, where 5 points of score count as one: hardly for a little, to half for one, a fifth for two; a free model counts at half the cheapest that costs something. "
@@ -565,7 +565,7 @@ fn Candidates(pool: PoolView) -> Element {
     let (candidates, more) = use_more(pool.candidates);
     rsx! {
         h3 { "{title}" }
-        p { "{usable} of {total} candidates can answer now; in the order for the latest {latest}, of {count(pool.tokens)} input tokens as Claude Opus 5's tokenizer counts them." }
+        p { "{usable} of {total} candidates can answer now; in the order for the latest {latest}, of {count(pool.tokens)} input tokens as Claude Opus 5's tokenizer counts them; before the first since the start, for the latest in the journal, as its provider counted them." }
         div { class: "scroll",
             table {
                 thead {
@@ -578,7 +578,7 @@ fn Candidates(pool: PoolView) -> Element {
                         th { class: "num", title: "tokens of input that it gets", "Context" }
                         th { "Paid" }
                         th { class: "num", title: "USD per million tokens of cached input / of output", "Price" }
-                        th { class: "num", title: "tokens, on average", "Answer" }
+                        th { class: "num", title: "tokens that its answers are expected to take", "Answer" }
                         th { class: "num", "Expected" }
                         th { class: "num", title: "how fast its plan's windows are used for how fast they pass, to the power of its price", "Pace" }
                         th { class: "num", title: "that a pick gets it", "Chance" }
@@ -599,7 +599,10 @@ fn Candidates(pool: PoolView) -> Element {
                             td { class: "num", {count(c.context)} }
                             td { "{c.tier}" }
                             td { class: "num", {c.rates.map_or("–".into(), |(input, output)| format!("{} / {}", price(input), price(output)))} }
-                            td { class: "num", {count(c.answer.round() as u64)} }
+                            td { class: "num",
+                                title: "{c.answers} answers of the last 7 days; {c.task_tokens.map_or(\"no\".into(), |t| count(t.round() as u64))} tokens of output per task at Artificial Analysis",
+                                {count(c.answer.round() as u64)}
+                            }
                             td { class: "num", {c.expected.map_or("–".into(), usd)} }
                             td { class: "num", {c.pace.map_or("–".into(), |pace| format!("×{pace:.2}"))} }
                             td { class: "num", {share((c.chance > 0.0).then(|| (c.chance * 1e6).round() as u64), 1_000_000)} }

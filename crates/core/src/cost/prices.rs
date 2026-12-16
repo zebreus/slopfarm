@@ -379,15 +379,15 @@ mod tests {
 
         // Codex's share is learned: as estimated before any use, then as its windows show.
         let codex = provider("codex", Dialect::Codex, base, true);
-        assert_eq!(share(&codex, "gpt-6-sol"), Some(0.05));
+        assert_eq!(share(&codex, "gpt-6-sol"), Some(0.021));
         *lock(&codex.learned) = Learned {
             months: 0.09,
             usd: 89.0,
         };
-        // With a hundredth of a month of the plan, 0.55 USD, at the estimate, 11 USD at API
-        // prices, before: 5.5 USD of the plan for 100 USD at API prices.
+        // With a hundredth of a month of the plan, 0.55 USD, at the estimate, 26.19 USD at
+        // API prices, before: 5.5 USD of the plan for 115.19 USD at API prices.
         let learned = share(&codex, "gpt-6-sol").map(|share| (share * 1000.0).round());
-        assert_eq!(learned, Some(55.0));
+        assert_eq!(learned, Some(48.0));
     }
 
     #[test]

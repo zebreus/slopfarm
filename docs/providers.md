@@ -843,12 +843,17 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   it, and the share is what that window went down by around slopfarm's own requests, in
   USD of the plan, per USD that they cost at API prices. `used_percent` comes in whole
   points; a point of a Pro week is 1.15 USD of the plan, so the share settles over many
-  requests. It begins at 0.05: [Wokey](https://wokey.ai/codex-usage-limits) measured a
-  week of Pro 200 at 919 USD at API prices (9 accounts) and of Plus at 137 USD (211
-  accounts) in December 2026, and a week of Pro 200 is 46 USD of the plan, 0.05;
+  requests. It begins at 0.021, as measured live on 2026-12-16: requests of 150,000
+  uncached input tokens to `gpt-6.3-astra`, 1.20 USD each at API prices, took the week
+  of a Pro 500 account from 1 to 2 % over 53 to 55 USD (the second point came between
+  75.63 and 76.83 USD, the first between 21.61 and 22.81), and a point of the week is
+  1.15 USD of the plan. Chats elsewhere on the account at the time would make it lower.
+  Others measured as much or more: [Wokey](https://wokey.ai/codex-usage-limits)
+  measured a week of Pro 200 at 919 USD at API prices (9 accounts) and of Plus at
+  137 USD (211 accounts) in December 2026, 0.05 for Pro 200;
   [Whizi](https://whizi.io/resources/chatgpt-pro-limits/) quotes OpenAI's notes for Pro
-  100, 200 and 500 at 10, 20 and 50 times the Plus allowance, as much or more per USD
-  than Pro 200. Since December 2026, ChatGPT and Codex share the allowance, so chats
+  100, 200 and 500 at 10, 20 and 50 times the Plus allowance, which makes Pro 500
+  0.017. Since December 2026, ChatGPT and Codex share the allowance, so chats
   elsewhere while slopfarm's requests run count as slopfarm's. Above 272,000 input tokens, the API costs twice as much for input and 1.5
   times for output, which slopfarm does not count.
 - What it lacks: whole answers, since it only streams; `stop`, `seed`, penalties,

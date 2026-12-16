@@ -195,12 +195,19 @@ async fn a_routing_model_counts_the_price_list_from_the_start() {
     assert!((recorded.cost.unwrap() - COST).abs() < 1e-12, "{:?}", recorded.cost);
 
     // Started again, it works out its candidates from the model lists and the price list
-    // stored last, which is current.
+    // stored last, which is current, and shows them in the order for the latest request
+    // in the journal, of the input that the provider counted.
     let again = Setup::new((), dir, &config).await;
+    let status = again.router("slopfarm/recommended-option").status();
+    assert_eq!(status.pools[0].tokens, 4091);
+    // It expects answers as long as the one in the journal, of 8 tokens, together with 10
+    // at the estimate: a task takes the model 200,000 tokens of output, 1 USD at 5 USD a
+    // million, and an answer takes 8 per 200,000 of them, with 10 answers at 0.001 per
+    // task token before it.
+    let candidate = &status.pools[0].candidates[0].candidate;
+    assert_eq!((candidate.answers, candidate.task_tokens), (1, Some(200_000.0)));
+    assert!((candidate.answer - 166.678).abs() < 1e-3, "{}", candidate.answer);
     let answer = again.complete("slopfarm/recommended-option", false).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(fetches.load(Ordering::Relaxed), 1);
-    // It expects answers as long as those in the journal: 8 tokens.
-    let status = again.router("slopfarm/recommended-option").status();
-    assert_eq!(status.pools[0].candidates[0].candidate.answer, 8.0);
 }
