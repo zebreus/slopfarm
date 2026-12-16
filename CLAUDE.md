@@ -33,8 +33,10 @@ files changed, and asks once per set of changes to fit them into the project.
   model's name say about each model, `price.rs` what models cost and the price lists a
   provider publishes for a key,
   `search.rs` the web search of providers that search, some of which serve no models,
-  `tape.rs` records what goes over the wire, and `reach.rs` which addresses a client may
-  connect to, public ones only for consumers' image URLs. Provider-specific APIs stay in
+  `tape.rs` records what goes over the wire, `reach.rs` which addresses a client may
+  connect to, public ones only for consumers' image URLs, `responses.rs` the
+  translation of chats to the Responses API and back, which Codex alone speaks, and
+  `signin.rs` the sign-in to a ChatGPT account by device code and its refresh. Provider-specific APIs stay in
   `upstream` behind types that are the same for every provider. `downstream`: the API
   consumers call. `core`: the gateway, for every provider alike: routing and fallbacks,
   after a refusal to the abliterated models first, emulation of what providers lack, web
@@ -53,11 +55,12 @@ files changed, and asks once per set of changes to fit them into the project.
   chats and decisions (`recommend.rs`), the judge, a decision model that tells refusals in
   a model's own words (`judge.rs`), the journal with each request's
   attempts and, deduplicated and compressed, its bodies (`bodies.rs`), the keys that
-  visitors of the farm donate (`donations.rs`), and for OpenTelemetry the instruments
+  visitors of the farm donate (`donations.rs`), the sign-ins of providers whose key is
+  one, kept in their key files and refreshed (`signin.rs`), and for OpenTelemetry the instruments
   (`metrics.rs`) and each request's spans and measurements in the terms of the GenAI
   semantic conventions (`trace.rs`).
   `app`: command line, server, logging and the OTLP export (`telemetry.rs`), the Dioxus
-  dashboard at `/stats` behind a password, and the farm page at `/` with its photos (`farm/`)
+  dashboard at `/stats` behind a password, which also starts sign-ins, and the farm page at `/` with its photos (`farm/`)
   and its form for donated keys. `tokenizer`: how many tokens Claude Opus 5 takes for a
   text, which `tokens.rs` counts with; vendored MIT code, whose sources `NOTICE.md` names.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published

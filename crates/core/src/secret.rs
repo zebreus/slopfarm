@@ -152,9 +152,15 @@ pub(crate) fn private_parent(path: &Path) -> io::Result<()> {
 /// Creates the file with a new random key if it does not exist; only the owner can
 /// read it. True if it created the file.
 pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
+    let key = random_hex(24).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
+    create_file(path, &format!("sf-{key}\n"))
+}
+
+/// Creates the file with these contents if it does not exist; only the owner can read
+/// it. True if it created the file.
+pub(crate) fn create_file(path: &Path, contents: &str) -> Result<bool, ConfigError> {
     let failed = |e: io::Error| ConfigError::Invalid(format!("cannot create {}: {e}", path.display()));
     private_parent(path).map_err(failed)?;
-    let key = random_hex(24).map_err(|e| ConfigError::Invalid(format!("no randomness for a new key: {e}")))?;
     let mut file = match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -165,7 +171,7 @@ pub(crate) fn create_key(path: &Path) -> Result<bool, ConfigError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(e) => return Err(failed(e)),
     };
-    writeln!(file, "sf-{key}").map_err(failed)?;
+    file.write_all(contents.as_bytes()).map_err(failed)?;
     Ok(true)
 }
 

@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use slopfarm_core::{Attempt, Config, FetchedPrices, Gateway, Limits, Recommender, Record, Source, Store};
+use slopfarm_core::{Attempt, Config, FetchedPrices, Gateway, Limits, Recommender, Record, SignIns, Source, Store};
 use tower::ServiceExt;
 
 /// Serves a mock provider on a free port; its base URL.
@@ -277,6 +277,8 @@ pub struct Setup<M> {
     pub prices: FetchedPrices,
     /// The routing models that some provider names, if the benchmarks are configured.
     pub routers: Vec<Recommender>,
+    /// The providers whose key is a sign-in, as the dashboard sees them.
+    pub sign_ins: SignIns,
     writer: tokio::task::JoinHandle<()>,
 }
 
@@ -291,6 +293,7 @@ impl<M> Setup<M> {
             limits: gateway.limits(),
             prices: gateway.fetched_prices(),
             routers: gateway.routers(),
+            sign_ins: gateway.sign_ins(),
             api: slopfarm_downstream::router(gateway),
             store,
             dir,

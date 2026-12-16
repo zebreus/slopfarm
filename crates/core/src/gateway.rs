@@ -40,6 +40,7 @@ use crate::quota::{Limits, Quotas};
 use crate::recommend::{Recommender, RoutingModel, Scoring, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
+use crate::signin::SignIns;
 use crate::tokens;
 
 /// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
@@ -84,6 +85,8 @@ pub struct Gateway {
     directory: Option<Directory>,
     /// The decision model that tells refusals in answers, if it is configured.
     judge: Option<Judge>,
+    /// The providers whose key is a sign-in to an account.
+    sign_ins: SignIns,
 }
 
 /// The clients by API key.
@@ -252,6 +255,10 @@ impl Gateway {
     /// creating missing client keys, and reads what the store kept for them and fetches
     /// what it did not.
     pub async fn new(config: &Config, journal: Journal, store: Store) -> Result<Self, StartError> {
+        let signing_in = (config.providers.iter())
+            .filter(|(_, provider)| provider.dialect().signs_in())
+            .filter_map(|(name, provider)| Some((name.clone(), provider.api_key_file.clone()?)));
+        let sign_ins = SignIns::new(signing_in.collect())?;
         let mut providers = HashMap::new();
         for (name, provider) in &config.providers {
             let base = base_client(name, provider)?;
@@ -381,6 +388,7 @@ impl Gateway {
             directory,
             prices,
             judge: config.judge.clone(),
+            sign_ins,
         };
         if let Some(judge) = &gateway.judge
             && gateway.router(&judge.model).is_none()
@@ -389,6 +397,7 @@ impl Gateway {
             let message = format!("[judge] names the model {:?}, which no provider serves", judge.model);
             return Err(ConfigError::Invalid(message).into());
         }
+        gateway.sign_ins.keep_fresh();
         gateway.fetch().await;
         Ok(gateway)
     }
@@ -1388,6 +1397,11 @@ impl Gateway {
     /// The prices that providers publish for their keys, for the dashboard.
     pub fn fetched_prices(&self) -> FetchedPrices {
         self.prices.fetched().clone()
+    }
+
+    /// The providers whose key is a sign-in to an account, for the dashboard.
+    pub fn sign_ins(&self) -> SignIns {
+        self.sign_ins.clone()
     }
 
     /// The usage limits that the providers report, for the dashboard.

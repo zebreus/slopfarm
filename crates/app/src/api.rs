@@ -32,6 +32,25 @@ pub struct Dashboard {
     pub hidden: Vec<SecretRow>,
     /// The keys that visitors of the farm donated, newest first.
     pub donations: Vec<DonationRow>,
+    /// The providers whose key is a sign-in to an account, such as Codex.
+    pub sign_ins: Vec<SignInRow>,
+}
+
+/// A provider whose key is a sign-in to an account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignInRow {
+    pub provider: String,
+    /// The file that keeps the sign-in.
+    pub file: String,
+    /// The account and its plan, once signed in.
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    /// In how many seconds the access token expires; 0 once it has.
+    pub expires_in: Option<u64>,
+    /// The code to enter and where, while slopfarm waits for it.
+    pub device: Option<(String, String)>,
+    /// Why the last sign-in or refresh failed.
+    pub error: Option<String>,
 }
 
 /// The configuration, without secrets.
@@ -535,4 +554,11 @@ pub async fn request(id: i64) -> Result<RequestDetail> {
 #[get("/api/requests/{id}/body?attempt&exchange&answer", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
 pub async fn body(id: i64, attempt: u32, exchange: u32, answer: bool) -> Result<String> {
     Ok(state.body(id, attempt, exchange, answer).await?)
+}
+
+/// Starts a sign-in of a provider by device code; the dashboard then shows the code.
+#[post("/api/sign-in/{provider}", state: axum::Extension<std::sync::Arc<crate::server::State>>)]
+pub async fn sign_in(provider: String) -> Result<()> {
+    state.sign_ins.start(&provider).await.map_err(std::io::Error::other)?;
+    Ok(())
 }

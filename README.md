@@ -4,7 +4,8 @@ An OpenAI-compatible LLM gateway. Consumers send requests to one endpoint; slopf
 passes each request to the provider that the model name selects and passes the answer
 back, chunk by chunk as it arrives. On the way it emulates what a provider lacks, hides
 secrets from providers and keeps models and providers within rolling budgets and the
-limits that providers report. A read-only dashboard at `/stats`, behind a password,
+limits that providers report. A dashboard at `/stats`, behind a password, signs in to
+the accounts of providers whose key is a sign-in, such as Codex with a ChatGPT plan, and
 shows the configuration, the budgets, the providers' limits and prices, benchmarks of
 models, the secrets it hides with their placeholders, the API keys that visitors of its
 farm page donate, what requests cost and the latest requests, with the providers they
@@ -295,6 +296,12 @@ api_key_file = "/run/secrets/opencode-go-1"
 base_url = "https://opencode.ai/inference/go/openai/v1"
 api_key_file = "/run/secrets/opencode-go-2"
 
+# A ChatGPT plan through Codex: sign in on the dashboard; the file keeps the sign-in.
+[providers.codex]
+base_url = "https://chatgpt.com/backend-api/codex"
+api_key_file = "/var/lib/slopfarm/codex.json"  # writable: slopfarm creates and refreshes it
+plan = true
+
 # Paid by use; slow to the first token and billed for requests given up on.
 [providers.openlux]
 base_url = "https://api.openlux.ai/v1"
@@ -446,7 +453,7 @@ providers' windows in percent (`qu="percent"`), units that the draft does not re
 A streamed answer's headers leave out what it costs, which is not known yet.
 
 Some providers report the usage limits of their keys: OpenCode Go its 5-hour, weekly and
-monthly allowance, MiniMax and Ablitron the windows of a plan, OpenRouter the key's
+monthly allowance, MiniMax, Ablitron and Codex the windows of a plan, OpenRouter the key's
 budget and its free-model requests per day, and OpenLux what the key spent, of its limit
 if it has one. slopfarm reads them at start, waiting up to 10 seconds for them, then at
 most once a minute, and again after a provider refused a request, so they also count
@@ -833,6 +840,18 @@ api_key_file = "/run/secrets/entrim"
 
 [Entrim](docs/providers.md#entrim--models-abliterated-models-pricing-terms) says which of
 its models take text only and how to rate its abliterated ones.
+
+Codex serves the models of a ChatGPT plan, such as Pro, in the Responses API alone, to the
+account that signs in. slopfarm creates its key file without a sign-in; the Sign-ins card
+of the dashboard then shows a code to enter at OpenAI. The file keeps the tokens in the
+shape of the Codex CLI's `~/.codex/auth.json`, and slopfarm writes it anew a day before
+the access token expires, so it must be writable, as in the state directory. A copy of the
+Codex CLI's file works until the CLI or slopfarm refreshes it, which logs the other out;
+sign in anew for slopfarm. slopfarm translates chats to the Responses API and back,
+counts requests at OpenAI's API prices and skips Codex once a window of the plan is used
+up, before the plan's credits would pay. OpenAI's terms forbid sharing an account: keep
+Codex to your own clients. [Codex](docs/providers.md#codex--codex-cli-device-code-sign-in)
+has the details.
 
 The state directory is `$STATE_DIRECTORY` under systemd, else `$XDG_STATE_HOME/slopfarm`;
 the database and created keys live there by default. Unknown keys in the file are

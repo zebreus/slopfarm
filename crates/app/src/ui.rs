@@ -1,5 +1,5 @@
-//! The dashboard. It only shows; the configuration file is the only way to change
-//! anything.
+//! The dashboard. It shows, and signs in to the accounts of providers whose key is a
+//! sign-in; the configuration file is the only way to change anything.
 
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use crate::api::{
     self, AttemptRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, ClientRow, ConfiguredModel, CoolingRow,
     Dashboard, DirectoryView, DonationRow, FetchedRow, JudgeView, LimitsRow, ModelRow, PoolView, PriceRow, ProviderRow,
-    RecommendedView, RequestRow, ReviewRow, SecretRow, Setup, Totals,
+    RecommendedView, RequestRow, ReviewRow, SecretRow, Setup, SignInRow, Totals,
 };
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -82,6 +82,7 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
         routing_models,
         hidden,
         donations,
+        sign_ins,
     } = dashboard;
     let image_networks = setup.image_networks.join(", ");
     rsx! {
@@ -103,6 +104,9 @@ fn Page(dashboard: Dashboard, online: bool) -> Element {
             }
             if !budgets.is_empty() {
                 Budgets { budgets }
+            }
+            if !sign_ins.is_empty() {
+                SignIns { sign_ins }
             }
             if !limits.is_empty() {
                 Limits { limits }
@@ -304,6 +308,76 @@ fn WindowLine(name: String, part: f64, amount: String, when: Option<String>) -> 
             span { class: "num", "{amount}" }
             if let Some(when) = when {
                 span { class: "muted", "{when}" }
+            }
+        }
+    }
+}
+
+/// The providers whose key is a sign-in to an account, each with a button to sign in.
+#[component]
+fn SignIns(sign_ins: Vec<SignInRow>) -> Element {
+    rsx! {
+        section { class: "card",
+            h2 { "Sign-ins" }
+            p { class: "muted", "Providers whose key is a sign-in to an account, such as Codex with a ChatGPT plan. Signing in shows a code to enter at OpenAI within 15 minutes. slopfarm keeps the sign-in in the provider's key file and refreshes it a day before the access token expires." }
+            div { class: "scroll",
+                table {
+                    thead { tr { th { "Provider" } th { "Account" } th { "Access token" } th { "Sign in" } } }
+                    tbody {
+                        for row in sign_ins {
+                            SignInLine { key: "{row.provider}", row }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A sign-in, with the code to enter while slopfarm waits for it, else a button to sign in.
+#[component]
+fn SignInLine(row: SignInRow) -> Element {
+    let mut failed = use_signal(|| None::<String>);
+    let provider = row.provider.clone();
+    let start = move |_| {
+        let provider = provider.clone();
+        async move { failed.set(api::sign_in(provider).await.err().map(|e| e.to_string())) }
+    };
+    rsx! {
+        tr {
+            td {
+                code { "{row.provider}" }
+                div { class: "muted", code { "{row.file}" } }
+            }
+            td {
+                if let Some(account) = &row.account {
+                    code { "{account}" }
+                    if let Some(plan) = &row.plan {
+                        span { class: "chip", "{plan}" }
+                    }
+                } else {
+                    span { class: "muted", "not signed in" }
+                }
+            }
+            td {
+                match row.expires_in {
+                    Some(0) => rsx! { span { class: "status bad", "expired" } },
+                    Some(seconds) => rsx! { "expires in {age(seconds)}" },
+                    None => rsx! {},
+                }
+                if let Some(error) = row.error.as_ref().or(failed.read().as_ref()) {
+                    div { span { class: "status bad", "{error}" } }
+                }
+            }
+            td {
+                if let Some((code, url)) = &row.device {
+                    "Enter "
+                    code { "{code}" }
+                    " at "
+                    a { href: "{url}", target: "_blank", rel: "noopener noreferrer", "{url}" }
+                } else {
+                    button { class: "more", onclick: start, if row.account.is_some() { "Sign in again" } else { "Sign in" } }
+                }
             }
         }
     }

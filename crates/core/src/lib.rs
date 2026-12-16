@@ -33,6 +33,7 @@ mod quota;
 mod recommend;
 mod search;
 mod secret;
+mod signin;
 mod tokens;
 mod trace;
 
@@ -56,6 +57,7 @@ pub use recommend::{
     Candidate, CandidateStatus, Pool, RecommendedStatus, Recommender, Route, RoutingModel, Scoring, Usability,
 };
 pub use secret::Password;
+pub use signin::{SignInStatus, SignIns};
 pub use slopfarm_upstream::Price;
 /// Why the database failed.
 pub use turso::Error as DatabaseError;

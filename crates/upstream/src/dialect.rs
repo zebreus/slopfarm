@@ -501,6 +501,12 @@ impl Dialect {
         }
     }
 
+    /// Whether the provider's key is a sign-in to an account, which slopfarm refreshes:
+    /// Codex's.
+    pub fn signs_in(self) -> bool {
+        matches!(self, Self::Codex)
+    }
+
     /// Whether the provider serves models; those that only search the web serve none.
     pub fn serves_models(self) -> bool {
         !matches!(self, Self::Exa | Self::Tavily | Self::Firecrawl)

@@ -41,7 +41,9 @@ the request on the dashboard: slopfarm keeps the bodies for `keep_bodies`, 7 day
      searches the web, slopfarm searches itself for every model (see
      [web search](#web-search)).
 3. The client spells the request the provider's way and brings the answer into the
-   OpenAI shape (see [answers](#answers)). Requests carry `User-Agent: slopfarm/<version>`
+   OpenAI shape (see [answers](#answers)). Codex speaks only the Responses API: the
+   client translates the chat request there and its events back into chunks (see
+   [Codex](#codex--codex-cli-device-code-sign-in)). Requests carry `User-Agent: slopfarm/<version>`
    unless `headers` sets another.
 
 Override the dialect with `dialect`, correct its capabilities with `lacks` and
@@ -366,6 +368,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files`, `decisions` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
 | `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions`, `decisions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
+| `codex` | `chatgpt.com/backend-api/codex` | `whole_answers`, `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `prediction`, `end_user_ids`, `metadata`, `service_tier`, `web_search`, `json_object`, `audio_output`, `audio_input`, `files`, `remote_images`, `functions`, `message_names`, `max_tokens`, `text_completions`, `decisions` | Speaks only the Responses API: chats go there translated, system messages as developer messages. The key is a sign-in to a ChatGPT account, which slopfarm refreshes; it reads the windows of the plan (see [Codex](#codex--codex-cli-device-code-sign-in)). |
 | `entrim` | `entrim.ai` | `multiple_choices`, `stop`, `seed`, `functions`, `audio_input`, `audio_output`, `web_search`, `message_names`, `remote_images`, `suffix`, `decisions` | slopfarm reads prices and input limits from its model list (see [Entrim](#entrim--models-abliterated-models-pricing-terms)). |
 
 ### Routers
@@ -775,6 +778,67 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   "GLM-5.3-Uncensored" = { like = "glm-5.3", points = -2 }
   "DeepSeek-V4.1-Flash-1017-Uncensored" = { like = "deepseek-v4.1-flash-1017", points = -2 }
   ```
+
+### Codex — [Codex CLI](https://github.com/openai/codex), [device code sign-in](https://github.com/openai/codex/blob/main/codex-rs/login/src/device_code_auth.rs)
+
+- The Codex CLI serves the models of a ChatGPT plan from
+  `https://chatgpt.com/backend-api/codex`, in the Responses API alone, to an account
+  signed in with Codex's OAuth client. The API is not documented: slopfarm does what the
+  Codex CLI does (`codex-rs`, release rust-v0.178.0), and what was seen live on
+  2026-12-16 with a Pro plan (`promax`). OpenAI's terms forbid sharing an account: only
+  your own requests.
+- Sign-in by device code: `POST https://auth.openai.com/api/accounts/deviceauth/usercode`
+  with the client ID gives a code to enter at `https://auth.openai.com/codex/device`
+  within 15 minutes. slopfarm then asks `/api/accounts/deviceauth/token` at the interval
+  it was given (403 or 404 until the code is entered) for an authorization code and its
+  PKCE verifier, which `POST /oauth/token` exchanges for an ID token, an access token and
+  a refresh token. The access token is a JWT that names the account
+  (`chatgpt_account_id`, which requests carry as `chatgpt-account-id`), its plan and its
+  expiry, 10 days after it was issued. A refresh gives new tokens and uses the old
+  refresh token up. The Codex CLI refreshes 8 days after its last refresh; slopfarm a
+  day before the access token expires, so it never refreshes a copy of the CLI's
+  sign-in first. The key file keeps the tokens as the CLI's `auth.json` does:
+  `{"tokens": {"id_token", "access_token", "refresh_token"}}`.
+- Requests: `POST /responses` with `stream: true` and `store: false`; slopfarm sends
+  `include: ["reasoning.encrypted_content"]`, `reasoning.summary: "auto"`, and a
+  `prompt_cache_key` from the start of the prompt where the consumer sends none. Seen
+  live: `temperature` and `top_p` get 400 "Unsupported parameter", and system messages
+  400 "System messages are not allowed", so slopfarm sends them as developer messages.
+  `max_output_tokens` is honoured: the answer ends with `response.incomplete` for
+  `max_output_tokens`, which becomes `length`. Function tools, `tool_choice`, images as
+  data URLs, `text.format` with a JSON schema, and reasoning items sent back with or
+  without their `id` work. The `originator` header that the CLI sends is not needed.
+  Function tools are strict in the Responses API unless they say otherwise; slopfarm
+  sends `strict: false` unless the consumer set it, as in chat completions.
+- Events become chunks: text and refusals, reasoning summaries as `reasoning` (their
+  parts as paragraphs), function and custom tool calls, encrypted reasoning as a
+  `reasoning.encrypted` detail of `reasoning_details` with `format:
+  "openai-responses-v1"` (see [encrypted reasoning](#encrypted-reasoning)), and usage
+  with cached and reasoning tokens. `response.failed` becomes an error.
+- Models: `GET /models?client_version=0.178.0` answers `{"models": [...]}`, each with
+  its `slug`, `visibility` (`list` or `hide`), `context_window`, `max_context_window`,
+  `input_modalities` and `supported_reasoning_levels`. slopfarm lists those that the
+  CLI's picker shows. Seen live: 300,000 tokens to `gpt-6-luna`, whose
+  `context_window` is 272,000, were answered. Codex compacts a conversation there;
+  slopfarm counts `max_context_window`, 872,000 for every model. Efforts go up to
+  `ultra`, and to `persistent` on `gpt-6.3-astra`.
+- Limits: `GET https://chatgpt.com/backend-api/wham/usage` reports `rate_limit` with a
+  `primary_window` and a `secondary_window`, each with `used_percent`,
+  `limit_window_seconds` and `reset_at`, and `limit_reached`. Seen live, the Pro plan
+  has one window of a week. slopfarm skips Codex once a window is used up, and the
+  fullest one once `limit_reached` is set: past them, Codex may spend the account's
+  credits (`credits.balance`). A 429 `usage_limit_reached` makes slopfarm read the
+  limits again. Answers carry them too, as headers such as
+  `x-codex-primary-used-percent`, which slopfarm does not read.
+- Prices: its list has none. slopfarm counts requests at OpenAI's API prices
+  (`prices.toml`). Above 272,000 input tokens, the API costs twice as much for input and
+  1.5 times for output, which slopfarm does not count.
+- What it lacks: whole answers, since it only streams; `stop`, `seed`, penalties,
+  sampling, `logit_bias`, `logprobs`, `prediction`, `n`, message names and `max_tokens`,
+  which the Responses API does not have (`max_completion_tokens` becomes
+  `max_output_tokens`); end users, metadata, service tiers (the faster ones use the
+  plan up faster), web search, JSON mode, audio, files and image URLs, which the CLI
+  does not send either. slopfarm fetches image URLs and sends the images inline.
 
 ### Cerebras — [chat completions](https://inference-docs.cerebras.ai/api-reference/chat-completions), [OpenAI compatibility](https://inference-docs.cerebras.ai/resources/openai)
 
@@ -1635,6 +1699,10 @@ reported again as input. A 400 counts as the consumer's fault, which no other ta
 would fix ([when things go wrong](../README.md#when-things-go-wrong)). The accounts of
 one Go plan read each other's blobs, but slopfarm sends a blob to the account that wrote
 it alone.
+
+Codex's blobs, from the `encrypted_content` of its reasoning items, go back as
+reasoning items of the next turn, without their `id`; seen live on 2026-12-16 on
+`gpt-6.2-sol`, the next turn was answered.
 
 A blob's size follows its reasoning tokens. Fitted over the journal's answers, with the
 smallest blob's size as the part that holds none:

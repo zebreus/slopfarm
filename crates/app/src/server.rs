@@ -18,15 +18,15 @@ use headers::authorization::Basic;
 use headers::{Authorization, HeaderMapExt};
 use slopfarm_core::{
     BUILTIN, Benchmarks, BodyCount, CandidateStatus, Config, DatabaseError, Directory, Donation, FetchedPrices,
-    Gateway, Judge, Judgment, Limits, ModelTotals, Password, Place, Price, Recommender, Record, Route, Source,
+    Gateway, Judge, Judgment, Limits, ModelTotals, Password, Place, Price, Recommender, Record, Route, SignIns, Source,
     Spending, Store, Tier, Usability,
 };
 
 use crate::api::{
     AttemptRow, BenchmarkRow, BenchmarksView, BodiesView, BodyRow, BudgetRow, CandidateRow, ClientRow, ConfiguredModel,
     CoolingRow, Dashboard, DirectoryView, DonationRow, FetchedRow, JudgeView, JudgmentView, LimitsRow, ModelRow,
-    PoolView, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow, ReviewRow, SecretRow, Setup, Totals,
-    VerdictRow, WindowRow,
+    PoolView, PriceRow, ProviderRow, RecommendedView, RequestDetail, RequestRow, ReviewRow, SecretRow, Setup,
+    SignInRow, Totals, VerdictRow, WindowRow,
 };
 
 const USAGE: &str = "usage: slopfarm [CONFIG]\n       slopfarm --check CONFIG\n";
@@ -254,6 +254,7 @@ pub struct State {
     setup: Setup,
     judge: Option<Judge>,
     bodies: BodyCount,
+    pub(crate) sign_ins: SignIns,
 }
 
 impl State {
@@ -332,6 +333,7 @@ impl State {
             routers,
             setup,
             judge: config.judge.clone(),
+            sign_ins: gateway.sign_ins(),
         }
     }
 
@@ -452,6 +454,17 @@ impl State {
                     key: d.key,
                     url: d.url,
                     notes: d.notes,
+                })
+                .collect(),
+            sign_ins: (self.sign_ins.status().into_iter())
+                .map(|s| SignInRow {
+                    provider: s.provider,
+                    file: s.file.display().to_string(),
+                    account: s.account,
+                    plan: s.plan,
+                    expires_in: s.expires.map(|at| secs(now, at)),
+                    device: s.device,
+                    error: s.error,
                 })
                 .collect(),
             bodies: BodiesView {
