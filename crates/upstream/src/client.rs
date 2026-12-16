@@ -446,11 +446,18 @@ impl Client {
 
     /// Posts a body to a path below the base URL and streams the events of the answer,
     /// whose first may take until `start`.
-    pub(crate) async fn post_events<T>(&self, path: &str, body: Vec<u8>, start: Instant) -> Result<Chunks<T>, Error>
+    pub(crate) async fn post_events<T>(
+        &self,
+        path: &str,
+        body: Vec<u8>,
+        session: Option<u64>,
+        start: Instant,
+    ) -> Result<Chunks<T>, Error>
     where
         T: DeserializeOwned + Normalize + Unpin + Send + 'static,
     {
-        let (response, track) = self.post_body(path, body, None).await?;
+        let session = self.dialect.session_header().zip(session);
+        let (response, track) = self.post_body(path, body, session).await?;
         Ok(Box::pin(EventStream::new(
             response.into_body(),
             start,

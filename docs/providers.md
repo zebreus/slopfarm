@@ -368,7 +368,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
 | `cohere` | `api.cohere.ai`, `api.cohere.com` | `multiple_choices`, `logprobs`, `logit_bias`, `parallel_tool_calls`, `tool_choice`, `max_completion_tokens`, `stream_usage`, `end_user_ids`, `service_tier`, `metadata`, `prediction`, `audio_output`, `verbosity`, `prompt_caching`, `web_search`, `functions` | `reasoning_effort` other than `none` becomes `high`. |
 | `minimax` | `api.minimax.io`, `api.minimaxi.com` | `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `verbosity`, `prediction`, `prompt_caching`, `end_user_ids`, `metadata`, `web_search`, `json_object`, `json_schema`, `strict_tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `audio_input`, `audio_output`, `files`, `decisions` | `reasoning_split` is `true` unless set, so thinking comes as `reasoning_content`; `reasoning_effort` `none` becomes `thinking: {"type": "disabled"}`, which only MiniMax-M3 accepts, and `minimal` becomes `low`. slopfarm knows its published prices. |
 | `ablitron` | `ablitron.com` | `multiple_choices`, `stop`, `seed`, `logprobs`, `prompt_caching`, `tool_choice`, `functions`, `audio_output`, `audio_input`, `files`, `web_search`, `remote_images`, `message_names`, `text_completions`, `decisions` | One output limit, `max_completion_tokens`: the lower of the two, at most 16,384, and 16,384 without one, since Ablitron stops at 2,048 otherwise. slopfarm knows its published prices and reads the windows of its plans (see [Ablitron](#ablitron--docs-pricing-pro-core)). |
-| `codex` | `chatgpt.com/backend-api/codex` | `whole_answers`, `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `prediction`, `end_user_ids`, `metadata`, `service_tier`, `web_search`, `json_object`, `audio_output`, `audio_input`, `files`, `remote_images`, `functions`, `message_names`, `max_tokens`, `text_completions`, `decisions` | Speaks only the Responses API: chats go there translated, system messages as developer messages. The key is a sign-in to a ChatGPT account, which slopfarm refreshes; it reads the windows of the plan (see [Codex](#codex--codex-cli-device-code-sign-in)). |
+| `codex` | `chatgpt.com/backend-api/codex` | `whole_answers`, `multiple_choices`, `stop`, `seed`, `logit_bias`, `penalties`, `sampling`, `logprobs`, `prediction`, `end_user_ids`, `metadata`, `service_tier`, `web_search`, `json_object`, `audio_output`, `audio_input`, `files`, `remote_images`, `functions`, `message_names`, `max_tokens`, `text_completions`, `decisions` | Speaks only the Responses API: chats go there translated, system messages as developer messages. The key is a sign-in to a ChatGPT account, which slopfarm refreshes; it reads the windows of the plan (see [Codex](#codex--codex-cli-device-code-sign-in)). Sends the session as `session-id` and, where the consumer names no key, as `prompt_cache_key` (see [sessions](#sessions)). |
 | `entrim` | `entrim.ai` | `multiple_choices`, `stop`, `seed`, `functions`, `audio_input`, `audio_output`, `web_search`, `message_names`, `remote_images`, `suffix`, `decisions` | slopfarm reads prices and input limits from its model list (see [Entrim](#entrim--models-abliterated-models-pricing-terms)). |
 
 ### Routers
@@ -805,8 +805,9 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   `/oauth/revoke` (`codex-rs/login/src/auth/revoke.rs`), and whether that revokes the
   tokens that replaced it is not known; delete the file instead.
 - Requests: `POST /responses` with `stream: true` and `store: false`; slopfarm sends
-  `include: ["reasoning.encrypted_content"]`, `reasoning.summary: "auto"`, and a
-  `prompt_cache_key` from the start of the prompt where the consumer sends none. Seen
+  `include: ["reasoning.encrypted_content"]`, `reasoning.summary: "auto"`, and the
+  session (see [sessions](#sessions)) as the `session-id` header and, where the consumer
+  sends no `prompt_cache_key`, as that, as the CLI does. Seen
   live: `temperature` and `top_p` get 400 "Unsupported parameter", and system messages
   400 "System messages are not allowed", so slopfarm sends them as developer messages.
   `max_output_tokens` is honoured: the answer ends with `response.incomplete` for
@@ -1403,8 +1404,8 @@ where its start is likely cached. Why it counts no more than that:
 ### Sessions
 
 slopfarm names one session for the prompts with the same tools and first message, which
-every start has, and sends it to the providers whose docs say that they keep the
-requests of a session on the machine that has its cache:
+every start has, and sends it to the providers whose docs or own clients say that they
+keep the requests of a session on the machine that has its cache:
 
 | Dialect | Header | Source |
 |---|---|---|
@@ -1415,6 +1416,7 @@ requests of a session on the machine that has its cache:
 | `fireworks` | `x-session-affinity` | [prompt caching](https://docs.fireworks.ai/guides/prompt-caching) |
 | `cloudflare` | `x-session-affinity` | [Workers AI](https://developers.cloudflare.com/workers-ai/features/prompt-caching/), which AI Gateway passes it on to |
 | `xai` | `x-grok-conv-id` | [cache hits](https://docs.grok.com/developers/advanced-api-usage/prompt-caching/maximizing-cache-hits) |
+| `codex` | `session-id` | [Codex's client](https://github.com/openai/codex/blob/main/codex-rs/core/src/client.rs): "ChatGPT derives cache affinity from the Responses session-id header" |
 
 - OpenRouter pins a session to one of a model's providers for 60 idle minutes, but only
   where cached input costs less than input, so never for a free model. Without a session,
@@ -1479,6 +1481,15 @@ sample. A read counts if at least half of the probe's own prompt came from the c
 - Through OpenRouter, each provider of a model keeps a cache of its own, and free models
   are never pinned: in the journal, requests that went to another provider of the model
   caused 47 of the 48 misses within a few minutes.
+- Codex without `session-id`, in the week to 2026-12-16: agents' requests that repeated
+  the one before byte for byte, with the same `prompt_cache_key`, read 85% of their input
+  from the cache on gpt-6.1-terra, 34% on gpt-6.1-sol, 18% on gpt-6.2-sol and 4% on
+  gpt-6.3-astra; requests that shared their key with other conversations missed no more
+  often. A prompt of 7,049 tokens sent four times within a minute read nothing on
+  gpt-6.3-astra and 6,912 tokens on gpt-6.1-terra from the third time on. Others measured
+  the header raising gpt-6-astra from 16% to 60%
+  ([goose #13609](https://github.com/aaif-goose/goose/issues/13609)). Explicit breakpoints
+  get 400 on this backend ([codex #35300](https://github.com/openai/codex/issues/35300)).
 
 ### Documented
 

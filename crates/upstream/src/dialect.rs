@@ -545,14 +545,15 @@ impl Dialect {
     }
 
     /// The header that names the session of a request, for providers that keep the
-    /// requests of a session on the machine that has their prompt cache, as their docs
-    /// say (docs/providers.md).
+    /// requests of a session on the machine that has their prompt cache, as their docs or
+    /// their own clients say (docs/providers.md).
     pub(crate) fn session_header(self) -> Option<http::HeaderName> {
         let name = match self {
             Self::OpenCode => "x-opencode-session",
             Self::OpenRouter | Self::Vercel | Self::Vllm => "x-session-id",
             Self::Fireworks | Self::Cloudflare => "x-session-affinity",
             Self::XAi => "x-grok-conv-id",
+            Self::Codex => "session-id",
             _ => return None,
         };
         Some(http::HeaderName::from_static(name))

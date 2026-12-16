@@ -43,6 +43,11 @@ fn codex(seen: Seen) -> Router {
             return StatusCode::UNAUTHORIZED.into_response();
         }
         assert_eq!(headers["chatgpt-account-id"], "acct-1");
+        assert_eq!(
+            headers["session-id"].to_str().unwrap(),
+            body["prompt_cache_key"],
+            "Codex keeps the requests of a session where its cache is"
+        );
         seen.lock().unwrap().push(body);
         tokio::time::sleep(Duration::from_millis(200)).await;
         used.fetch_add(1, Ordering::SeqCst);

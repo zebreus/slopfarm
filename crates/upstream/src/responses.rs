@@ -27,7 +27,9 @@ impl Client {
         start: Instant,
     ) -> Result<Chunks<ChatCompletionChunk>, Error> {
         let body = serde_json::to_vec(&request(chat)).expect("JSON values always serialize");
-        let events = self.post_events::<Value>("/responses", body, start).await?;
+        let events = self
+            .post_events::<Value>("/responses", body, chat.session(), start)
+            .await?;
         let mut translation = Translation::default();
         let chunks = events.filter_map(move |event| {
             let chunk = event.and_then(|event| translation.chunk(&event)).transpose();
@@ -141,7 +143,8 @@ fn request(chat: &ChatRequest) -> Value {
         _ => Value::Null,
     };
     let text = compact(json!({"verbosity": chat.verbosity, "format": format}));
-    let cache_key = (chat.prompt_cache_key.clone()).or_else(|| Some(format!("{:016x}", chat.session()?)));
+    // The session, as the `session-id` header names it too, as Codex's own client does.
+    let cache_key = (chat.prompt_cache_key.clone()).or_else(|| Some(chat.session()?.to_string()));
     compact(json!({
         "model": chat.model,
         "input": input,
@@ -331,9 +334,10 @@ mod tests {
         );
         let plain = ChatRequest::new("m", vec![slopfarm_types::Message::user("hi")]);
         let key = request(&plain)["prompt_cache_key"].clone();
-        assert!(
-            key.as_str().is_some_and(|key| key.len() == 16),
-            "the start of the prompt names the cache"
+        assert_eq!(
+            key,
+            json!(plain.session().unwrap().to_string()),
+            "the session names the cache"
         );
     }
 
