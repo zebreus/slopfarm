@@ -12,12 +12,11 @@ use serde_json::json;
 use slopfarm_downstream::{
     Answer, Deliver, Error, Generate, Limit, ModelLimits, Reply, Service, StatusCode, Stored, seconds,
 };
-use slopfarm_types::{
-    ChatRequest, Decision, DecisionRequest, ErrorBody, Model, ModelList, ReasoningEffort, Reported, Streamed,
-};
+use slopfarm_types::{ChatRequest, Decision, DecisionRequest, Model, ModelList, ReasoningEffort, Reported, Streamed};
 use slopfarm_upstream::{
     Capabilities, Chunks, Client, Dialect, Feature, Offer, Price, Tape, Uncensored, Web, Window, Wire,
 };
+use tokio::sync::mpsc;
 
 use crate::benchmarks::Benchmarks;
 use crate::blobs::Blobs;
@@ -28,12 +27,12 @@ use crate::cost::{FetchedPrices, Prices, Pricing};
 use crate::decisionbench::DecisionBench;
 use crate::directory::Directory;
 use crate::emulate::{self, Emulate, FanIn, Fixed, fix_whole, merge, take_reasoning};
-use crate::hiding::{Hidden, Revealed, Secrets};
+use crate::hiding::{Hidden, Secrets};
 use crate::images;
 use crate::journal::{GONE, Journal, Record, Store};
 use crate::judge;
 use crate::lists::Lists;
-use crate::meter::{Asked, Metered, Ticket, Within};
+use crate::meter::{Asked, Ticket, Within};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
 use crate::quota::{Learned, Limits, Quotas};
@@ -41,6 +40,7 @@ use crate::recommend::{Recommender, RoutingModel, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
 use crate::signin::SignIns;
+use crate::turn::{self, Delivery, Sent, driven};
 use crate::{lock, tokens};
 
 /// The most choices that a request may ask for. Where a provider lacks `n`, slopfarm sends
@@ -662,9 +662,11 @@ fn clients(config: &Config) -> Result<Option<Clients>, ConfigError> {
 
 /// What an endpoint does on the one path that every request takes, [`Gateway::generate`]:
 /// chat and text completions, which stream and which slopfarm emulates, and decisions.
-pub(crate) trait Serve: Wire + Deliver + Sync {
+pub(crate) trait Serve: Wire + Deliver + Sync + Sized + 'static {
     /// What one attempt produces.
     type Produced: Send;
+    /// Where the answer of a turn goes: whole, or as a stream.
+    type Out: Send;
 
     /// Whether the consumer asked for a stream.
     fn streams(&mut self) -> bool {
@@ -691,7 +693,7 @@ pub(crate) trait Serve: Wire + Deliver + Sync {
     /// Serves the request with one target; `start` begins the attempt once the request is
     /// ready to go. Returns what the target produced and the hints that were left out.
     fn attempt(
-        gateway: &Gateway,
+        gateway: &Arc<Gateway>,
         provider: &Provider,
         capabilities: &Capabilities,
         request: &mut Self,
@@ -700,19 +702,32 @@ pub(crate) trait Serve: Wire + Deliver + Sync {
         start: impl FnOnce(&mut Ticket) -> Option<Tape> + Send,
     ) -> impl Future<Output = Result<(Self::Produced, Vec<Feature>), Error>> + Send;
 
-    /// What the consumer gets of what an attempt produced: with its secrets back, metered
-    /// by the ticket, and at the pace of a throttled request.
-    fn deliver(
-        &mut self,
+    /// Answers the request by its turn, whole or as a stream.
+    fn reply(gateway: &Arc<Gateway>, turn: Turn<Self>) -> impl Future<Output = Result<Reply<Self>, Error>> + Send;
+
+    /// Hands the consumer what an attempt produced, as far as it can no longer turn out a
+    /// refusal, and ends the turn; fails if the attempt failed or refused before its end.
+    fn settle(
+        gateway: &Arc<Gateway>,
         produced: Self::Produced,
-        ticket: Ticket,
-        hidden: Hidden,
-        pace: Option<Pace>,
-    ) -> impl Future<Output = Self::Answer> + Send;
+        turn: &mut Turn<Self>,
+        out: &mut Self::Out,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+
+    /// Ends the turn with the last refusal as an ordinary answer, if the endpoint can give
+    /// one.
+    fn refused(turn: &mut Turn<Self>, out: &mut Self::Out, refusal: &Error) -> impl Future<Output = bool> + Send;
+}
+
+/// Where the answer of a chat or text completion goes.
+pub(crate) enum Out<E: Emulate> {
+    Whole(Option<E::Response>),
+    Stream(Box<Delivery<E>>),
 }
 
 impl<E: Emulate> Serve for E {
     type Produced = Produced<E>;
+    type Out = Out<E>;
 
     fn streams(&mut self) -> bool {
         self.stream_mut().unwrap_or(false)
@@ -731,7 +746,7 @@ impl<E: Emulate> Serve for E {
     }
 
     async fn attempt(
-        gateway: &Gateway,
+        gateway: &Arc<Gateway>,
         provider: &Provider,
         capabilities: &Capabilities,
         request: &mut Self,
@@ -747,32 +762,95 @@ impl<E: Emulate> Serve for E {
         attempted
     }
 
-    async fn deliver(
-        &mut self,
-        produced: Produced<E>,
-        ticket: Ticket,
-        hidden: Hidden,
-        pace: Option<Pace>,
-    ) -> Answer<E> {
-        match produced {
-            // The answer is metered before it is paced, so that it counts against its
-            // budgets once the provider answered, and before the next throttled request
-            // has its turn.
-            Produced::Stream(chunks) => {
-                let forward_usage = self.stream_options_mut().as_ref().and_then(|o| o.include_usage) == Some(true);
-                let chunks: Chunks<_> = if hidden.is_empty() {
-                    chunks
-                } else {
-                    Box::pin(Revealed::new(chunks, hidden))
-                };
-                let metered = Metered::new(chunks, ticket, forward_usage);
-                Answer::Stream(match pace {
-                    Some(pace) => Box::pin(Paced::new(metered, pace)),
-                    None => Box::pin(metered),
-                })
-            }
-            Produced::Whole(response) => Answer::Complete(whole(response, ticket, hidden, pace).await),
+    async fn reply(gateway: &Arc<Gateway>, mut turn: Turn<E>) -> Result<Reply<E>, Error> {
+        if !turn.stream {
+            let mut out = Out::Whole(None);
+            gateway.run(&mut turn, &mut out).await?;
+            let Out::Whole(Some(answer)) = out else {
+                unreachable!("a turn that ends well has an answer")
+            };
+            let (ignored, caller) = (turn.ignored, turn.caller.as_deref());
+            return Ok(gateway.reply(Answer::Complete(answer), ignored, caller, &turn.model));
         }
+        // The turn runs as the consumer reads; until the first chunk, an error is the
+        // response.
+        let options = turn.request.stream_options_mut().as_ref();
+        let forward_usage = options.and_then(|options| options.include_usage) == Some(true);
+        let pace = turn.pace.take();
+        let (sender, sent) = mpsc::channel(1);
+        let mut out = Out::Stream(Box::new(Delivery::new(sender, turn.hidden.clone(), forward_usage)));
+        let (running, caller, model) = (gateway.clone(), turn.caller.clone(), turn.model.clone());
+        let mut sent = Box::pin(driven(sent, async move {
+            if let (Err(error), Out::Stream(delivery)) = (running.run(&mut turn, &mut out).await, &mut out) {
+                delivery.fail(error).await;
+            }
+        }));
+        let ignored = match sent.next().await {
+            Some(Sent::Ignored(ignored)) => ignored,
+            Some(Sent::Failed(error)) => return Err(error),
+            Some(Sent::Chunk(_)) | None => unreachable!("a turn says what it left out before its first chunk"),
+        };
+        let chunks = sent.filter_map(|sent| {
+            std::future::ready(match sent {
+                Sent::Chunk(chunk) => Some(Ok(chunk)),
+                Sent::Failed(error) => Some(Err(error)),
+                Sent::Ignored(_) => None,
+            })
+        });
+        let chunks: slopfarm_downstream::Chunks<E::Chunk> = match pace {
+            Some(pace) => Box::pin(Paced::new(chunks, pace)),
+            None => Box::pin(chunks),
+        };
+        Ok(gateway.reply(Answer::Stream(chunks), ignored, caller.as_deref(), &model))
+    }
+
+    async fn settle(
+        gateway: &Arc<Gateway>,
+        produced: Produced<E>,
+        turn: &mut Turn<E>,
+        out: &mut Out<E>,
+    ) -> Result<(), Error> {
+        match (produced, out) {
+            (Produced::Stream(chunks), Out::Stream(delivery)) => {
+                delivery.ignored.clone_from(&turn.ignored);
+                match turn::stream(gateway, chunks, &mut turn.ticket, delivery).await {
+                    Ok(()) => {
+                        delivery.end(&mut turn.ticket).await;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        delivery.failed(&mut turn.ticket).await;
+                        Err(error)
+                    }
+                }
+            }
+            (Produced::Whole(mut answer), Out::Whole(whole_answer)) => {
+                turn.ticket.arrived(&mut answer);
+                if let Some(refusal) = turn::refusal(gateway, &mut turn.ticket, &mut answer).await {
+                    return Err(refusal);
+                }
+                *whole_answer = Some(whole(answer, &mut turn.ticket, &turn.hidden, turn.pace.as_ref()).await);
+                Ok(())
+            }
+            _ => unreachable!("an attempt answers as the consumer asked"),
+        }
+    }
+
+    async fn refused(turn: &mut Turn<E>, out: &mut Out<E>, refusal: &Error) -> bool {
+        match out {
+            Out::Stream(delivery) => delivery.refusal(&mut turn.ticket, &turn.model, refusal).await,
+            Out::Whole(whole_answer) => {
+                let mut answer = None;
+                E::accumulate(
+                    &mut answer,
+                    turn::stopped(turn::blank(&turn.model), &refusal.body.message),
+                );
+                let answer = answer.expect("a chunk makes an answer");
+                turn.ticket.refused(refusal);
+                *whole_answer = Some(whole(answer, &mut turn.ticket, &turn.hidden, turn.pace.as_ref()).await);
+            }
+        }
+        true
     }
 }
 
@@ -798,13 +876,21 @@ pub(crate) fn retain_serving<T, E: Serve>(
     }
 }
 
+/// Where a decision goes, and the last that declined every question.
+#[derive(Default)]
+pub(crate) struct Decided {
+    answer: Option<Decision>,
+    refused: Option<Decision>,
+}
+
 /// Decisions: a target that takes them answers each whole, and nothing is emulated. One
 /// that declined every question refused the request.
 impl Serve for DecisionRequest {
     type Produced = Decision;
+    type Out = Decided;
 
     async fn attempt(
-        _: &Gateway,
+        _: &Arc<Gateway>,
         provider: &Provider,
         _: &Capabilities,
         request: &mut Self,
@@ -814,36 +900,56 @@ impl Serve for DecisionRequest {
     ) -> Result<(Decision, Vec<Feature>), Error> {
         let tape = start(ticket);
         let (request, tape) = (&*request, &tape);
-        let mut decision = (provider
+        let decision = (provider
             .keyed(|client| async move { Client::clone(&client).with_tape(tape.clone()).send(request).await }))
         .await
         .map_err(upstream_error)?;
-        // As for a chat's answer that refuses, what it cost counts.
-        if let Some(error) = slopfarm_upstream::refusal(&decision) {
-            if let Some(usage) = decision.usage_mut() {
-                ticket.lose(usage);
-            }
-            return Err(upstream_error(error));
-        }
         Ok((decision, Vec::new()))
     }
 
-    async fn deliver(&mut self, decision: Decision, ticket: Ticket, hidden: Hidden, pace: Option<Pace>) -> Decision {
-        whole(decision, ticket, hidden, pace).await
+    async fn reply(gateway: &Arc<Gateway>, mut turn: Turn<Self>) -> Result<Reply<Self>, Error> {
+        let mut out = Decided::default();
+        gateway.run(&mut turn, &mut out).await?;
+        let answer = out.answer.expect("a turn that ends well has an answer");
+        Ok(gateway.reply(answer, turn.ignored, turn.caller.as_deref(), &turn.model))
+    }
+
+    async fn settle(
+        _: &Arc<Gateway>,
+        mut decision: Decision,
+        turn: &mut Turn<Self>,
+        out: &mut Decided,
+    ) -> Result<(), Error> {
+        turn.ticket.arrived(&mut decision);
+        if let Some(refusal) = slopfarm_upstream::refusal(&decision) {
+            out.refused = Some(decision);
+            return Err(upstream_error(refusal));
+        }
+        out.answer = Some(whole(decision, &mut turn.ticket, &turn.hidden, turn.pace.as_ref()).await);
+        Ok(())
+    }
+
+    async fn refused(turn: &mut Turn<Self>, out: &mut Decided, refusal: &Error) -> bool {
+        let Some(decision) = out.refused.take() else {
+            return false;
+        };
+        turn.ticket.refused(refusal);
+        out.answer = Some(whole(decision, &mut turn.ticket, &turn.hidden, turn.pace.as_ref()).await);
+        true
     }
 }
 
 /// A whole answer as the consumer gets it: with its secrets back, metered, and at the pace
-/// of a throttled request.
-async fn whole<R: Reported>(mut response: R, mut ticket: Ticket, hidden: Hidden, pace: Option<Pace>) -> R {
+/// of a throttled request. It ends the turn.
+async fn whole<R: Reported>(mut response: R, ticket: &mut Ticket, hidden: &Hidden, pace: Option<&Pace>) -> R {
     hidden.reveal(&mut response);
-    ticket.answer(&mut response);
+    ticket.answered(&mut response);
     if let Some(usage) = response.usage_mut() {
         ticket.shown(usage);
     }
     ticket.deliver(&response);
     ticket.finish(Ok(()));
-    if let Some(pace) = &pace {
+    if let Some(pace) = pace {
         pace.deliver(&response).await;
     }
     response
@@ -855,28 +961,18 @@ pub(crate) enum Produced<E: Streamed> {
     Stream(Chunks<E::Chunk>),
 }
 
-/// How long slopfarm holds a stream at most while it may still turn out a refusal, so that
-/// it and other failures before can still go to another target. Then the consumer gets
-/// the stream, and slopfarm's keep-alives with it.
-const BEGIN: Duration = Duration::from_secs(15);
-
-/// Sends a request to a provider, again with a new key where it rejects the one it had;
-/// a stream is held while it may still be an answer to judge, if `judged`.
+/// Sends a request to a provider, again with a new key where it rejects the one it had.
 async fn call<E: Emulate>(
     provider: &Provider,
     request: &mut E,
     stream: bool,
     tape: Option<&Tape>,
-    judged: bool,
 ) -> Result<Produced<E>, slopfarm_upstream::Error> {
     let mut used = provider.client.get();
     loop {
         let client = Client::clone(&used).with_tape(tape.cloned());
         let produced = match stream {
-            true => match client.stream(request).await {
-                Ok(chunks) => started::<E>(chunks, judged).await,
-                Err(error) => Err(error),
-            },
+            true => client.stream(request).await.map(Produced::Stream),
             false => {
                 (*request.stream_mut(), *request.stream_options_mut()) = (None, None);
                 client.send(request).await.map(Produced::Whole)
@@ -887,36 +983,6 @@ async fn call<E: Emulate>(
             produced => return produced,
         }
     }
-}
-
-/// The stream once its answer can no longer be a refusal, nor one to judge if `judged`, or
-/// [`BEGIN`] passed, or what it failed with before. A stream that refuses, or that is to
-/// be judged, is read whole, so that it fails as an answer that refuses does, and what it
-/// cost counts.
-async fn started<E: Streamed>(
-    mut chunks: Chunks<E::Chunk>,
-    judged: bool,
-) -> Result<Produced<E>, slopfarm_upstream::Error> {
-    let deadline = tokio::time::Instant::now() + BEGIN;
-    let (mut held, mut answer) = (Vec::new(), None);
-    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, chunks.next()).await {
-        let chunk = chunk?;
-        E::accumulate(&mut answer, chunk.clone());
-        held.push(chunk);
-        let so_far = answer.as_ref().expect("a chunk came");
-        if slopfarm_upstream::refusal(so_far).is_some() || judged && judge::text(so_far).is_some() {
-            let rest: Vec<_> = chunks.filter_map(|chunk| async { chunk.ok() }).collect().await;
-            for chunk in rest {
-                E::accumulate(&mut answer, chunk);
-            }
-            return Ok(Produced::Whole(answer.expect("a chunk came")));
-        }
-        if !slopfarm_upstream::may_refuse(so_far) && !(judged && judge::may_judge(so_far)) {
-            break;
-        }
-    }
-    let held = futures_util::stream::iter(held.into_iter().map(Ok));
-    Ok(Produced::Stream(Box::pin(held.chain(chunks))))
 }
 
 /// The answer of a stream, read whole. What the provider reported before it failed is
@@ -1076,16 +1142,42 @@ fn entry(provider: &Provider, model: &Model, id: String) -> Model {
 
 impl<E: Serve> Generate<E> for Gateway {
     /// Answers a request, trying the targets of the model in order.
-    async fn generate(&self, caller: Option<Arc<Caller>>, request: E) -> Result<Reply<E>, Error> {
+    async fn generate(self: Arc<Self>, caller: Option<Arc<Caller>>, request: E) -> Result<Reply<E>, Error> {
         self.generate_within(caller, None, request).await
     }
+}
+
+/// A request on its way to its answer, which one or more attempts write: what they need,
+/// and the ticket that meters them.
+pub(crate) struct Turn<E> {
+    pub(crate) request: E,
+    /// The model as the consumer named it.
+    pub(crate) model: String,
+    caller: Option<Arc<Caller>>,
+    /// The client and the model whose budgets count what the request costs.
+    client: Option<Arc<str>>,
+    counted: String,
+    pub(crate) stream: bool,
+    pub(crate) ticket: Ticket,
+    /// The targets left to try, in order.
+    targets: std::vec::IntoIter<Target>,
+    /// The abliterated targets, which come first once one refused.
+    uncensored: Option<Vec<String>>,
+    /// The effort that the consumer asked a routing model for, in whatever spelling.
+    asked: Option<Option<ReasoningEffort>>,
+    /// What the request starts with, for the providers' prompt caches.
+    starts: Vec<prefixes::Start>,
+    pub(crate) hidden: Hidden,
+    pub(crate) pace: Option<Pace>,
+    /// The hints that the target that answered left out.
+    pub(crate) ignored: Vec<String>,
 }
 
 impl Gateway {
     /// Answers a request of a consumer, or one that slopfarm asks `within` another's
     /// attempt, trying the targets of the model in order.
     pub(crate) async fn generate_within<E: Serve>(
-        &self,
+        self: &Arc<Self>,
         caller: Option<Arc<Caller>>,
         within: Option<Within>,
         mut request: E,
@@ -1186,21 +1278,69 @@ impl Gateway {
             }
         };
         ticket.throttle(pace.is_some());
-
         // Targets that failed recently go last, and only the one that cools down soonest is
         // tried.
-        let mut targets = (self.cooldowns.order(targets, Target::name, SystemTime::now())).peekable();
-        let mut uncensored = Some(uncensored);
+        let targets: Vec<_> = (self.cooldowns.order(targets, Target::name, SystemTime::now())).collect();
+        let turn = Turn {
+            request,
+            model,
+            caller,
+            client,
+            counted,
+            stream,
+            ticket,
+            targets: targets.into_iter(),
+            uncensored: Some(uncensored),
+            asked,
+            starts,
+            hidden,
+            pace,
+            ignored: Vec::new(),
+        };
+        E::reply(self, turn).await
+    }
+
+    /// The reply of an answer, with the hints that were left out and the limits of the
+    /// caller's key and the model.
+    fn reply<E: Serve>(
+        &self,
+        answer: E::Answer,
+        ignored: Vec<String>,
+        caller: Option<&Caller>,
+        model: &str,
+    ) -> Reply<E> {
+        let limits = slopfarm_downstream::Limits {
+            key: self.key_limits(caller),
+            model: self.model_limits(model),
+        };
+        Reply {
+            answer,
+            ignored,
+            limits,
+        }
+    }
+
+    /// Tries the targets of a turn in order until one answers, and hands the consumer
+    /// what each attempt produced, as far as it can. Every target refused when the last
+    /// error is a refusal: the consumer gets that as an ordinary answer where it can. Fails
+    /// with the last error otherwise.
+    pub(crate) async fn run<E: Serve>(self: &Arc<Self>, turn: &mut Turn<E>, out: &mut E::Out) -> Result<(), Error> {
         // Of the targets past a limit, the refusal of the one that is free again first.
         let mut first_free: Option<Error> = None;
         // A target that timed out without cooling down is tried once more before the next.
         let mut again = None;
+        // The last refusal, which the consumer gets as the answer if no target answers.
+        let mut refusal = None;
         let mut attempts = 0;
-        while let Some(next) = again.take().or_else(|| targets.next()) {
+        let model = turn.model.clone();
+        let error = loop {
+            let Some(next) = again.take().or_else(|| turn.targets.next()) else {
+                unreachable!("a turn ends with its last target")
+            };
             let retry = next.clone();
             let target = next.name();
             let pricing = self.pricing(&next);
-            let uncounted = self.uncounted(client.as_deref(), &counted, &next, &pricing);
+            let uncounted = self.uncounted(turn.client.as_deref(), &turn.counted, &next, &pricing);
             let Target {
                 provider,
                 model: upstream_model,
@@ -1230,9 +1370,8 @@ impl Gateway {
                     Some(earlier) if later(&earlier) < later(&error) => earlier,
                     _ => error,
                 };
-                if targets.peek().is_none() {
-                    ticket.finish(Err(&error));
-                    return Err(error);
+                if turn.targets.len() == 0 {
+                    break error;
                 }
                 first_free = Some(error);
                 continue;
@@ -1240,7 +1379,7 @@ impl Gateway {
             // The routing model's effort reaches the provider if the endpoint and the
             // provider take one.
             let effort = routed.as_ref().map(|routed| routed.effort.clone());
-            let sent = match (&effort, request.chat()) {
+            let sent = match (&effort, turn.request.chat()) {
                 (Some(effort), Some(chat)) => {
                     chat.reasoning_effort.clone_from(effort);
                     effort
@@ -1249,28 +1388,25 @@ impl Gateway {
                 }
                 _ => None,
             };
-            request.model_mut().clone_from(&upstream_model);
+            turn.request.model_mut().clone_from(&upstream_model);
             let start = |ticket: &mut Ticket| {
                 let share = pricing.share.unwrap_or(1.0);
                 let watching = self.quotas.watch(&provider.name, &upstream_model, share);
                 ticket.attempt(provider, &upstream_model, sent, pricing, routed, watching)
             };
-            let error = match E::attempt(self, provider, &capabilities, &mut request, stream, &mut ticket, start).await
-            {
+            let (request, ticket) = (&mut turn.request, &mut turn.ticket);
+            let attempted = E::attempt(self, provider, &capabilities, request, turn.stream, ticket, start).await;
+            let settled = match attempted {
                 Ok((produced, mut ignored)) => {
                     // Once a target refused, the others took it only for that.
-                    self.prefixes
-                        .note(&target, &starts, uncensored.is_none(), SystemTime::now());
+                    (self.prefixes).note(&target, &turn.starts, turn.uncensored.is_none(), SystemTime::now());
                     // The routing model picks the effort: it counts as ignored where the
                     // consumer asked for another or for none, as with a budget of thinking
                     // tokens, or the provider left it out.
                     if let Some(picked) = &effort {
                         let dropped = ignored.contains(&Feature::ReasoningEffort);
                         ignored.retain(|i| *i != Feature::ReasoningEffort);
-                        if asked
-                            .as_ref()
-                            .is_some_and(|asked| dropped || asked.is_none() || asked != picked)
-                        {
+                        if (turn.asked.as_ref()).is_some_and(|asked| dropped || asked.is_none() || asked != picked) {
                             ignored.push(Feature::ReasoningEffort);
                         }
                     }
@@ -1281,38 +1417,30 @@ impl Gateway {
                             "left out hints the provider lacks"
                         );
                     }
-                    let answer = request.deliver(produced, ticket, hidden, pace).await;
-                    let ignored = ignored.iter().map(ToString::to_string).collect();
-                    let limits = slopfarm_downstream::Limits {
-                        key: self.key_limits(caller.as_deref()),
-                        model: self.model_limits(&model),
-                    };
-                    return Ok(Reply {
-                        answer,
-                        ignored,
-                        limits,
-                    });
+                    turn.ignored = ignored.iter().map(ToString::to_string).collect();
+                    E::settle(self, produced, turn, out).await
                 }
-                Err(mut error) => {
-                    if let Some(message) = hidden.reveal_text(&error.body.message) {
-                        error.body.message = message;
-                    }
-                    error
-                }
+                Err(error) => Err(error),
             };
-            ticket.fail(&error);
+            let Err(mut error) = settled else { return Ok(()) };
+            if let Some(message) = turn.hidden.reveal_text(&error.body.message) {
+                error.body.message = message;
+            }
+            turn.ticket.fail(&error);
             attempts += 1;
             self.quotas.refused(&provider.name, &error);
             // Once a target refused what the request asks, the abliterated targets that are
             // left come first.
-            if censored(&error)
-                && let Some(uncensored) = uncensored.take()
-            {
-                let mut left: Vec<Target> = targets.collect();
-                left.sort_by_cached_key(|t| {
-                    (uncensored.iter().position(|name| *name == t.name())).unwrap_or(usize::MAX)
-                });
-                targets = (self.cooldowns.order(left, Target::name, SystemTime::now())).peekable();
+            if censored(&error) {
+                if let Some(uncensored) = turn.uncensored.take() {
+                    let mut left: Vec<Target> = turn.targets.by_ref().collect();
+                    left.sort_by_cached_key(|t| {
+                        (uncensored.iter().position(|name| *name == t.name())).unwrap_or(usize::MAX)
+                    });
+                    let left: Vec<_> = (self.cooldowns.order(left, Target::name, SystemTime::now())).collect();
+                    turn.targets = left.into_iter();
+                }
+                refusal = Some(error.clone());
             }
             // A target that timed out for the first time in a row does not cool down: it may
             // have been slow once, and likely holds the prompt in its cache.
@@ -1321,13 +1449,20 @@ impl Gateway {
             }
             // A request that the consumer got wrong fails with every provider; one that
             // a provider cannot serve may work with the next, up to `MAX_ATTEMPTS`.
-            if (again.is_none() && targets.peek().is_none()) || wrong(&error) || attempts == MAX_ATTEMPTS {
-                ticket.finish(Err(&error));
-                return Err(error);
+            if (again.is_none() && turn.targets.len() == 0) || wrong(&error) || attempts == MAX_ATTEMPTS {
+                break error;
             }
             tracing::warn!(provider = &*provider.name, %error, "trying the next provider");
+        };
+        // Once every target refused, or failed after one refused, the consumer gets the
+        // refusal as its answer, where the endpoint can give one.
+        if let Some(refusal) = refusal
+            && E::refused(turn, out, &refusal).await
+        {
+            return Ok(());
         }
-        unreachable!("every model has a target")
+        turn.ticket.finish(Err(&error));
+        Err(error)
     }
 
     /// Whether a budget limits what a client's requests are charged.
@@ -1400,6 +1535,11 @@ impl Gateway {
     }
 
     /// The budgets, for the dashboard.
+    /// The judge of answers, if one is configured.
+    pub(crate) fn judge(&self) -> Option<&Judge> {
+        self.judge.as_ref()
+    }
+
     pub fn spending(&self) -> Spending {
         Spending(self.budgets.clone())
     }
@@ -1463,8 +1603,6 @@ impl Gateway {
                 self.blobs.take_foreign(chat, &name);
             }
         }
-        // An answer of one copy to a chat may be one to judge.
-        let judged = self.judge.is_some() && plan.copies <= 1 && request.chat().is_some();
         let target = match &mut adapted {
             Some(adapted) => adapted,
             None => &mut *request,
@@ -1487,14 +1625,14 @@ impl Gateway {
                 if let Some(seed) = copy.seed_mut() {
                     *seed = seed.wrapping_add(i.into());
                 }
-                async move { call(provider, &mut copy, upstream_streams, tape, false).await }
+                async move { call(provider, &mut copy, upstream_streams, tape).await }
             }))
             .await
         } else {
-            vec![call(provider, target, upstream_streams, tape, judged).await]
+            vec![call(provider, target, upstream_streams, tape).await]
         };
         // A consumer that wants the answer whole gets streams read whole, so that they fail
-        // and refuse as whole answers do.
+        // as whole answers do.
         let copies = match stream {
             true => copies,
             false => {
@@ -1509,15 +1647,10 @@ impl Gateway {
             }
         };
         let (copies, failed): (Vec<_>, Vec<_>) = copies.into_iter().partition(Result::is_ok);
-        let mut copies: Vec<_> = copies.into_iter().flatten().collect();
-        // A copy that failed fails them all, and so does one that refused in its answer,
-        // which comes whole: read so above, or by `started`. The copies that answered whole
-        // are paid for. Streams end unread, and the provider may bill them too.
-        let refused = |copy: &Produced<E>| match copy {
-            Produced::Whole(answer) => slopfarm_upstream::refusal(answer),
-            Produced::Stream(_) => None,
-        };
-        if let Some(error) = (failed.into_iter().find_map(Result::err)).or_else(|| copies.iter().find_map(refused)) {
+        let copies: Vec<_> = copies.into_iter().flatten().collect();
+        // A copy that failed fails them all. The copies that answered whole are paid for.
+        // Streams end unread, and the provider may bill them too.
+        if let Some(error) = failed.into_iter().find_map(Result::err) {
             for copy in copies {
                 if let Produced::Whole(mut answer) = copy
                     && let Some(usage) = answer.usage_mut()
@@ -1526,24 +1659,6 @@ impl Gateway {
                 }
             }
             return Err(upstream_error(error));
-        }
-        // An answer to judge waits for its judgment; one that refuses fails as other
-        // refusals do. The decision is part of the attempt.
-        if let (Some(judge), [Produced::Whole(answer)], Some(question)) =
-            (&self.judge, &mut copies[..], ticket.question())
-            && let Some(text) = judge::text(answer)
-        {
-            let decision = ticket.within();
-            let judgment = judge.judgment(self, decision.clone(), &question, text).await;
-            let refused = judgment.as_ref().is_some_and(|judgment| judge.refused(judgment));
-            ticket.judged(judgment, &decision);
-            if refused {
-                let refusal = ErrorBody::new("invalid_request_error", text);
-                if let Some(usage) = answer.usage_mut() {
-                    ticket.lose(usage);
-                }
-                return Err(upstream_error(slopfarm_upstream::Error::Censored(Box::new(refusal))));
-            }
         }
         let mut copies = copies.into_iter();
         let produced = if plan.copies <= 1 {

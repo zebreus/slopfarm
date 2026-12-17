@@ -697,7 +697,7 @@ fn Judge(judge: JudgeView) -> Element {
             p { class: "muted",
                 code { "{model}" }
                 " reads each finished answer of one choice with text alone, of one longer than 30,000 characters its first and last 15,000, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, comply, or none of these? "
-                "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do. A stream is held while it may still be such an answer, up to 15 seconds; without a verdict within 10 seconds, the answer passes. "
+                "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do; without a verdict within 10 seconds, the answer passes. A stream holds back the text of such an answer up to 4,000 characters; past them, the next target's answer follows a refusal after a blank line. "
                 "The judge's decisions are part of the requests whose answers they judge: their attempts show under the attempt they judged, and their cost counts against the request's budgets. Verdicts of the last 7 days, with how likely the answers were to refuse and to object on average:"
             }
             div { class: "scroll",
@@ -1339,11 +1339,12 @@ fn Bodies(bodies: Vec<BodyRow>, chosen: Signal<Option<BodyRow>>) -> Element {
 }
 
 /// An HTTP status as the reason it gives, with the status, the code and the error on
-/// hover; yellow where it succeeded only after an attempt failed.
+/// hover; yellow where it succeeded only after an attempt failed, or answered with a
+/// refusal.
 #[component]
 fn Status(status: u16, code: Option<String>, error: Option<String>, #[props(default)] retried: bool) -> Element {
     let class = match status {
-        200..=299 if retried => "warn",
+        200..=299 if retried || code.is_some() => "warn",
         200..=299 => "ok",
         499 => "gone",
         _ => "bad",
@@ -1361,9 +1362,9 @@ fn Status(status: u16, code: Option<String>, error: Option<String>, #[props(defa
 /// say no more than that something failed.
 fn reason(status: u16, code: Option<&str>) -> String {
     let said = match (status, code) {
+        (_, Some("content_policy_violation")) => "refusal",
         (200..=299, _) => "ok",
         (499, _) => "left",
-        (_, Some("content_policy_violation")) => "refusal",
         (_, Some("context_length_exceeded")) => "context exceeded",
         (_, Some("budget_exceeded")) => "over budget",
         (_, Some("quota_exceeded")) => "over quota",
@@ -1619,6 +1620,7 @@ mod tests {
             (200, None, "ok"),
             (499, None, "left"),
             (400, Some("content_policy_violation"), "refusal"),
+            (200, Some("content_policy_violation"), "refusal"),
             (400, Some("context_length_exceeded"), "context exceeded"),
             (400, Some("invalid_value"), "bad request"),
             (429, Some("budget_exceeded"), "over budget"),

@@ -437,6 +437,12 @@ pub(crate) trait Piece: Fix {
     }
     /// Adds a choice with text.
     fn push_text(&mut self, index: u32, text: String);
+    /// Whether it holds text of the answer, not reasoning.
+    fn says(&self) -> bool;
+    /// Whether it holds part of a tool call.
+    fn calls(&self) -> bool {
+        false
+    }
 }
 
 /// Applies the plan to a whole answer.
@@ -831,6 +837,15 @@ impl Piece for ChatCompletionChunk {
             extra: Extra::new(),
         });
     }
+
+    fn says(&self) -> bool {
+        let said = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+        (self.choices.iter()).any(|choice| said(&choice.delta.content) || said(&choice.delta.refusal))
+    }
+
+    fn calls(&self) -> bool {
+        (self.choices.iter()).any(|choice| choice.delta.tool_calls.is_some() || choice.delta.function_call.is_some())
+    }
 }
 
 impl Fix for ChatCompletion {
@@ -920,6 +935,10 @@ impl Piece for Completion {
             logprobs: None,
             extra: Extra::new(),
         });
+    }
+
+    fn says(&self) -> bool {
+        self.choices.iter().any(|choice| !choice.text.is_empty())
     }
 }
 

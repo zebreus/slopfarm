@@ -134,7 +134,11 @@ pub type Chunks<T> = Pin<Box<dyn Stream<Item = Result<T, Error>> + Send>>;
 /// What answers the requests of an endpoint: chat completions, legacy text completions and
 /// decisions.
 pub trait Generate<E: Deliver>: Service {
-    fn generate(&self, caller: Self::Caller, request: E) -> impl Future<Output = Result<Reply<E>, Error>> + Send;
+    fn generate(
+        self: Arc<Self>,
+        caller: Self::Caller,
+        request: E,
+    ) -> impl Future<Output = Result<Reply<E>, Error>> + Send;
 }
 
 /// The routes of the API below `/v1`.

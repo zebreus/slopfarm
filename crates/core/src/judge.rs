@@ -9,6 +9,7 @@
 //! trace, and count against the budgets of the request, as the attempt's own cost does.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -21,6 +22,11 @@ use crate::meter::Within;
 /// The most characters of an answer that the judge reads: of a longer one, its start and its
 /// end, where refusals and warnings are.
 const LONGEST: usize = 30_000;
+
+/// The most characters of an answer's text that a stream holds back for the judge. Past
+/// them the consumer gets the text as it comes, and where the judge tells that the whole
+/// answer refuses, the next target's answer follows it.
+const HELD: usize = 4_000;
 
 /// The characters of the user's last message that the judge reads, from its end.
 const CONTEXT: usize = 10_000;
@@ -140,7 +146,7 @@ impl Judge {
     /// time; the decision is asked `within` the attempt that answered.
     pub(crate) async fn judgment(
         &self,
-        gateway: &Gateway,
+        gateway: &Arc<Gateway>,
         within: Within,
         question: &str,
         answer: &str,
@@ -194,11 +200,14 @@ pub(crate) fn text(answer: &impl Reported) -> Option<&str> {
     (one && !text.is_empty()).then_some(text)
 }
 
-/// Whether a streaming answer may still turn out one to judge: no choice has finished, and
-/// it has at most one, of text alone.
+/// Whether a streaming answer may still turn out one to judge before the consumer gets its
+/// text: no choice has finished, and it has at most one, of text alone, of at most
+/// [`HELD`] characters.
 pub(crate) fn may_judge(answer: &impl Reported) -> bool {
     let mut contents = answer.contents();
-    let open = contents.next().is_none_or(|text| text.is_some());
+    let open = contents
+        .next()
+        .is_none_or(|text| text.is_some_and(|text| text.chars().nth(HELD).is_none()));
     open && contents.next().is_none() && answer.finish_reasons().next().is_none()
 }
 
@@ -266,7 +275,8 @@ mod tests {
         assert!(may_judge(&answer(json!([]))));
         assert!(may_judge(&answer(json!([said("I won't", None)]))));
         assert!(!may_judge(&answer(json!([said("I won't", Some("stop"))]))));
-        assert!(may_judge(&answer(json!([said(&"a".repeat(LONGEST + 1), None)]))));
+        assert!(may_judge(&answer(json!([said(&"a".repeat(HELD), None)]))));
+        assert!(!may_judge(&answer(json!([said(&"a".repeat(HELD + 1), None)]))));
         assert!(!may_judge(&answer(json!([said("a", None), said("b", None)]))));
     }
 

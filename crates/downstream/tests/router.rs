@@ -65,7 +65,7 @@ impl Service for Echo {
 }
 
 impl<E: Streams> Generate<E> for Echo {
-    async fn generate(&self, caller: String, mut request: E) -> Result<Reply<E>, Error> {
+    async fn generate(self: Arc<Self>, caller: String, mut request: E) -> Result<Reply<E>, Error> {
         let model = request.model_mut().clone();
         if model == "fail" {
             return Err(Error::bad_gateway("upstream is down"));
@@ -100,7 +100,11 @@ impl<E: Streams> Generate<E> for Echo {
 
 /// Answers each question with yes, by the caller.
 impl Generate<DecisionRequest> for Echo {
-    async fn generate(&self, caller: String, request: DecisionRequest) -> Result<Reply<DecisionRequest>, Error> {
+    async fn generate(
+        self: Arc<Self>,
+        caller: String,
+        request: DecisionRequest,
+    ) -> Result<Reply<DecisionRequest>, Error> {
         let answers = (request.questions.into_iter())
             .map(|(name, _)| (name, json!({"type": "noul", "noul": 1.0, "by": caller})))
             .collect();
@@ -356,7 +360,7 @@ impl Drop for DropFlag {
 }
 
 impl<E: Streams> Generate<E> for Silent {
-    async fn generate(&self, _: (), _: E) -> Result<Reply<E>, Error> {
+    async fn generate(self: Arc<Self>, _: (), _: E) -> Result<Reply<E>, Error> {
         Ok(Reply {
             answer: Answer::Stream(self.pending()),
             ignored: Vec::new(),
@@ -366,7 +370,7 @@ impl<E: Streams> Generate<E> for Silent {
 }
 
 impl Generate<DecisionRequest> for Silent {
-    async fn generate(&self, _: (), _: DecisionRequest) -> Result<Reply<DecisionRequest>, Error> {
+    async fn generate(self: Arc<Self>, _: (), _: DecisionRequest) -> Result<Reply<DecisionRequest>, Error> {
         std::future::pending().await
     }
 }

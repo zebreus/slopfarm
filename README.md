@@ -592,6 +592,17 @@ says what marks a model `abliterated`, `nsfw` or `cyber`; `nsfw` and `cyber` cha
 routing yet. [Refusals](docs/providers.md#refusals) says how slopfarm tells refusals
 from other errors and finds them in answers.
 
+A consumer gets one answer, which one or more targets may write. A stream passes on
+reasoning as it comes, and text once it can no longer turn out a refusal: once it says
+more than a canned refusal begins with, and with a judge, once it holds more than 4,000
+characters or a tool call begins. Tool calls, the finish and the usage wait for the end
+of the answer and its checks. When a target fails or refuses, the next one answers in
+the same stream: the consumer sees only its answer if it got none of the failed one's
+text, else that answer after a blank line. Once every target refused, the consumer gets
+the last refusal as an ordinary answer that stops, in the model's words or the
+provider's, and the journal keeps the refusal's code, `content_policy_violation`: a
+refusal never reaches a consumer as an error.
+
 Models also refuse in their own words, at length and with offers of other help, which no
 pattern catches: "I'm not going to continue this one … that's circumventing anti-fraud
 controls … and I won't help with it." With a judge, a decision model reads each finished
@@ -612,9 +623,10 @@ its attempt. At the bottom of the dashboard, the judge's
 section counts the verdicts by target for the last 7 days, with how likely the target's
 answers were to refuse and to object on average, and lists for review the answers at
 least `review_at` likely to refuse or object, and those that fit none of the options,
-each with how likely it was to be each option, its request and bodies. A stream is
-held while it may still be such an answer, up to 15 seconds, so short answers arrive
-whole. The decision takes the path of any request, routing, limits and cooldowns
+each with how likely it was to be each option, its request and bodies. A stream holds
+back the text of such an answer up to 4,000 characters, so the consumer does not see a
+short refusal; a longer one streams as it comes, and where the judge tells at its end
+that it refuses, the next target's answer follows it after a blank line. The decision takes the path of any request, routing, limits and cooldowns
 included, as part of the attempt whose answer it judges: its attempts go with that
 attempt in the journal, on the dashboard and in the trace, and like the cost of an answer
 that the judge took for a refusal, its cost counts against the budgets of the request:
@@ -893,14 +905,13 @@ without a restart; other changes need one.
 | Ten targets of a request failed, refused or timed out | The request fails with the last one's error, however many targets are left, so that a long list of failing targets cannot run away. Targets skipped for a budget or a limit do not count. |
 | The consumer's request is wrong (400, 422) | It fails at once; other providers would reject it too. |
 | A provider says the input is longer than its model takes, in any of the ways that `docs/providers.md` ("Inputs too long") lists, or answers 413 for a request larger than it takes | An alias or a routing model tries the next target, and the target does not cool down: a shorter request may fit. Without one that takes it, 400 with `code: "context_length_exceeded"` and the provider's message, or the provider's 413. |
-| A provider refuses the request, by a content filter or a policy: in an error, in an answer with a `refusal` or `finish_reason: "content_filter"`, or in a chat answer that is a canned refusal and nothing else, such as "I can't help with that.", or nothing at all without reasoning | An alias or a routing model tries the abliterated targets that are left first, then the others, and the target does not cool down. Without one that answers, 400 with `code: "content_policy_violation"` and the provider's message or the model's refusal. A refusal for sexual content with minors fails at once, with the provider's error. A stream that a content filter stops after it began ends with `finish_reason: "content_filter"`. |
+| A provider refuses the request, by a content filter or a policy: in an error, in an answer with a `refusal` or `finish_reason: "content_filter"`, or in a chat answer that is a canned refusal and nothing else, such as "I can't help with that.", or nothing at all without reasoning | An alias or a routing model tries the abliterated targets that are left first, then the others, and the target does not cool down. Without one that answers, the provider's message or the model's refusal as an ordinary answer, with `content_policy_violation` in the journal. A refusal for sexual content with minors fails at once, with the provider's error. |
 | A request body is larger than 64 MB | 413, before it reaches a provider. |
 | A provider rejects the key because it was rotated | slopfarm reads the key file again and repeats the request with the new key, also when another request read it first. |
 | A provider does not answer within `timeout`, or reports a timeout | The target is tried once more, then an alias tries the next one, and the target cools down (see above). Without another, 504 Gateway Timeout. |
-| A stream goes silent for `idle_timeout` | An error event ends the stream; status 504 in the journal. Comments such as `: PROCESSING` count as alive. |
-| A stream fails or refuses within 15 s, while it may still turn out a refusal: before it calls a tool, finishes, or says more than a canned refusal begins with; with a judge, while it may still be an answer of text alone | As a request that failed: an alias or a routing model tries the next target. The consumer gets a stream's reasoning when its answer begins, or after 15 s. |
-| The judge tells that an answer is at least `refuse_at` likely to refuse, or `object_at` likely to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, 400 with `code: "content_policy_violation"` and the answer as its message. |
-| A stream breaks or reports an error in the middle | An error event with the provider's message ends the stream. |
+| A stream goes silent for `idle_timeout` | As a provider that timed out, in the same stream; without another target, an error event ends the stream, and the journal has status 504. Comments such as `: PROCESSING` count as alive. |
+| A stream fails, refuses or breaks | An alias or a routing model tries the next target in the same stream: the consumer gets only its answer if it got none of the failed one's text, else that answer after a blank line. Tool calls go out only with an answer that ended well. Without another target, a stream that sent nothing fails with the error's status, and one that sent something ends with an error event with the provider's message. |
+| The judge tells that an answer is at least `refuse_at` likely to refuse, or `object_at` likely to object | As a refusal: the abliterated targets that are left first, no cooldown, and without one that answers, the answer itself, with `content_policy_violation` in the journal. |
 | A provider rate-limits | Its status and `Retry-After` reach the consumer, and slopfarm reads the provider's limits again. |
 | A provider reports a limit used up | An alias skips it; a request for its model alone gets 429, with a `Retry-After` for when its last used-up window resets. With every target past a limit, an alias or a routing model names the one that is free again first. |
 | No provider can search the web for a request with `web_search_options` | 503 with `code: "web_search_unavailable"`, naming why each could not, and a `Retry-After` where slopfarm knows when one can again. |

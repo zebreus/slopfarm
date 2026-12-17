@@ -305,11 +305,14 @@ async fn rate_limits_keep_retry_after() {
 async fn stalls_timeouts_and_broken_streams() {
     let setup = setup("").await;
 
-    // The stream starts, then the provider goes silent for longer than idle_timeout.
+    // The stream starts, then the provider goes silent for longer than idle_timeout. It
+    // gets one more try in the same stream, whose text follows after a blank line, and
+    // the stream ends with the error.
     let body = text(setup.chat(None, "internal/mock/stall", true).await).await;
     let stalled = events(&body);
-    assert!(stalled[0].contains("and then"));
-    assert!(stalled[1].contains("the provider stopped sending"), "{body}");
+    assert!(stalled[0].contains(r#""content":"and then""#), "{body}");
+    assert!(stalled[1].contains(r#""content":"\n\nand then""#), "{body}");
+    assert!(stalled[2].contains("the provider stopped sending"), "{body}");
     assert!(!body.contains("[DONE]"));
 
     let response = setup.chat(None, "internal/mock/slow", false).await;

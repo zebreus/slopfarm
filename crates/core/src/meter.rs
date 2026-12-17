@@ -1,23 +1,19 @@
 //! Measuring requests while they are answered.
 
 use std::iter;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant, SystemTime};
 
-use futures_util::Stream;
 use serde::Serialize;
 use slopfarm_downstream::Error;
 use slopfarm_types::{ErrorResponse, ReasoningEffort, Reported, Usage};
-use slopfarm_upstream::{Chunks, Tape};
+use slopfarm_upstream::Tape;
 
 use crate::blobs::{self, Blob, Blobs};
 use crate::budget::{self, Budgets, Layer};
 use crate::cooldown::Cooldowns;
 use crate::cost::Pricing;
-use crate::emulate::Piece;
-use crate::gateway::{Provider, Routed, upstream_error};
+use crate::gateway::{Provider, Routed};
 use crate::journal::{Attempt, GONE, Journal, Record, Trail};
 use crate::judge::Judgment;
 use crate::lock;
@@ -84,6 +80,8 @@ pub(crate) struct Ticket {
     within: Option<Arc<Mutex<Vec<Attempt>>>>,
     /// What the user asked, for the judge, before slopfarm added to it.
     question: Option<String>,
+    /// The refusal that the consumer got as its answer, as every target refused.
+    refused: Option<Error>,
 }
 
 impl Ticket {
@@ -123,6 +121,7 @@ impl Ticket {
             watching: None,
             within,
             question: None,
+            refused: None,
         }
     }
 
@@ -222,16 +221,15 @@ impl Ticket {
             attempt.exchanges = tape.take();
         }
         let target = attempt.target();
-        if result.is_ok() {
-            // The blobs that the consumer got, which only this target reads.
-            attempt.blobs = split(&self.written, hidden);
-            for (hash, tokens) in &attempt.blobs {
-                let blob = Blob {
-                    target: target.clone(),
-                    tokens: *tokens,
-                };
-                self.blobs.note(hash.clone(), blob);
-            }
+        // The blobs that the consumer got of this attempt, also of one that failed later,
+        // which only this target reads.
+        attempt.blobs = split(&std::mem::take(&mut self.written), hidden);
+        for (hash, tokens) in &attempt.blobs {
+            let blob = Blob {
+                target: target.clone(),
+                tokens: *tokens,
+            };
+            self.blobs.note(hash.clone(), blob);
         }
         self.trace.close(attempt, record);
         self.cooldowns.note(&target, result, SystemTime::now());
@@ -251,22 +249,33 @@ impl Ticket {
         }
     }
 
-    /// Notes the provider's answer, whole or each chunk: its ID and usage. Answers of the
-    /// routing model name the model as every provider would, and report as their cost what
-    /// they were charged, so that they look the same however the provider is paid.
-    pub(crate) fn answer(&mut self, answer: &mut impl Reported) {
-        if let Some(record) = &mut self.record {
-            if record.response_id.is_none() && !answer.id().is_empty() {
-                record.response_id = Some(answer.id().to_owned());
-            }
-            if record.stream
-                && record.ttft.is_none()
-                && let Some((started, _)) = &self.trying
-            {
-                record.ttft = Some(started.elapsed());
-            }
+    /// Notes the provider's answer, whole or each chunk, as it arrives: its ID and usage.
+    /// Answers of the routing model report as their cost what they were charged, so that
+    /// they look the same however the provider is paid.
+    pub(crate) fn arrived(&mut self, answer: &mut impl Reported) {
+        if let Some(record) = &mut self.record
+            && record.response_id.is_none()
+            && !answer.id().is_empty()
+        {
+            record.response_id = Some(answer.id().to_owned());
         }
         self.trace.answer(answer);
+        if let Some(usage) = answer.usage_mut() {
+            self.usage(usage);
+        }
+    }
+
+    /// Notes what of the answer the consumer gets, whole or each chunk: the time to its
+    /// first token, its blobs, and for the routing model, which names the model as every
+    /// provider would, its text, to count its usage in.
+    pub(crate) fn answered(&mut self, answer: &mut impl Reported) {
+        if let Some(record) = &mut self.record
+            && record.stream
+            && record.ttft.is_none()
+            && let Some((started, _)) = &self.trying
+        {
+            record.ttft = Some(started.elapsed());
+        }
         for data in answer.extras().flat_map(blobs::blobs) {
             self.written.push((blobs::hash(data), data.len()));
         }
@@ -277,9 +286,12 @@ impl Ticket {
                 (if reasoning { &mut *reasoned } else { &mut *said }).push_str(text);
             });
         }
-        if let Some(usage) = answer.usage_mut() {
-            self.usage(usage);
-        }
+    }
+
+    /// Notes that the consumer gets as its answer what the last target that refused said,
+    /// as every target refused.
+    pub(crate) fn refused(&mut self, refusal: &Error) {
+        self.refused = Some(refusal.clone());
     }
 
     /// Shows the usage of a routing model's answer, once the consumer has all of it, in
@@ -380,6 +392,10 @@ impl Ticket {
         }
         record.duration = self.started.elapsed();
         (record.status, record.error, record.code) = outcome(result);
+        // An answer that is a refusal keeps it.
+        if let (Ok(()), Some(refusal)) = (result, &self.refused) {
+            (_, record.error, record.code) = outcome(Err(refusal));
+        }
         if let Some(last) = self.trail.attempts.last() {
             (record.provider, record.upstream_model) = (last.provider.clone(), last.model.clone());
         }
@@ -468,81 +484,6 @@ fn outcome(result: Result<(), &Error>) -> (u16, Option<String>, Option<String>) 
                 Some(error.body.message.clone()),
                 code.map(Into::into),
             )
-        }
-    }
-}
-
-/// Passes chunks through while it records timing and token usage. Usage leaves
-/// the chunks it came in; if the consumer asked for it, it follows in one final chunk
-/// without choices, as the OpenAI API promises, whatever the provider did.
-pub(crate) struct Metered<T> {
-    chunks: Chunks<T>,
-    ticket: Ticket,
-    /// Whether the consumer asked for usage.
-    forward_usage: bool,
-    usage: Option<Usage>,
-    template: Option<T>,
-    done: bool,
-}
-
-impl<T> Metered<T> {
-    pub(crate) fn new(chunks: Chunks<T>, ticket: Ticket, forward_usage: bool) -> Self {
-        Self {
-            chunks,
-            ticket,
-            forward_usage,
-            usage: None,
-            template: None,
-            done: false,
-        }
-    }
-}
-
-impl<T: Piece + Unpin> Stream for Metered<T> {
-    type Item = Result<T, Error>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        loop {
-            if this.done {
-                return Poll::Ready(None);
-            }
-            return Poll::Ready(match ready!(this.chunks.as_mut().poll_next(cx)) {
-                Some(Ok(mut chunk)) => {
-                    this.ticket.answer(&mut chunk);
-                    if this.template.is_none() {
-                        this.template = Some(chunk.empty_like());
-                    }
-                    if let Some(usage) = chunk.usage_mut().take() {
-                        this.usage = Some(usage);
-                        if !chunk.has_choices() {
-                            continue;
-                        }
-                    }
-                    this.ticket.deliver(&chunk);
-                    Some(Ok(chunk))
-                }
-                Some(Err(error)) => {
-                    this.done = true;
-                    let error = upstream_error(error);
-                    this.ticket.finish(Err(&error));
-                    Some(Err(error))
-                }
-                None => {
-                    this.done = true;
-                    let last = match (this.forward_usage, this.usage.take(), &this.template) {
-                        (true, Some(mut usage), Some(template)) => {
-                            this.ticket.shown(&mut usage);
-                            let last = template.usage_only(usage);
-                            this.ticket.deliver(&last);
-                            Some(Ok(last))
-                        }
-                        _ => None,
-                    };
-                    this.ticket.finish(Ok(()));
-                    last
-                }
-            });
         }
     }
 }

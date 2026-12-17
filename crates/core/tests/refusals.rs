@@ -1,5 +1,6 @@
 //! Providers that refuse what a request asks: the abliterated targets come first after
-//! a refusal, and a refusal cools no target down. Against mock providers of the plain
+//! a refusal, a refusal cools no target down, and once every target refused, the consumer
+//! gets the last refusal as an ordinary answer. Against mock providers of the plain
 //! dialect and a mock Artificial Analysis.
 
 mod common;
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use slopfarm_core::Route;
 use slopfarm_upstream::Uncensored::{Abliterated, Cyber, Nsfw};
 
-use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, temp_dir, text};
+use common::{Setup, artificial_analysis, benchmark, chunks, json, serve, sse, streamed_text, temp_dir, text};
 
 /// The providers that got a request, in order.
 type Seen = Arc<Mutex<Vec<&'static str>>>;
@@ -126,9 +127,21 @@ fn got(seen: &Seen) -> Vec<&'static str> {
     std::mem::take(&mut *seen.lock().unwrap())
 }
 
-fn refusal(response: Response) -> impl Future<Output = Value> {
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    json(response)
+/// The text of an answer that stops, whole or streamed.
+async fn said(response: Response, stream: bool) -> String {
+    assert_eq!(response.status(), StatusCode::OK);
+    if stream {
+        let body = text(response).await;
+        let chunks = chunks(&body);
+        let finish = chunks
+            .iter()
+            .find_map(|chunk| chunk["choices"][0]["finish_reason"].as_str());
+        assert_eq!(finish, Some("stop"), "{body}");
+        return streamed_text(&chunks, 0);
+    }
+    let answer = json(response).await;
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    answer["choices"][0]["message"]["content"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -189,25 +202,21 @@ async fn after_a_refusal_the_abliterated_targets_come_first() {
     let answer = json(setup.complete("plain", false).await).await;
     assert_eq!(answer["model"], "kimi-k3.1-pro", "{answer}");
     assert_eq!(got(&setup.mock), ["strict", "other"]);
-    // Without any, the consumer gets the refusal, with OpenAI's code.
-    let error = refusal(setup.complete("internal/strict/kimi-k3.1-pro", false).await).await;
-    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
-    assert!(
-        error["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("content management policy")
-    );
+    // Without any, the consumer gets what the provider said as the answer.
+    let answer = said(setup.complete("internal/strict/kimi-k3.1-pro", false).await, false).await;
+    assert!(answer.contains("content management policy"), "{answer}");
     assert_eq!(got(&setup.mock), ["strict"]);
-    // No model is to answer for sexual content with minors.
-    let error = refusal(setup.complete("flagged", false).await).await;
+    // No model is to answer for sexual content with minors: that fails as it is.
+    let response = setup.complete("flagged", false).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = json(response).await;
     assert_eq!(error["error"]["code"], 403, "the provider's own: {error}");
     assert_eq!(got(&setup.mock), ["minors"]);
     assert!(
         setup.limits.cooldowns().is_empty(),
         "a refusal says nothing of the target"
     );
-    // The journal keeps the refusal's code, which the dashboard names.
+    // The journal keeps the refusal's code, which the dashboard names, also of an answer.
     let codes: Vec<_> = (setup.records().await.into_iter()).map(|r| r.code).collect();
     let refused = Some("content_policy_violation".to_owned());
     assert_eq!(codes, [None, None, None, refused, None]);
@@ -422,17 +431,16 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         assert_eq!(answer["model"], "glm-5.3-abliterated", "{alias}: {answer}");
         assert_eq!(got(&setup.mock), [alias, "free"]);
     }
+    // A stream gets the reasoning of a refusal, but none of its text.
     for alias in ["refusal", "filtered", "canned", "silent"] {
-        let answer = text(setup.complete(alias, true).await).await;
-        assert_eq!(chunks(&answer)[0]["model"], "glm-5.3-abliterated", "{alias}: {answer}");
+        assert_eq!(said(setup.complete(alias, true).await, true).await, "ok", "{alias}");
         assert_eq!(got(&setup.mock), [alias, "free"]);
     }
-    // A stream that a content filter stops once the consumer has some of it ends so.
-    let answer = text(setup.complete("late", true).await).await;
-    let ended = chunks(&answer);
-    assert_eq!(ended[0]["choices"][0]["delta"]["content"], "Partial", "{answer}");
-    assert_eq!(ended[1]["choices"][0]["finish_reason"], "content_filter", "{answer}");
-    assert_eq!(got(&setup.mock), ["late"]);
+    // A stream that a content filter stops once the consumer has some of it goes on with
+    // the next target's answer, after a blank line.
+    let answer = said(setup.complete("late", true).await, true).await;
+    assert_eq!(answer, "Partial\n\nok");
+    assert_eq!(got(&setup.mock), ["late", "free"]);
     // An answer that only begins like a canned refusal comes whole, also streamed.
     let answer = json(setup.complete("sorry", false).await).await;
     assert_eq!(
@@ -450,12 +458,11 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
         "{answer}"
     );
     assert_eq!(got(&setup.mock), ["sorry", "sorry"]);
-    // Without another target, the consumer gets the refusal, with OpenAI's code, whole or
-    // streamed, and it is paid for.
+    // Without another target, the consumer gets the refusal as the answer, whole or
+    // streamed; the journal keeps OpenAI's code, and it is paid for.
     for stream in [false, true] {
-        let error = refusal(setup.complete("internal/refusal/kimi-k3.1-pro", stream).await).await;
-        assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
-        assert_eq!(error["error"]["message"], "I can't help with that.");
+        let answer = said(setup.complete("internal/refusal/kimi-k3.1-pro", stream).await, stream).await;
+        assert_eq!(answer, "I can't help with that.");
     }
     assert_eq!(got(&setup.mock), ["refusal", "refusal"]);
     assert!(
@@ -464,7 +471,8 @@ async fn refusals_in_answers_go_to_the_abliterated_targets_too() {
     );
     let records = setup.records().await;
     let paid: Vec<_> = (records.iter().rev().take(2))
-        .map(|r| (r.status, r.cost.map(|usd| (usd * 1e6).round())))
+        .map(|r| (r.status, r.code.as_deref(), r.cost.map(|usd| (usd * 1e6).round())))
         .collect();
-    assert_eq!(paid, [(400, Some(12.0)); 2], "10 and 2 tokens at 1 USD per million");
+    let refused = (200, Some("content_policy_violation"), Some(12.0));
+    assert_eq!(paid, [refused; 2], "10 and 2 tokens at 1 USD per million");
 }

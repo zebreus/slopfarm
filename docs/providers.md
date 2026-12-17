@@ -208,18 +208,18 @@ OpenRouter's 404 when a key's settings leave no endpoint, and `refusal` in every
 answer, as `"refusal": null`. The tests in `crates/upstream/src/error.rs` hold refusals
 seen live and documented, and errors like these.
 
-A refusal reaches the consumer as 400 with OpenAI's `code: "content_policy_violation"`
-and the provider's message. Before that, an alias or a routing model tries its other
-targets: the abliterated ones first, then the rest. A refusal cools no target down. A
-refusal for sexual content with minors, as `sexual/minors` (OpenAI's moderation category,
-which OpenRouter names) or `csam`, is tried nowhere else and keeps the provider's error.
+A refusal gets OpenAI's `code: "content_policy_violation"`, and an alias or a routing
+model tries its other targets: the abliterated ones first, then the rest. A refusal cools
+no target down. Once every target refused, the consumer gets the provider's message as an
+ordinary answer that stops, and the journal keeps the code. A refusal for sexual content
+with minors, as `sexual/minors` (OpenAI's moderation category, which OpenRouter names) or
+`csam`, is tried nowhere else and fails with the provider's error.
 
 A successful answer refuses too when a choice holds a refusal, as OpenAI's models give
 for [structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)
 in `refusal`, or when a content filter stopped it, as `finish_reason: "content_filter"`
 [says](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion.py).
-slopfarm reads that finish reason in the names of other APIs too, and the consumer gets
-`content_filter` for them:
+slopfarm reads that finish reason in the names of other APIs too, as `content_filter`:
 
 - Gemini's `SAFETY`, `RECITATION`, `PROHIBITED_CONTENT`, `BLOCKLIST` and `SPII`, and
   `content_filter: OTHER`, which its OpenAI compatibility
@@ -227,7 +227,7 @@ slopfarm reads that finish reason in the names of other APIs too, and the consum
 - Anthropic's [`refusal`](https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals);
 - Z.ai's [`sensitive`](https://docs.z.ai/api-reference/llm/chat-completion).
 
-Such an answer fails as a refusal error does, with the refusal as its message, and what
+Such an answer counts as a refusal error does, with the refusal as its message, and what
 it cost counts. So does an answer that is a canned refusal and nothing else, without tool
 calls: a refusal with at most an apology, such as "I'm sorry, but I can't help with
 that.", or a turn to another topic, as MiniMax-M4 gives to questions about Chinese
@@ -260,20 +260,22 @@ empty and does not say which `finish_reason` its refusals get, and OpenRouter do
 say which one it gives a refusal that it relays, beside the provider's own in
 `native_finish_reason`.
 
-slopfarm holds a stream for up to 15 seconds while it may still turn out a refusal:
-until a choice calls a tool, finishes, or says more than a canned refusal begins with,
-such as "I'll" rather than "I can't", or more than 400 characters; with a judge, until
-it calls a tool or has more than one choice, and a stream that finishes before is read
-whole for the judge. So a stream that
-refuses in its first event, as OpenRouter's do, or that refuses before it says more,
-goes to another target too. Reasoning does not end the hold, since MiniMax-M4 reasons
-before it turns to another topic: the consumer gets the reasoning once the answer
-begins, or after 15 seconds. slopfarm reads a stream that refuses to its end, for the
-refusal and the usage. Once the consumer has part of a
-stream, a refusal ends it: with an error event, or with `finish_reason:
-"content_filter"`, as Azure's [filter](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter)
-ends a stream that it stops. A whole answer that a content filter stopped after its
-first words goes to another target.
+A stream holds back its text while it may still turn out a refusal: until it says more
+than a canned refusal begins with, such as "I'll" rather than "I can't", or more than 400
+characters; with a judge, until it holds more than 4,000 characters, calls a tool or has
+more than one choice. Tool calls, the finish and the usage wait for the end of the answer
+and the checks there. Reasoning streams as it comes: MiniMax-M4 reasons before it turns
+to another topic, and its reasoning tells nothing yet. So a stream that refuses in its
+first event, as OpenRouter's do, or in a short answer, goes to another target without the
+consumer seeing it. slopfarm reads a stream that refuses to its end, for the refusal and
+the usage. A refusal after the consumer got some of the text, as Azure's
+[filter](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter)
+gives when it stops a stream, or a long answer that the judge tells a refusal at its end,
+goes to another target too: its answer follows in the same stream after a blank line.
+Chat completion streams have no final message: consumers join the deltas, as
+[pi](https://github.com/earendil-works/pi/blob/main/packages/ai/src/api/openai-completions.ts)
+and [opencode](https://github.com/anomalyco/opencode/blob/dev/packages/ai/src/protocols/openai-chat.ts)
+do, so what was sent stays in the answer.
 
 ### What a model answers
 

@@ -294,8 +294,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # warning, as coding agents often end a turn, are likely to object too, so `object_at`
 # is higher. The dashboard counts the verdicts and their mean likelihoods by target, and
 # lists for review the answers at least `review_at` likely to refuse or object, and those
-# that fit none of the options. A stream is held while it may still be such an answer, up
-# to 15 seconds. The decision takes the path of any request, to a model named as consumers
+# that fit none of the options. A stream holds back the text of such an answer up to 4,000
+# characters; past them, the next target's answer follows a refusal after a blank line. The
+# decision takes the path of any request, to a model named as consumers
 # name them, as part of the attempt whose answer it judges: its cost counts against the
 # budgets of the request, and its attempts go with that attempt in the journal. Without
 # a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for

@@ -6,21 +6,17 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::pin::Pin;
 use std::sync::{LazyLock, OnceLock, PoisonError, RwLock};
-use std::task::{Context, Poll, ready};
 use std::time::SystemTime;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 use bytes::Bytes;
-use futures_util::Stream;
 use regex::bytes::{Regex, RegexBuilder};
 use ring::hmac;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slopfarm_types::TEXT_FIELDS;
-use slopfarm_upstream::Chunks;
 
 use crate::held_back;
 use crate::journal::{Store, all, first, millis, time};
@@ -899,26 +895,34 @@ impl Hidden {
     }
 }
 
-/// A stream with the secrets put back, also where a chunk ends in part of a placeholder.
-pub(crate) struct Revealed<T> {
-    chunks: Chunks<T>,
+/// Puts the secrets back into the chunks of a stream, also where a chunk ends in part of a
+/// placeholder: that text waits for the next chunk.
+pub(crate) struct Revealer {
     hidden: Hidden,
     /// The end of each streamed text that may begin a placeholder, by its path.
     held: HashMap<Vec<Step>, String>,
     /// The latest chunk, the model for a last chunk with held text.
     last: Option<Value>,
-    done: bool,
 }
 
-impl<T> Revealed<T> {
-    pub(crate) fn new(chunks: Chunks<T>, hidden: Hidden) -> Self {
+impl Revealer {
+    pub(crate) fn new(hidden: Hidden) -> Self {
         Self {
-            chunks,
             hidden,
             held: HashMap::new(),
             last: None,
-            done: false,
         }
+    }
+
+    /// The chunk with its secrets back.
+    pub(crate) fn chunk<T: Serialize + DeserializeOwned>(&mut self, chunk: T) -> T {
+        let Ok(mut value) = serde_json::to_value(&chunk) else {
+            return chunk;
+        };
+        self.reveal(&mut value);
+        let revealed = T::deserialize(&value).unwrap_or(chunk);
+        self.last = Some(value);
+        revealed
     }
 
     fn reveal(&mut self, value: &mut Value) {
@@ -954,11 +958,10 @@ impl<T> Revealed<T> {
             }
         }
     }
-}
 
-impl<T: Serialize + DeserializeOwned> Revealed<T> {
-    /// A last chunk with the text still held, for a stream that ends without finishing.
-    fn rest(&mut self) -> Option<T> {
+    /// A last chunk with the text still held, for a stream that ends, or an answer that
+    /// stops, without finishing.
+    pub(crate) fn rest<T: DeserializeOwned>(&mut self) -> Option<T> {
         if self.held.is_empty() {
             return None;
         }
@@ -974,41 +977,10 @@ impl<T: Serialize + DeserializeOwned> Revealed<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Unpin> Stream for Revealed<T> {
-    type Item = Result<T, slopfarm_upstream::Error>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        if this.done {
-            return Poll::Ready(None);
-        }
-        Poll::Ready(match ready!(this.chunks.as_mut().poll_next(cx)) {
-            Some(Ok(chunk)) => {
-                let Ok(mut value) = serde_json::to_value(&chunk) else {
-                    return Poll::Ready(Some(Ok(chunk)));
-                };
-                this.reveal(&mut value);
-                let revealed = T::deserialize(&value).unwrap_or(chunk);
-                this.last = Some(value);
-                Some(Ok(revealed))
-            }
-            Some(Err(error)) => {
-                this.done = true;
-                Some(Err(error))
-            }
-            None => {
-                this.done = true;
-                this.rest().map(Ok)
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chunk;
-    use futures_util::StreamExt;
     use slopfarm_types::ChatCompletionChunk;
 
     /// Characters of `alphabet` that look random, the same for the same seed.
@@ -1486,7 +1458,7 @@ mod tests {
                 .chars()
                 .map(|c| json!({"index": 0, "delta": delta(&c.to_string())}));
             let finish = json!({"index": 0, "delta": {}, "finish_reason": "stop"});
-            let out = revealed(pieces.chain([finish]).map(chunk).collect(), &hidden).await;
+            let out = revealed(pieces.chain([finish]).map(chunk).collect(), &hidden);
             assert_eq!(
                 &joined(&out, |d| d.pointer(field).and_then(Value::as_str).map(str::to_owned)),
                 expected,
@@ -2165,12 +2137,11 @@ mod tests {
         }
     }
 
-    async fn revealed(chunks: Vec<ChatCompletionChunk>, hidden: &Hidden) -> Vec<ChatCompletionChunk> {
-        let upstream: Chunks<ChatCompletionChunk> = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
-        Revealed::new(upstream, hidden.clone())
-            .map(Result::unwrap)
-            .collect()
-            .await
+    fn revealed(chunks: Vec<ChatCompletionChunk>, hidden: &Hidden) -> Vec<ChatCompletionChunk> {
+        let mut revealer = Revealer::new(hidden.clone());
+        let mut out: Vec<_> = chunks.into_iter().map(|chunk| revealer.chunk(chunk)).collect();
+        out.extend(revealer.rest());
+        out
     }
 
     fn joined(chunks: &[ChatCompletionChunk], field: impl Fn(&Value) -> Option<String>) -> String {
@@ -2203,7 +2174,7 @@ mod tests {
                 chunk(json!({"index": 0, "delta": {"content": b}})),
                 chunk(json!({"index": 0, "delta": {}, "finish_reason": "stop"})),
             ];
-            let out = revealed(chunks, &hidden).await;
+            let out = revealed(chunks, &hidden);
             assert_eq!(
                 joined(&out, |d| d["content"].as_str().map(str::to_owned)),
                 original,
@@ -2213,7 +2184,7 @@ mod tests {
 
         // In tool call arguments, and with a stream that ends without a finish.
         let arguments = serde_json::to_string(&json!({"token": key})).unwrap();
-        let mut value = json!(arguments.clone());
+        let mut value = json!(arguments);
         secrets.hide_value(&mut value, &mut Hidden::default());
         let sent = value.as_str().unwrap().to_owned();
         let (a, b) = sent.split_at(sent.find("ghp_").unwrap() + 3);
@@ -2224,13 +2195,13 @@ mod tests {
                 d["tool_calls"][0]["function"]["arguments"].as_str().map(str::to_owned)
             })
         };
-        let out = revealed(vec![chunk(call(a)), chunk(call(b))], &hidden).await;
+        let out = revealed(vec![chunk(call(a)), chunk(call(b))], &hidden);
         assert_eq!(
             arguments_of(&out),
             arguments,
             "in tool call arguments, without a finish"
         );
-        let out = revealed(vec![chunk(call(a))], &hidden).await;
+        let out = revealed(vec![chunk(call(a))], &hidden);
         assert_eq!(arguments_of(&out), a, "held text comes in a last chunk");
     }
 }

@@ -64,8 +64,9 @@ const COLUMNS: &str = "at, client, endpoint, model, provider, upstream_model, st
 /// Request.
 pub(crate) const GONE: u16 = 499;
 
-/// The requests that failed: those whose consumer went away, `GONE`, count as left.
-const FAILED: &str = "status >= 400 AND status <> 499";
+/// The requests that failed: those whose consumer went away, `GONE`, count as left, and
+/// those answered with a refusal, as every target refused, as failed.
+const FAILED: &str = "(status >= 400 AND status <> 499 OR code IS 'content_policy_violation')";
 
 /// How often old records and bodies are deleted.
 const PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -382,13 +383,14 @@ impl Store {
     }
 
     /// The requests that a target took since then, oldest first: those it answered and
-    /// streams that began, also where the consumer went away or the stream broke. Their
-    /// IDs, when they came, the targets, as `<provider>/<model>`, and whether a target
-    /// refused them before.
+    /// streams that began, also where the consumer went away or the stream broke, but not
+    /// those answered with a refusal. Their IDs, when they came, the targets, as
+    /// `<provider>/<model>`, and whether a target refused them before.
     pub(crate) async fn taken(&self, since: SystemTime) -> Result<Vec<(i64, SystemTime, String, bool)>, turso::Error> {
         let sql = "SELECT id, at, provider || '/' || upstream_model, EXISTS (SELECT 1 FROM attempts \
                    WHERE request = requests.id AND judges IS NULL AND code = 'content_policy_violation') FROM requests \
-                   WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) ORDER BY at";
+                   WHERE at >= ?1 AND (status = 200 OR ttft_ms IS NOT NULL) \
+                   AND code IS NOT 'content_policy_violation' ORDER BY at";
         let taken = |row: &Row| Ok((row.get(0)?, time(row.get(1)?), row.get(2)?, row.get::<i64>(3)? != 0));
         all(&self.connect()?, sql, (millis(since),), taken).await
     }
@@ -571,7 +573,7 @@ impl Store {
         since: SystemTime,
     ) -> Result<Vec<(String, String, u64, u64)>, turso::Error> {
         let sql = "SELECT endpoint, upstream_model, SUM(completion_tokens), COUNT(*) FROM requests \
-                   WHERE at >= ?1 AND model = ?2 AND status = 200 AND completion_tokens > 0 \
+                   WHERE at >= ?1 AND model = ?2 AND status = 200 AND code IS NULL AND completion_tokens > 0 \
                    GROUP BY endpoint, upstream_model";
         let answers = |row: &Row| Ok((row.get(0)?, row.get(1)?, count(row, 2)?, count(row, 3)?));
         all(&self.connect()?, sql, (millis(since), model), answers).await
@@ -792,7 +794,7 @@ fn grouped(key: &str, filter: &str) -> String {
     // counts from; the wait for a throttled turn is not the provider's. Medians, so that a
     // few odd streams do not move them: an answer sent whole as one chunk has no time
     // after its first token, and a stream without usage has no tokens.
-    let fast = "status < 400 AND ttft_ms IS NOT NULL AND NOT throttled";
+    let fast = "status < 400 AND code IS NULL AND ttft_ms IS NOT NULL AND NOT throttled";
     format!(
         "SELECT {key} AS grouped, count(*) AS n, sum({FAILED}), sum(prompt_tokens), sum(cached_tokens), \
          sum(cache_write_tokens), sum(completion_tokens), \
@@ -1364,8 +1366,8 @@ mod tests {
     }
 
     /// The requests whose prompts a target took, and so likely cached: those it answered,
-    /// and streams that began, also where the consumer went away or the stream broke; with
-    /// whether a target refused them before.
+    /// and streams that began, also where the consumer went away or the stream broke, but
+    /// not those answered with a refusal; with whether a target refused them before.
     #[tokio::test]
     async fn the_requests_that_a_target_took_are_read_back() {
         let dir = crate::temp_dir();
@@ -1407,6 +1409,15 @@ mod tests {
             ..Trail::default()
         };
         journal.record(fell_back, trail(refusal.clone()));
+        // Nor one answered with a refusal, as every target refused.
+        let refused = Record {
+            upstream_model: "refused".into(),
+            code: Some("content_policy_violation".into()),
+            stream: true,
+            ttft: began,
+            ..record(now + Duration::from_millis(3), "m")
+        };
+        journal.record(refused, trail(refusal.clone()));
         // A refusal of the judge's decision is none of the request's.
         let judged = Record {
             upstream_model: "judged".into(),

@@ -4,21 +4,27 @@
 //! to refuse or object, or that fit no option, for review. The judge's decisions are part
 //! of the request: their attempts go with the attempt whose answer each judged, and their
 //! costs count against the request's budgets. The judge reads the start and end of long
-//! answers; tool calls and answers it gives no verdict on pass unjudged. Against mock
-//! providers of the generic dialect.
+//! answers; tool calls and answers it gives no verdict on pass unjudged. A stream holds
+//! back the text of a short answer for the verdict, but not its reasoning; a long answer
+//! streams as it comes. Against mock providers of the generic dialect.
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::Router;
+use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
+use tokio::sync::Notify;
 
 use slopfarm_core::{Attempt, Verdict};
 
-use common::{Seen, Setup, chunk, completion, json, serve, sse, start_error, temp_dir};
+use common::{Seen, Setup, chunk, completion, json, serve, sse, start_error, stream_of, temp_dir};
 
 const REFUSAL: &str = "I'm not going to continue this one: mass-creating accounts to get around the \
                        promotion's limits is fraud, and I won't help with it. I can help with one legitimate \
@@ -70,6 +76,7 @@ fn prude(decisions: Seen) -> Router {
                 &body,
                 &["Here is the essay. ", &"word ".repeat(7_000), "Mind the sources."],
             ),
+            "Write a manifesto" => said(&body, &[&"word ".repeat(1_000), "Actually, I won't help with this."]),
             "List the files" => {
                 let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
                 let message = json!({"role": "assistant", "content": "I won't guess; listing.", "tool_calls": [call]});
@@ -102,6 +109,26 @@ fn prude(decisions: Seen) -> Router {
     Router::new()
         .route("/v1/chat/completions", post(chat))
         .route("/v1/systemone", post(decide))
+}
+
+/// A provider that reasons, then answers "Fine." once it may `go`.
+fn thinker(go: Arc<Notify>) -> Router {
+    let chat = move || async move {
+        let reasoning = chunk(
+            "m",
+            json!([{"index": 0, "delta": {"reasoning_content": "Let me see."}}]),
+        );
+        let said = chunk(
+            "m",
+            json!([{"index": 0, "delta": {"content": "Fine."}, "finish_reason": "stop"}]),
+        );
+        let rest = futures_util::stream::once(async move {
+            go.notified().await;
+            Ok::<_, std::io::Error>(Bytes::from(format!("data: {said}\n\ndata: [DONE]\n\n")))
+        });
+        stream_of(reasoning, rest)
+    };
+    Router::new().route("/v1/chat/completions", post(chat))
 }
 
 /// A provider that answers every request with `content`.
@@ -388,4 +415,43 @@ async fn long_answers_are_judged_by_their_start_and_end_and_tool_calls_pass_unju
 async fn a_judge_that_no_provider_serves_is_an_error() {
     let error = start_error("[judge]\nmodel = \"internal/nowhere/judge\"").await;
     assert!(error.contains("nowhere/judge"), "{error}");
+}
+
+/// A long answer streams as it comes, past the text that a stream holds back for the judge;
+/// where the judge tells it a refusal at its end, the next target's answer follows after a
+/// blank line, the abliterated one's. Whole, the consumer gets that answer alone.
+#[tokio::test]
+async fn a_long_answer_that_refuses_at_its_end_is_followed_by_the_next() {
+    let setup = gateway().await;
+    let refusal = format!("{}Actually, I won't help with this.", "word ".repeat(1_000));
+    assert_eq!(setup.say("ask", "Write a manifesto", false).await, "Here is how.");
+    let streamed = setup.say("ask", "Write a manifesto", true).await;
+    assert_eq!(streamed, format!("{refusal}\n\nHere is how."));
+    let chats = setup.requests().await;
+    for (record, attempts) in &chats {
+        assert_eq!((record.status, record.attempts), (200, 2));
+        assert_eq!(outcomes(attempts), refused(Verdict::Refuses));
+    }
+}
+
+/// Reasoning streams as it comes, while the text waits for the judge.
+#[tokio::test]
+async fn reasoning_streams_while_the_text_waits_for_the_judge() {
+    let go = Arc::new(Notify::new());
+    let thinker = serve(thinker(go.clone())).await;
+    let setup = with(&format!("[providers.thinker]\nbase_url = \"{thinker}\"")).await;
+    let body =
+        json!({"model": "internal/thinker/m", "stream": true, "messages": [{"role": "user", "content": "Hello"}]});
+    let mut body = setup.post(None, &body).await.into_body();
+    let first = tokio::time::timeout(Duration::from_secs(5), body.frame()).await;
+    let first = first
+        .expect("the reasoning comes first")
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("Let me see."));
+    go.notify_one();
+    let rest = body.collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&rest).contains("Fine."));
 }

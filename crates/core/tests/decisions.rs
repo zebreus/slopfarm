@@ -291,15 +291,22 @@ async fn a_decision_whose_every_question_was_declined_goes_to_the_next_model() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json(response).await["answers"]["code"]["noul"], 0.97);
     assert_eq!(setup.sent(), [DECIDER, PAID]);
-    // Declining cooled nothing down; asked alone, the model refuses.
+    // Declining cooled nothing down; asked alone, the model declines, and the consumer
+    // gets that as the answer, which the journal keeps as a refusal.
     let response = setup.decide(&format!("internal/router/{DECIDER}"), "decline").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let error = json(response).await;
-    assert_eq!(error["error"]["code"], "content_policy_violation", "{error}");
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer = json(response).await;
+    assert_eq!(answer["answers"]["code"]["type"], "refusal", "{answer}");
     assert_eq!(setup.sent().len(), 3);
     // What the refusal cost, 0.002 USD, counts against the budget of 0.001.
     let refused = setup.decide(&format!("internal/router/{DECIDER}"), "hi").await;
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let records = setup.records().await;
+    let declined = &records[1];
+    assert_eq!(
+        (declined.status, declined.code.as_deref()),
+        (200, Some("content_policy_violation"))
+    );
 }
 
 #[tokio::test]
