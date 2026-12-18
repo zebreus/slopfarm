@@ -82,6 +82,9 @@ impl Endpoint for ChatRequest {
 impl Streamed for ChatRequest {
     type Chunk = ChatCompletionChunk;
 
+    fn stream(&self) -> Option<bool> {
+        self.stream
+    }
     fn stream_mut(&mut self) -> &mut Option<bool> {
         &mut self.stream
     }

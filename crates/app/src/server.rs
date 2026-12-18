@@ -305,9 +305,9 @@ impl State {
                     cost_multiplier: (p.cost_multiplier.estimated, p.cost_multiplier.reported),
                     plan: p.on_plan(),
                     reports_costs: p.dialect().reports_costs(),
-                    routing_models: (routers.iter())
-                        .filter(|router| router.routes_to(name))
-                        .map(|router| router.model().name().into())
+                    routing_models: (p.routing_models.iter())
+                        .filter(|(model, _)| routers.iter().any(|router| router.name() == *model))
+                        .map(|(model, roles)| (model.clone(), roles.iter().map(|r| r.name().into()).collect()))
                         .collect(),
                     searches: p.dialect().searches(p.on_plan()),
                     serves_models: p.dialect().serves_models(),
@@ -571,13 +571,23 @@ impl State {
         now: SystemTime,
         day: SystemTime,
     ) -> Result<RecommendedView, DatabaseError> {
-        let model = recommender.model();
+        let name = recommender.name();
         let status = recommender.status();
-        let usage = self.store.targets(model.name(), day).await?;
-        let routes = self.store.routes(model.name(), day).await?;
+        let usage = self.store.targets(name, day).await?;
+        let routes = self.store.routes(name, day).await?;
+        let searches = |p: &&ProviderRow| {
+            p.searches
+                && (p.routing_models.iter()).any(|(model, roles)| model == name && roles.iter().any(|r| r == "search"))
+        };
         Ok(RecommendedView {
-            name: model.name().into(),
-            private: model.private(),
+            name: name.into(),
+            search: self
+                .setup
+                .providers
+                .iter()
+                .filter(searches)
+                .map(|p| p.name.clone())
+                .collect(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),
@@ -586,7 +596,7 @@ impl State {
                 .collect(),
             pools: (status.pools.into_iter())
                 .map(|pool| PoolView {
-                    endpoint: pool.endpoint.to_string(),
+                    role: pool.role.name().into(),
                     floor: pool.scoring.floor,
                     preference: pool.scoring.preference,
                     most: pool.most,
@@ -853,14 +863,15 @@ mod tests {
     }
 
     /// The Providers card names only the routing models that exist, none without the
-    /// benchmarks, and marks the providers on a plan.
+    /// benchmarks, with each provider's roles there, and marks the providers on a plan.
     #[tokio::test]
     async fn providers_show_their_plans_and_the_routing_models_that_exist() {
         let dir = std::env::temp_dir().join(format!("slopfarm-server-test-{}", std::process::id()));
         let providers = "[providers.a]\nbase_url = \"http://a/v1\"\nplan_price = 55\n\
-                         [providers.b]\nbase_url = \"http://b/v1\"\nrouting_models = []\n";
+                         [providers.b]\nbase_url = \"http://b/v1\"\nrouting_models = {}\n";
         let benchmarks = format!("[artificial_analysis]\napi_key_file = \"{}/aa.key\"\n", dir.display());
-        let recommended = vec!["slopfarm/recommended-option".to_owned()];
+        let roles = ["chats", "decisions", "judge", "search"].map(String::from).to_vec();
+        let recommended = vec![("slopfarm/recommended-option".to_owned(), roles)];
         for (at, (benchmarks, expected)) in [("", vec![]), (benchmarks.as_str(), recommended)]
             .into_iter()
             .enumerate()

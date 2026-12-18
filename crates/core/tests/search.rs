@@ -237,7 +237,7 @@ async fn providers_that_only_search_list_no_models() {
     // Nor do the routing models route to it, which it names by default; here no other
     // provider names them.
     let (dir, aa) = artificial_analysis(json!([])).await;
-    let config = config(&model, &[("fc", &fc)]).replacen('\n', "\nrouting_models = []\n", 1);
+    let config = config(&model, &[("fc", &fc)]).replacen('\n', "\nrouting_models = {}\n", 1);
     let setup = Setup::new((), dir, &format!("{aa}{config}")).await;
     let ids = setup.model_ids(None).await;
     assert!(

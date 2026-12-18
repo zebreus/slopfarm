@@ -82,8 +82,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   lists it, and sends the donor back to the farm's thanks. Past 100 keys in 24 hours it
   refuses more, so that no one can fill the disk.
 
-A model is a routing model, `slopfarm/recommended-option` or the private
-`slopfarm/walled-garden`, which picks a model for each request (see below), an alias, or `internal/<provider>/<model>`, for example
+A model is a routing model, such as `slopfarm/recommended-option`, which picks a model
+for each request (see below), an alias, or `internal/<provider>/<model>`, for example
 `internal/openrouter/openai/gpt-5`, which goes straight to the provider. Consumers never
 name a provider's model without `internal/`; the configuration does, in aliases, budgets
 and prices. Without clients, the API is open and every name works. With clients, a
@@ -153,8 +153,8 @@ left out while one of its limits is used up, and goes last while it cools down a
 failing, tried only if it cools down soonest. When no provider can
 search, the request gets 503 with `code: "web_search_unavailable"`, and a `Retry-After`
 where slopfarm knows when one can again. Without a provider that searches, web search
-goes only to models that search on their own. For the private routing model
-`slopfarm/walled-garden`, only the providers that name it search.
+goes only to models that search on their own. For a routing model, only the providers
+that name it in the role `search` search.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google (also its OAuth codes
@@ -276,8 +276,8 @@ idle_timeout = "5m"                         # that a stream may be silent
 # dialect = "openrouter"                    # detected from base_url; see docs/providers.md
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
-# routing_models = []                       # default: ["slopfarm/recommended-option"]
-# routing_models = ["slopfarm/walled-garden"]  # trusted to keep no data
+# routing_models = {}                       # default: every role in slopfarm/recommended-option
+# routing_models = { "slopfarm/walled-garden" = ["chats", "search"] }  # roles in a routing model
 # What all its models answer that most models refuse; a model in `models` takes it too:
 # uncensored = ["abliterated", "nsfw", "cyber"]
 # What a model lacks beyond the provider, and the tokens of input it takes, where the
@@ -307,7 +307,7 @@ plan_price = 500  # Pro; slopfarm learns what its requests use of the plan
 [providers.openlux]
 base_url = "https://api.openlux.ai/v1"
 api_key_file = "/run/secrets/openlux"
-routing_models = []                         # in no routing model
+routing_models = {}                         # in no routing model
 
 # Web search without models, on free plans; MiniMax's plan searches too.
 [providers.tavily]
@@ -542,29 +542,42 @@ api_key_file = "/run/secrets/artificial-analysis"
 base_url = "https://artificialanalysis.ai/api/v2"  # default
 ```
 
-With the benchmarks, slopfarm also offers a routing model, `slopfarm/recommended-option`.
-It picks among the models of the providers that name it in `routing_models`, as every
-provider does by default. Of those, it takes the models that Artificial Analysis scores
-at least the `floor` of `chats` under `[recommended_option]`, 29 by default, in its
-Intelligence Index at their best setting,
-and that take 350,000 tokens of input, as their provider's model list or the
-configuration says (`context`). `routing_models = []` keeps a provider out, such as one
-paid by use that only aliases should reach. Without a provider that names it, the
-routing model does not exist.
+With the benchmarks, slopfarm also offers routing models, such as
+`slopfarm/recommended-option`. A routing model is any name below `slopfarm/` that a
+provider of models names in `routing_models`, each with its roles there: `chats`,
+`decisions`, `judge` and `search`. Every provider takes every role in
+`slopfarm/recommended-option` by default; `routing_models = {}` keeps a provider out of
+all, such as one paid by use that only aliases should reach. Without a provider that
+names it, a routing model does not exist. Its requests go only to the providers that name
+it, each in its roles: its chats to the chat models of those in `chats`, of the models that
+Artificial Analysis scores at least the `floor` of `chats` under `[recommended_option]`,
+29 by default, in its Intelligence Index at their best setting, and that take 350,000
+tokens of input, as their provider's model list or the configuration says (`context`);
+its decisions to those in `decisions` and the judge's decisions of its answers to those
+in `judge` (see below); its web searches to those in `search`, and without one it takes
+no web search. Routing models differ only in their providers, so a second one, such as
+one of the providers trusted to keep no data, takes nothing but its name in theirs:
 
-The routing model `slopfarm/walled-garden` is the same, of the providers that name it,
-which no provider does by default: those trusted to keep no data. Its requests go to
-them alone, the judge's and the web searches too. With a `[judge]`, it judges its answers
-itself, by the decision models of its providers, picked as it picks them for decisions
-(see below); without one of them, its answers pass. A provider of decision models alone,
-such as an OpenRouter key that may reach only endpoints that keep no data, names it with
-`lacks = ["chat_completions"]`. Only the providers that name it search the web for it;
-without one, it takes no web search. slopfarm's own journal keeps its requests as it
-keeps others.
+```toml
+[providers.codex-personal]
+base_url = "https://chatgpt.com/backend-api/codex"
+routing_models = { "slopfarm/walled-garden" = ["chats"] }
+[providers.openrouter-zdr]  # a key that reaches only endpoints that keep no data
+base_url = "https://openrouter.ai/api/v1"
+api_key_file = "/run/secrets/openrouter-zdr"
+routing_models = { "slopfarm/walled-garden" = ["judge"] }
+[providers.exa]
+base_url = "https://api.exa.ai"
+api_key_file = "/run/secrets/exa"
+routing_models = { "slopfarm/recommended-option" = ["search"], "slopfarm/walled-garden" = ["search"] }
+```
+
+slopfarm's own journal keeps the requests of every routing model alike.
 
 With the scores of [DecisionBench](https://www.decisionbench.lol/) under
-`[decision_bench]`, the routing model takes decisions at `/v1/systemone` too. They go to
-the decision models of those providers: the models that take decisions and no chats, of
+`[decision_bench]`, a routing model takes decisions at `/v1/systemone` too, and judges its
+answers where a `[judge]` is configured. They go to the decision models of its providers
+in `decisions` or `judge`: the models that take decisions and no chats, of
 those that DecisionBench scores at least the `floor` of `decisions` under
 `[recommended_option]`, 60 by default, and whose context
 their provider's model list or the configuration states. DecisionBench gives every
@@ -649,9 +662,11 @@ included, as part of the attempt whose answer it judges: its attempts go with th
 attempt in the journal, on the dashboard and in the trace, and like the cost of an answer
 that the judge took for a refusal, its cost counts against the budgets of the request:
 of the model as requested, such as the routing model, and of the client. It is let in
-with the request, so a throttled request keeps its turn while the judge decides. Its model is
-named as consumers name them: an `internal/<provider>/<model>`, an alias or a routing
-model. Without a
+with the request, so a throttled request keeps its turn while the judge decides. A
+routing model's answers go to its own judge: a decision model of its providers in
+`judge`, picked as for decisions; without one, they pass unjudged. The answers of other
+names go to `model`, named as consumers name them: an `internal/<provider>/<model>`, an
+alias, or a routing model, whose judge then decides. Without a
 verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 about 0.000003 USD a short answer; Decider costs twice as much and tells answers that
 refuse in part better, but takes most warnings for objections
@@ -761,8 +776,8 @@ model of its provider that scores as high, and with how many points it scores le
 the best model of its provider that costs no more. So models of about the same value
 share the picks, and one that its provider has better for less gets few. With a
 `preference`, a model's chance grows from 5 points below that score to 4 times at it and
-above, a little more near it. The floors and preferences belong to the routing model, for
-chats and decisions each:
+above, a little more near it. The floors and preferences belong to every routing model,
+for chats and decisions each, those of decisions to the judge's too:
 
 ```toml
 [recommended_option]

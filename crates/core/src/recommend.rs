@@ -1,10 +1,11 @@
-//! The routing model `slopfarm/recommended-option`. It picks among the models of the
-//! providers that name it, for each endpoint from candidates of its own, which a benchmark
-//! of the endpoint scores at least a floor. Chats go to the models that Artificial
+//! The routing models, such as `slopfarm/recommended-option`, each what the configuration
+//! makes it. One picks among the models of the providers that name it, for each of its
+//! roles from candidates of its own, of the providers that name it in the role, which a
+//! benchmark scores at least a floor. Chats go to the models that Artificial
 //! Analysis scores at least 29 by default at their best setting; a model that Artificial
 //! Analysis does not list counts if it is rated like one it lists. Decisions go to the
 //! decision models whose context is known that DecisionBench scores at least 60 by
-//! default, if it is configured.
+//! default, if it is configured, and so does the judge's of its answers.
 //! A request goes to the model whose provider has the longest start of it cached, of those
 //! that can answer. Where several have it, or none has any, it gets a pick: one of them at
 //! random. A model's chance falls with how far it is from the best value: what a request
@@ -48,33 +49,39 @@ use crate::lock;
 use crate::prefixes::{Prefixes, Start};
 use crate::quota::Quotas;
 
-/// A routing model: a name below `slopfarm/` that picks a provider's model for each
-/// request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-pub enum RoutingModel {
-    /// The best models for the money.
-    #[serde(rename = "slopfarm/recommended-option")]
-    Recommended,
-    /// The same, of the providers trusted to keep no data, which name it. Its requests go
-    /// to no one else, its judge's and its web searches too.
-    #[serde(rename = "slopfarm/walled-garden")]
-    WalledGarden,
+/// What a provider does for a routing model, a name below `slopfarm/` that names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Its chat models answer the routing model's chats.
+    Chats,
+    /// Its decision models answer the routing model's decisions.
+    Decisions,
+    /// Its decision models judge the routing model's answers.
+    Judge,
+    /// It searches the web for the routing model's requests.
+    Search,
 }
 
-impl RoutingModel {
-    pub const ALL: [Self; 2] = [Self::Recommended, Self::WalledGarden];
+impl Role {
+    pub const ALL: [Self; 4] = [Self::Chats, Self::Decisions, Self::Judge, Self::Search];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Recommended => "slopfarm/recommended-option",
-            Self::WalledGarden => "slopfarm/walled-garden",
+            Self::Chats => "chats",
+            Self::Decisions => "decisions",
+            Self::Judge => "judge",
+            Self::Search => "search",
         }
     }
 
-    /// Whether its requests go to its providers alone: its own decision models judge its
-    /// answers, and only the providers that name it search the web for it.
-    pub fn private(self) -> bool {
-        self == Self::WalledGarden
+    /// The endpoint of a role of [`PICKS`]: chats, or decisions for the decisions and the
+    /// judge.
+    fn endpoint(self) -> Feature {
+        match self {
+            Self::Chats => Feature::ChatCompletions,
+            _ => Feature::Decisions,
+        }
     }
 }
 
@@ -137,9 +144,11 @@ const RARE: [Feature; 6] = [
     Feature::WebSearch,
     Feature::AudioOutput,
 ];
-/// The endpoints that routing models serve, each from candidates of their own: chats and
-/// decisions. Text completions go to none.
+/// The endpoints that routing models serve: chats and decisions. Text completions go to
+/// none.
 const ENDPOINTS: [Feature; 2] = [Feature::ChatCompletions, Feature::Decisions];
+/// The roles in which a routing model picks models, each from candidates of its own.
+const PICKS: [Role; 3] = [Role::Chats, Role::Decisions, Role::Judge];
 /// How many points below the preferred score a model's chance starts to grow.
 const NEAR: f64 = 5.0;
 /// How many points of score count as much as twice the cost.
@@ -180,8 +189,8 @@ static RATINGS: [(&str, Rating); 1] = [(
 pub struct Candidate {
     pub provider: Arc<str>,
     pub model: String,
-    /// The endpoint it is a candidate for, one of [`ENDPOINTS`].
-    pub endpoint: Feature,
+    /// The role it is a candidate for, one of [`PICKS`].
+    pub role: Role,
     /// The most tokens of input that it gets: a chat model the 350,000 of every chat model,
     /// so that a conversation can go on with any of them; a decision model as many as it
     /// takes, up to the 100,000 of a decision.
@@ -363,6 +372,8 @@ fn measures<'a, V>(scored: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
 #[derive(Debug)]
 struct Seller {
     provider: Arc<str>,
+    /// Its roles in the routing model.
+    roles: Vec<Role>,
     /// Its models, with how their requests are paid.
     offers: Vec<(Offer, Pricing)>,
 }
@@ -386,7 +397,7 @@ fn catalog(
         .chain(ratings.iter().map(|(model, rating)| (key(model), rating)))
         .collect();
     let mut candidates = Vec::new();
-    for seller in sellers {
+    for seller in sellers.iter().filter(|seller| seller.roles.contains(&Role::Chats)) {
         for (offer, pricing) in &seller.offers {
             let name = key(&offer.model);
             let rating = ratings.get(&name).copied();
@@ -461,7 +472,7 @@ impl Seller {
         Candidate {
             provider: self.provider.clone(),
             model: offer.model.clone(),
-            endpoint: Feature::ChatCompletions,
+            role: Role::Chats,
             context: MAX_CHAT_TOKENS,
             effort,
             efforts: offer.efforts.clone(),
@@ -481,12 +492,12 @@ impl Seller {
     }
 }
 
-/// The providers' decision models, those that take decisions and no chats, that
-/// DecisionBench scores at least `floor` and whose context is known: by their name at
-/// every provider, as DecisionBench names them by OpenRouter's IDs. A free one counts
-/// against budgets at a list price, as other free models do: the least that a provider
-/// asks for the same model.
-fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Candidate> {
+/// The decision models of the providers in a `role`, those that take decisions and no
+/// chats, that DecisionBench scores at least `floor` and whose context is known: by their
+/// name at every provider, as DecisionBench names them by OpenRouter's IDs. A free one
+/// counts against budgets at a list price, as other free models do: the least that a
+/// provider asks for the same model.
+fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller], role: Role) -> Vec<Candidate> {
     // Of the scores of one name, the best.
     let mut scored: HashMap<String, &DecisionScore> = HashMap::new();
     for score in scores {
@@ -497,7 +508,7 @@ fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Can
     }
     let decides =
         |offer: &Offer| offer.lacks.contains(&Feature::ChatCompletions) && !offer.lacks.contains(&Feature::Decisions);
-    let offers: Vec<_> = (sellers.iter())
+    let offers: Vec<_> = (sellers.iter().filter(|seller| seller.roles.contains(&role)))
         .flat_map(|seller| (seller.offers.iter()).map(move |(offer, pricing)| (&seller.provider, offer, pricing)))
         .filter(|(_, offer, _)| decides(offer))
         .collect();
@@ -516,7 +527,7 @@ fn deciders(scores: &[DecisionScore], floor: f64, sellers: &[Seller]) -> Vec<Can
         Some(Candidate {
             provider: provider.clone(),
             model: offer.model.clone(),
-            endpoint: Feature::Decisions,
+            role,
             context: offer.context?.min(MAX_DECISION_TOKENS),
             effort: None,
             efforts: None,
@@ -539,9 +550,9 @@ fn by_cost(a: Option<f64>, b: Option<f64>) -> Ordering {
     a.unwrap_or(f64::INFINITY).total_cmp(&b.unwrap_or(f64::INFINITY))
 }
 
-/// The path of an endpoint of [`ENDPOINTS`].
-fn path(endpoint: Feature) -> &'static str {
-    match endpoint {
+/// The path of the endpoint of a role of [`PICKS`].
+fn path(role: Role) -> &'static str {
+    match role.endpoint() {
         Feature::Decisions => DecisionRequest::PATH,
         _ => ChatRequest::PATH,
     }
@@ -553,11 +564,12 @@ fn path(endpoint: Feature) -> &'static str {
 /// the endpoint took at every provider, together with a typical model's answer counted as
 /// [`TYPICAL`] answers: the geometric mean of each answering model's average, each weighed
 /// as its answers count against the typical one, from nothing to 1, so that a model used
-/// much does not decide it for all. 0 while the endpoint has no answers.
+/// much does not decide it for all. 0 while the endpoint has no answers. The judge's
+/// candidates count with the decisions.
 fn expect_answers(candidates: &mut [Candidate], answers: &[(String, String, u64, u64)]) {
-    for endpoint in ENDPOINTS {
+    for role in PICKS {
         let mut sums: HashMap<String, (u64, u64)> = HashMap::new();
-        for (_, model, tokens, count) in answers.iter().filter(|a| a.0 == path(endpoint)) {
+        for (_, model, tokens, count) in answers.iter().filter(|a| a.0 == path(role)) {
             let sum = sums.entry(key(model)).or_default();
             *sum = (sum.0 + tokens, sum.1 + count);
         }
@@ -567,7 +579,7 @@ fn expect_answers(candidates: &mut [Candidate], answers: &[(String, String, u64,
             (logs + counts * (tokens / count).ln(), weight + counts)
         });
         let typical = if weight > 0.0 { (logs / weight).exp() } else { 0.0 };
-        for candidate in candidates.iter_mut().filter(|c| c.endpoint == endpoint) {
+        for candidate in candidates.iter_mut().filter(|c| c.role == role) {
             let (tokens, count) = sums.get(&candidate.name).copied().unwrap_or_default();
             candidate.answers = count;
             candidate.answer = (tokens as f64 + TYPICAL * typical) / (count as f64 + TYPICAL);
@@ -780,15 +792,15 @@ pub(crate) struct Shared {
 
 #[derive(Debug)]
 struct Inner {
-    model: RoutingModel,
-    /// The providers that name it.
-    providers: Vec<Arc<Provider>>,
+    name: String,
+    /// The providers that name it, with their roles in it.
+    providers: Vec<(Arc<Provider>, Vec<Role>)>,
     shared: Shared,
     catalog: Arc<Cache<Arc<Catalog>>>,
-    /// The input tokens of the latest request to each endpoint, for the dashboard; until
-    /// the first since the start, those of the latest in the journal, as its provider
-    /// counted them.
-    latest: Mutex<BTreeMap<Feature, u64>>,
+    /// The input tokens of the latest request in each role, for the dashboard; until the
+    /// first since the start, those of the latest to its endpoint in the journal, as its
+    /// provider counted them.
+    latest: Mutex<BTreeMap<Role, u64>>,
 }
 
 #[derive(Debug, Default)]
@@ -814,11 +826,11 @@ pub struct RecommendedStatus {
     /// Why the benchmarks, DecisionBench's scores, how long answers are or providers'
     /// lists could not be read, and the ratings that name no benchmark.
     pub errors: Vec<String>,
-    /// The candidates of each endpoint that it serves, in the order of [`ENDPOINTS`].
+    /// The candidates of each role that it picks models for, in the order of [`PICKS`].
     pub pools: Vec<Pool>,
 }
 
-/// How a routing model weighs the scores of an endpoint's benchmark.
+/// How a routing model weighs the scores of a role's benchmark.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scoring {
     /// The score that its candidates have at least.
@@ -827,10 +839,10 @@ pub struct Scoring {
     pub preference: Option<f64>,
 }
 
-/// The candidates of an endpoint.
+/// The candidates of a role.
 #[derive(Debug, Clone)]
 pub struct Pool {
-    pub endpoint: Feature,
+    pub role: Role,
     pub scoring: Scoring,
     /// The most tokens of input that a request to it may take.
     pub most: u64,
@@ -861,10 +873,10 @@ pub struct CandidateStatus {
 }
 
 impl Recommender {
-    /// The routing model `model` over the providers that name it.
-    pub(crate) fn new(model: RoutingModel, providers: Vec<Arc<Provider>>, shared: Shared) -> Self {
+    /// The routing model of the name over the providers that name it, with their roles.
+    pub(crate) fn new(name: String, providers: Vec<(Arc<Provider>, Vec<Role>)>, shared: Shared) -> Self {
         Self(Arc::new(Inner {
-            model,
+            name,
             providers,
             shared,
             catalog: Cache::new(None, UNIX_EPOCH),
@@ -872,22 +884,22 @@ impl Recommender {
         }))
     }
 
-    pub fn model(&self) -> RoutingModel {
-        self.0.model
+    pub fn name(&self) -> &str {
+        &self.0.name
     }
 
-    /// Whether it routes to the models of the provider.
-    pub fn routes_to(&self, provider: &str) -> bool {
-        self.0.providers.iter().any(|p| *p.name == *provider)
+    /// Whether a provider judges its answers.
+    pub(crate) fn judged(&self) -> bool {
+        (self.0.providers.iter()).any(|(_, roles)| roles.contains(&Role::Judge))
     }
 
-    /// How it weighs the scores of an endpoint's candidates; `None` for an endpoint that
-    /// it does not serve, such as decisions without DecisionBench.
-    fn scoring(&self, endpoint: Feature) -> Option<Scoring> {
-        match endpoint {
-            Feature::ChatCompletions => Some(self.0.shared.chats),
-            Feature::Decisions => self.0.shared.decisions.as_ref().map(|(_, scoring)| *scoring),
-            _ => None,
+    /// How it weighs the scores of a role's candidates; `None` for a role that picks no
+    /// models from scores, such as decisions without DecisionBench.
+    fn scoring(&self, role: Role) -> Option<Scoring> {
+        match role {
+            Role::Chats => Some(self.0.shared.chats),
+            Role::Decisions | Role::Judge => self.0.shared.decisions.as_ref().map(|(_, scoring)| *scoring),
+            Role::Search => None,
         }
     }
 
@@ -896,25 +908,19 @@ impl Recommender {
     /// most tokens that its decision models take, in a field of slopfarm's own; and what it
     /// answers, as OpenRouter's list names it: `text` for chats, `decisions`.
     pub(crate) fn listed(&self, budgeted: bool) -> Model {
-        let mut model = Model::new(self.0.model.name(), "slopfarm");
+        let mut model = Model::new(&self.0.name, "slopfarm");
         model.extra.insert("context_length".into(), MAX_CHAT_TOKENS.into());
         let (_, catalog) = self.catalog();
         let candidates: Vec<_> = catalog.candidates(budgeted).collect();
-        let decisions = candidates.iter().filter(|c| c.endpoint == Feature::Decisions);
+        let decisions = candidates.iter().filter(|c| c.role == Role::Decisions);
         if let Some(most) = decisions.map(|c| c.context).max() {
             model.extra.insert("decision_context_length".into(), most.into());
         }
-        let chats = candidates.iter().filter(|c| c.endpoint == Feature::ChatCompletions);
+        let chats = candidates.iter().filter(|c| c.role == Role::Chats);
         advertise(&mut model, &chats.map(|c| self.capabilities(c)).collect::<Vec<_>>());
-        let answers = (ENDPOINTS.into_iter())
-            .filter(|endpoint| candidates.iter().any(|c| c.endpoint == *endpoint))
-            .map(|endpoint| {
-                if endpoint == Feature::Decisions {
-                    "decisions"
-                } else {
-                    "text"
-                }
-            });
+        let answers = ([(Role::Chats, "text"), (Role::Decisions, "decisions")].into_iter())
+            .filter(|(role, _)| candidates.iter().any(|c| c.role == *role))
+            .map(|(_, answer)| answer);
         model.extra["architecture"]["output_modalities"] = answers.collect::<Vec<_>>().into();
         model
     }
@@ -922,27 +928,31 @@ impl Recommender {
     /// The targets to try for a request of about `tokens` of input with these starts that
     /// asks for an effort, or for none, in order, and why the first; and the abliterated
     /// ones by name, in the order of a pick among them alone, to try first once a target
-    /// refused the request.
+    /// refused the request. A request `judging` one of its answers goes to the judge's
+    /// candidates.
     pub(crate) fn route<E: Serve>(
         &self,
         request: &E,
-        stream: bool,
+        judging: bool,
         tokens: u64,
         starts: &[Start],
         asked: Option<ReasoningEffort>,
         budgeted: bool,
     ) -> Result<(Vec<Target>, Route, Vec<String>), Error> {
-        let name = self.0.model.name();
+        let name = &self.0.name;
         let unsupported =
             |feature: Feature| Error::unsupported(feature, format!("no model for {name} takes {feature}"));
-        let Some(scoring) = self.scoring(E::ENDPOINT) else {
+        let role = match (judging, E::ENDPOINT) {
+            (true, _) => Role::Judge,
+            (false, Feature::Decisions) => Role::Decisions,
+            (false, _) => Role::Chats,
+        };
+        let Some(scoring) = self.scoring(role).filter(|_| role.endpoint() == E::ENDPOINT) else {
             return Err(unsupported(E::ENDPOINT));
         };
         let floor = scoring.floor;
         let (_, catalog) = self.catalog();
-        let mut candidates: Vec<_> = (catalog.candidates(budgeted))
-            .filter(|c| c.endpoint == E::ENDPOINT)
-            .collect();
+        let mut candidates: Vec<_> = (catalog.candidates(budgeted)).filter(|c| c.role == role).collect();
         if candidates.is_empty() {
             let errors = self.errors(&catalog).join("; ");
             let left_out = match budgeted {
@@ -961,7 +971,7 @@ impl Recommender {
         // A request goes only to the models that can serve it, such as one with images to
         // those that take images, even where another has its start cached, and that take
         // its input.
-        retain_serving(&mut candidates, |c| self.capabilities(c), request, stream).map_err(unsupported)?;
+        retain_serving(&mut candidates, |c| self.capabilities(c), request, request.streams()).map_err(unsupported)?;
         let most = (candidates.iter()).map(|c| c.context).max().unwrap_or_default();
         if tokens > most {
             let field = if E::ENDPOINT == Feature::Decisions {
@@ -975,7 +985,7 @@ impl Recommender {
                 .with_param(field));
         }
         candidates.retain(|c| c.context >= tokens);
-        lock(&self.0.latest).insert(E::ENDPOINT, tokens);
+        lock(&self.0.latest).insert(role, tokens);
         let now = SystemTime::now();
         let pick = |candidates| {
             rank(
@@ -1016,10 +1026,10 @@ impl Recommender {
         let now = SystemTime::now();
         let latest = lock(&self.0.latest).clone();
         let (prompts, written) = (self.0.shared.prefixes.prompts(now), self.0.shared.blobs.written());
-        let pool = |endpoint, scoring: Scoring| {
-            let tokens = latest.get(&endpoint).copied().unwrap_or_default();
+        let pool = |role: Role, scoring: Scoring| {
+            let tokens = latest.get(&role).copied().unwrap_or_default();
             let ordered = order(
-                catalog.candidates.iter().filter(|c| c.endpoint == endpoint),
+                catalog.candidates.iter().filter(|c| c.role == role),
                 |c| self.usability(c, now),
                 |c| self.quote(c, tokens, now),
             );
@@ -1044,9 +1054,9 @@ impl Recommender {
                 },
             );
             Pool {
-                endpoint,
+                role,
                 scoring,
-                most: match endpoint {
+                most: match role.endpoint() {
                     Feature::Decisions => MAX_DECISION_TOKENS,
                     _ => MAX_CHAT_TOKENS,
                 },
@@ -1057,8 +1067,8 @@ impl Recommender {
         RecommendedStatus {
             built,
             errors: self.errors(&catalog),
-            pools: (ENDPOINTS.into_iter())
-                .filter_map(|endpoint| Some(pool(endpoint, self.scoring(endpoint)?)))
+            pools: (PICKS.into_iter())
+                .filter_map(|role| Some(pool(role, self.scoring(role)?)))
                 .collect(),
         }
     }
@@ -1066,7 +1076,7 @@ impl Recommender {
     /// The provider of a candidate: one of those that name the routing model, as every
     /// candidate comes from their model lists.
     fn provider(&self, name: &str) -> &Arc<Provider> {
-        (self.0.providers.iter())
+        (self.0.providers.iter().map(|(p, _)| p))
             .find(|p| &*p.name == name)
             .expect("candidates come from the routing model's providers")
     }
@@ -1129,8 +1139,8 @@ impl Recommender {
     /// providers' model lists that failed last.
     fn errors(&self, catalog: &Catalog) -> Vec<String> {
         let models = &self.0.shared.models;
-        let failed =
-            (self.0.providers.iter()).filter_map(|p| Some(format!("{}: {}", p.name, models.latest(&p.name).error?)));
+        let failed = (self.0.providers.iter())
+            .filter_map(|(p, _)| Some(format!("{}: {}", p.name, models.latest(&p.name).error?)));
         catalog.errors.iter().cloned().chain(failed).collect()
     }
 
@@ -1144,7 +1154,7 @@ impl Recommender {
             decisions,
             ..
         } = &self.0.shared;
-        let lists = join_all(self.0.providers.iter().map(|p| async move {
+        let lists = join_all(self.0.providers.iter().map(|(p, _)| async move {
             let ((), models) = tokio::join!(prices.fetched().ready(p), models.wait(p));
             models.value.map(|(_, list)| list)
         }));
@@ -1179,9 +1189,9 @@ impl Recommender {
             store,
             ..
         } = &self.0.shared;
-        let budgeted = budgets.limit(Layer::Downstream, self.0.model.name());
+        let budgeted = budgets.limit(Layer::Downstream, &self.0.name);
         let sellers: Vec<Seller> = (self.0.providers.iter().zip(models))
-            .map(|(provider, models)| {
+            .map(|((provider, roles), models)| {
                 let offers = models.iter().filter_map(|model| {
                     let mut offer = provider.offer(model);
                     let capabilities = provider.capabilities(&offer.lacks);
@@ -1203,6 +1213,7 @@ impl Recommender {
                 });
                 Seller {
                     provider: provider.name.clone(),
+                    roles: roles.clone(),
                     offers: offers.collect(),
                 }
             })
@@ -1216,21 +1227,23 @@ impl Recommender {
             }),
         ) = (bench, &decisions)
         {
-            candidates.extend(deciders(scores, scoring.floor, &sellers));
+            for role in [Role::Decisions, Role::Judge] {
+                candidates.extend(deciders(scores, scoring.floor, &sellers, role));
+            }
         }
         // Nor is one whose cost the routing model's budget cannot count; a client's budget
         // counts the same, so routing leaves those out for a client with one.
         candidates.retain(|c| !budgeted || c.countable());
         let mut errors = Vec::new();
-        let answers = (store.answers(self.0.model.name(), SystemTime::now() - ANSWERS).await)
+        let answers = (store.answers(&self.0.name, SystemTime::now() - ANSWERS).await)
             .inspect_err(|e| errors.push(format!("cannot read how long answers are: {e}")))
             .unwrap_or_default();
         expect_answers(&mut candidates, &answers);
         // Before the first request since the start, the dashboard shows the order for the
         // latest one in the journal.
-        for endpoint in ENDPOINTS {
-            if let Ok(Some(tokens)) = store.latest_prompt(self.0.model.name(), path(endpoint)).await {
-                lock(&self.0.latest).entry(endpoint).or_insert(tokens);
+        for role in PICKS {
+            if let Ok(Some(tokens)) = store.latest_prompt(&self.0.name, path(role)).await {
+                lock(&self.0.latest).entry(role).or_insert(tokens);
             }
         }
         let scored = by_model(&benchmarks.models);
@@ -1298,6 +1311,7 @@ mod tests {
         };
         Seller {
             provider: provider.into(),
+            roles: Role::ALL.to_vec(),
             offers: offers.into_iter().map(priced).collect(),
         }
     }
@@ -2166,7 +2180,7 @@ mod tests {
         );
         let mut candidates = catalog(&benchmarks, &BTreeMap::new(), 40.0, &[go, router]);
         let decider = Candidate {
-            endpoint: Feature::Decisions,
+            role: Role::Decisions,
             model: "perplexity/pplx-decider-v1.3".into(),
             name: "pplx-decider-v1-3".into(),
             ..candidates[0].clone()
@@ -2242,7 +2256,7 @@ mod tests {
             scored("respan/span-02", "Span 02", 60.0),
             scored("baseten/joey-1", "Joey 1", 27.7),
         ];
-        let candidates = deciders(&scores, 60.0, &[router, other]);
+        let candidates = deciders(&scores, 60.0, &[router, other], Role::Judge);
         let seen: Vec<_> = (candidates.iter())
             .map(|c| {
                 (
@@ -2292,7 +2306,18 @@ mod tests {
             ]
         );
         assert_eq!(candidates[0].name, "pplx-decider-v1-3");
-        assert!((candidates.iter()).all(|c| c.endpoint == Feature::Decisions));
+        assert!((candidates.iter()).all(|c| c.role == Role::Judge));
         assert!(!candidates[2].countable(), "no budget can count it");
+        // A provider of decisions alone has no candidates for the judge.
+        let decides_only = Seller {
+            roles: vec![Role::Decisions],
+            ..seller(
+                "d",
+                false,
+                1.0,
+                vec![decides("perplexity/pplx-decider-v1.3", 0.01, Some(131_072))],
+            )
+        };
+        assert!(deciders(&scores, 60.0, &[decides_only], Role::Judge).is_empty());
     }
 }

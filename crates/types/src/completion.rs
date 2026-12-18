@@ -49,6 +49,9 @@ impl Endpoint for CompletionRequest {
 impl Streamed for CompletionRequest {
     type Chunk = Completion;
 
+    fn stream(&self) -> Option<bool> {
+        self.stream
+    }
     fn stream_mut(&mut self) -> &mut Option<bool> {
         &mut self.stream
     }

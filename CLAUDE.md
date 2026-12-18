@@ -50,9 +50,9 @@ files changed, and asks once per set of changes to fit them into the project.
   how many tokens a request takes, the unit routing measures in (`tokens.rs`),
   the benchmarks of Artificial Analysis, DecisionBench's scores of decision models
   (`decisionbench.rs`), models.dev's list of every provider's models and
-  prices, mirrored for later use (`directory.rs`), the routing model
-  `slopfarm/recommended-option`, with candidates of their own for each endpoint it serves,
-  chats and decisions (`recommend.rs`), the judge, a decision model that tells refusals in
+  prices, mirrored for later use (`directory.rs`), the routing models
+  such as `slopfarm/recommended-option`, which the providers' configured roles make, with
+  candidates of their own for each role, chats, decisions and the judge (`recommend.rs`), the judge, a decision model that tells refusals in
   a model's own words (`judge.rs`), the journal with each request's
   attempts and, deduplicated and compressed, its bodies (`bodies.rs`), the keys that
   visitors of the farm donate (`donations.rs`), the sign-ins of providers whose key is

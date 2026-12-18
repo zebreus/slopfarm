@@ -12,7 +12,7 @@ use slopfarm_types::ReasoningEffort;
 use slopfarm_upstream::Price;
 
 use crate::journal::Retention;
-use crate::recommend::{RoutingModel, Scoring};
+use crate::recommend::{Role, Scoring};
 
 /// The configuration that applies when there is no configuration file.
 pub const BUILTIN: &str = include_str!("builtin.toml");
@@ -98,7 +98,7 @@ pub struct Config {
     /// DecisionBench's scores of decision models, which the routing models' decisions go
     /// by, if it is configured.
     pub decision_bench: Option<DecisionBench>,
-    /// How `slopfarm/recommended-option` weighs the benchmarks' scores.
+    /// How the routing models weigh the benchmarks' scores.
     #[serde(default)]
     pub recommended_option: RecommendedOption,
     /// The decision model that tells refusals in answers, if it is configured.
@@ -110,8 +110,9 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Judge {
-    /// The model as consumers name it: a routing model, an alias or an
-    /// `internal/<provider>/<model>`. A private routing model judges its own answers.
+    /// The model that judges the answers to aliases and `internal/` names, as consumers
+    /// name it: a routing model, whose providers in the role `judge` judge, an alias or an
+    /// `internal/<provider>/<model>`. A routing model's own answers go to those providers.
     pub model: String,
     /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
     #[serde(default = "refuse_at")]
@@ -141,7 +142,7 @@ pub struct DecisionBench {
     pub url: Option<String>,
 }
 
-/// How `slopfarm/recommended-option` weighs the scores of each endpoint's benchmark.
+/// How the routing models weigh the scores of each endpoint's benchmark.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecommendedOption {
@@ -328,10 +329,12 @@ pub struct Provider {
     /// price. Of Codex, whose shares are not known, the longest window holds its part of
     /// the price, and slopfarm learns one share from what its requests used of it.
     pub plan_price: Option<f64>,
-    /// The routing models that may pick the provider's models; `[]` keeps it out of all. A
-    /// private routing model searches the web only with the providers that name it.
+    /// The routing models that it serves, each a name below `slopfarm/` that exists while a
+    /// provider of models names it, with its roles there: its chat models answer chats, its
+    /// decision models decisions, or judge the answers, and it searches the web. Every role
+    /// in `slopfarm/recommended-option` if not set; `{}` keeps it out of all.
     #[serde(default = "recommended")]
-    pub routing_models: Vec<RoutingModel>,
+    pub routing_models: BTreeMap<String, Vec<Role>>,
     /// What its model list does not say of its models, by name.
     #[serde(default)]
     pub models: BTreeMap<String, Model>,
@@ -634,8 +637,8 @@ fn review_at() -> f64 {
     0.25
 }
 
-fn recommended() -> Vec<RoutingModel> {
-    vec![RoutingModel::Recommended]
+fn recommended() -> BTreeMap<String, Vec<Role>> {
+    [("slopfarm/recommended-option".into(), Role::ALL.to_vec())].into()
 }
 
 fn routing_models() -> Vec<String> {
@@ -795,13 +798,15 @@ mod tests {
             );
             config.map(|config| config.providers["p"].routing_models.clone())
         };
-        assert_eq!(parse("").unwrap(), [RoutingModel::Recommended]);
-        assert!(parse("routing_models = []").unwrap().is_empty());
-        let names = RoutingModel::ALL.map(|model| format!("{:?}", model.name()));
-        let all = parse(&format!("routing_models = [{}]", names.join(", ")));
-        assert_eq!(all.unwrap(), RoutingModel::ALL);
-        let error = parse("routing_models = [\"slopfarm/typo\"]").unwrap_err().to_string();
-        assert!(error.contains("unknown variant `slopfarm/typo`"), "{error}");
+        let recommended = |roles: &[Role]| [("slopfarm/recommended-option".to_owned(), roles.to_vec())].into();
+        assert_eq!(parse("").unwrap(), recommended(&Role::ALL));
+        assert!(parse("routing_models = {}").unwrap().is_empty());
+        let judge = parse("routing_models = { \"slopfarm/recommended-option\" = [\"judge\"] }");
+        assert_eq!(judge.unwrap(), recommended(&[Role::Judge]));
+        let error = parse("routing_models = { \"slopfarm/a\" = [\"chat\"] }")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown variant `chat`"), "{error}");
     }
 
     #[test]

@@ -183,8 +183,8 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
-    /// Whether its requests go to its providers alone.
-    pub private: bool,
+    /// The providers that search the web for it.
+    pub search: Vec<String>,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
     /// Why the benchmarks, how long answers are or providers' lists could not be read,
@@ -195,17 +195,18 @@ pub struct RecommendedView {
     /// How many of its requests of the last 24 hours took each route, by the route's name
     /// and the grace left, most first.
     pub routes: Vec<(String, Option<u32>, u64)>,
-    /// The candidates of each endpoint that it serves: chats, then decisions with
-    /// DecisionBench.
+    /// The candidates of each role that it picks models for: chats, then decisions and the
+    /// judge's with DecisionBench.
     pub pools: Vec<PoolView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoolView {
-    /// The endpoint as a feature, `chat_completions` or `decisions`.
-    pub endpoint: String,
+    /// The role: `chats`, `decisions` or `judge`.
+    pub role: String,
     /// The score that its candidates have at least at their benchmark: Artificial
-    /// Analysis's Intelligence Index for chats, DecisionBench's score for decisions.
+    /// Analysis's Intelligence Index for chats, DecisionBench's score for decisions and the
+    /// judge.
     pub floor: f64,
     /// A score that routing prefers, if set.
     pub preference: Option<f64>,
@@ -401,8 +402,8 @@ pub struct ProviderRow {
     pub plan: bool,
     /// Whether its answers report what they cost.
     pub reports_costs: bool,
-    /// The routing models that may pick its models, of those that exist.
-    pub routing_models: Vec<String>,
+    /// The routing models that it serves, of those that exist, each with its roles there.
+    pub routing_models: Vec<(String, Vec<String>)>,
     /// Whether slopfarm searches the web with it.
     pub searches: bool,
     /// Whether it serves models; those that only search serve none.

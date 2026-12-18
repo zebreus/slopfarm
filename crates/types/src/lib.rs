@@ -156,6 +156,8 @@ pub trait Streamed: Endpoint {
     /// One server-sent event of a streamed response.
     type Chunk: Reported + Clone;
 
+    /// Whether the response is streamed, if the request says.
+    fn stream(&self) -> Option<bool>;
     /// Whether the response is streamed.
     fn stream_mut(&mut self) -> &mut Option<bool>;
     /// Options for a streamed response.

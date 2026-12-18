@@ -76,9 +76,9 @@ async fn gateway(seen: &Seen, dir: Option<std::path::PathBuf>) -> Setup<Seen> {
     let muse_spark = benchmark("Muse Spark 1.3", "muse-spark-1-3", 52.0, 2.0, (1.0, 4.0));
     let (aa_dir, mut config) = artificial_analysis(json!([muse_spark])).await;
     for (name, fails, routing) in [
-        ("go", false, "[\"slopfarm/recommended-option\"]"),
-        ("router", false, "[]"),
-        ("flaky", true, "[]"),
+        ("go", false, "{ \"slopfarm/recommended-option\" = [\"chats\"] }"),
+        ("router", false, "{}"),
+        ("flaky", true, "{}"),
     ] {
         let url = serve(muse(name, fails, seen.clone())).await;
         config += &format!(

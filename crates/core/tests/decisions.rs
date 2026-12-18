@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::{Map, Value, json};
-use slopfarm_upstream::Feature;
+use slopfarm_core::Role;
 
 use common::{Seen, Setup, artificial_analysis, benchmark, completion, json, secrets, serve};
 
@@ -234,10 +234,7 @@ async fn the_routing_model_picks_among_the_decision_models_that_take_a_decision(
             (format!("router/{DECIDER}"), "Decider V1.3", 79.6),
         ]
     );
-    assert_eq!(
-        (decisions.endpoint, decisions.scoring.floor),
-        (Feature::Decisions, 60.0)
-    );
+    assert_eq!((decisions.role, decisions.scoring.floor), (Role::Decisions, 60.0));
 
     // About 5,000 tokens fit the free model alone, and over 100,000 the routing model,
     // although the free model takes them.
@@ -339,6 +336,6 @@ async fn without_decisionbench_the_routing_model_takes_no_decisions() {
     assert_eq!(listed["architecture"]["output_modalities"], json!(["text"]));
     assert_eq!(listed.get("decision_context_length"), None);
     let pools = setup.router(RECOMMENDED).status().pools;
-    let endpoints: Vec<_> = pools.iter().map(|p| p.endpoint).collect();
-    assert_eq!(endpoints, [Feature::ChatCompletions]);
+    let roles: Vec<_> = pools.iter().map(|p| p.role).collect();
+    assert_eq!(roles, [Role::Chats]);
 }

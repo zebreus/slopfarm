@@ -495,10 +495,15 @@ fn RoutingModel(view: RecommendedView) -> Element {
     let failed = view.usage.iter().map(|u| u.errors).sum::<u64>();
     let cost = view.usage.iter().map(|u| u.cost).sum::<f64>();
     let charged = view.usage.iter().map(|u| u.charged).sum::<f64>();
-    let pool = |endpoint: &str| view.pools.iter().find(|pool| pool.endpoint == endpoint);
+    let pool = |role: &str| view.pools.iter().find(|pool| pool.role == role);
     let (floor, preference, most) =
-        pool("chat_completions").map_or((0.0, None, 0), |pool| (pool.floor, pool.preference, pool.most));
+        pool("chats").map_or((0.0, None, 0), |pool| (pool.floor, pool.preference, pool.most));
     let decisions = pool("decisions").map(|pool| (pool.floor, pool.most));
+    let judge = pool("judge").is_some_and(|pool| !pool.candidates.is_empty());
+    let search = match view.search.is_empty() {
+        true => "No provider searches the web for it, so it takes no web search. ".to_owned(),
+        false => format!("It searches the web with {}. ", view.search.join(", ")),
+    };
     let near = preference.map_or(String::new(), |score| {
         format!(" A model's chance grows from 5 points below the preferred score of {score} to 4 times at it and above, a little more near it.")
     });
@@ -506,10 +511,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
         section { class: "card",
             h2 { "{view.name}" }
             p { class: "muted",
-                if view.private {
-                    "A private routing model: its requests go to the providers that name it alone, which the configuration trusts to keep no data. Its own decision models judge its answers, and only the providers that name it search the web for it. "
-                }
-                "A routing model. It routes chats to the models of the providers that name it, of those that "
+                "A routing model, as its providers' roles make it: its requests go to the providers that name it alone, each in its roles. It routes chats to the models of the providers that name it for chats, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores at least {floor} and that take {count(most)} tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "
                 "A request is expected to cost its input at the price of cached input, since requests go where their start is cached, and its answer at the price of output (Answer): as long as the model's answers to the routing model of the last 7 days, at any provider, together with a typical model's answer, which counts as 10 answers: the geometric mean of each model's average answer, each weighed as its answers count against the typical one. "
@@ -521,6 +523,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 "A request goes only to the models that can serve it with what slopfarm emulates, even where another has its start cached: one with images, audio or files to those whose input names them. "
                 "Encrypted reasoning that a request carries goes back only to the model that wrote it (Blobs), and counts as the reasoning tokens it holds; the others get the request without it. "
                 "A request that a model refuses, by a content filter or a policy, in an error or in its answer, also in its own words as the judge tells, goes next to the abliterated models, in the order of a pick among them alone, then to the others; a refusal cools no model down. "
+                "{search}"
                 "Requests with logprobs, logit_bias, store, moderation or audio answers, with web search where no provider searches, and text completions, are refused: few models give them. "
                 "Each model counts at the best setting that Artificial Analysis measured, of those its provider can run: the highest score, the cheaper of two. It runs there, at the nearest effort its provider takes, unless the request asks for an effort: then at that effort, or the nearest its provider takes. "
                 "A model rated like another counts at that model's settings with the rating's points added, such as GLM-5.3 (Max) -2, and at its own price; it runs at the rating's effort if it names one. A rating that names no other model adds its points to the model's own scores, such as Muse Spark 1.3 (Max) -6, slopfarm's own unless the configuration rates the model. "
@@ -531,6 +534,11 @@ fn RoutingModel(view: RecommendedView) -> Element {
                     " ("
                     a { href: "https://creativecommons.org/licenses/by/4.0/", "CC BY 4.0" }
                     ") scores at least {floor} by their names at OpenRouter and whose context the model list or the configuration states. A decision takes at most {count(most)} tokens of input, and goes only to the models that take its tokens, its images and its audio. A pick among them goes by score and cost as for chats, with the answers of decision models; most decision models list no price of cached input, which then is that of input. A free one counts against budgets at the least price that a provider asks for the same model. A decision whose every question the model declined goes to the next, as a refusal does. "
+                    if judge {
+                        "The judge's decisions on its answers go the same way to the decision models of the providers that name it to judge. "
+                    } else {
+                        "No provider judges its answers. "
+                    }
                 }
                 "Candidates worked out {built}."
             }
@@ -550,17 +558,18 @@ fn RoutingModel(view: RecommendedView) -> Element {
                 ModelTable { rows: view.usage, label: "Answered by", counted: true }
             }
             for pool in view.pools.into_iter().filter(|pool| !pool.candidates.is_empty()) {
-                Candidates { key: "{pool.endpoint}", pool }
+                Candidates { key: "{pool.role}", pool }
             }
         }
     }
 }
 
-/// The candidates of a routing model for one endpoint, in the order for its latest request.
+/// The candidates of a routing model for one role, in the order for its latest request.
 #[component]
 fn Candidates(pool: PoolView) -> Element {
-    let (title, latest) = match pool.endpoint.as_str() {
+    let (title, latest) = match pool.role.as_str() {
         "decisions" => ("Decisions", "decision"),
+        "judge" => ("Judge", "judgment"),
         _ => ("Chats", "chat"),
     };
     let usable = pool.candidates.iter().filter(|c| c.unusable.is_none()).count();
@@ -1005,7 +1014,10 @@ fn Providers(setup: Setup) -> Element {
                                 }
                                 td { if has_key { "file" } else { "none" } }
                                 td { class: "muted",
-                                    if routing_models.is_empty() { "none" } else { {routing_models.join(", ")} }
+                                    if routing_models.is_empty() { "none" }
+                                    for (model, roles) in routing_models {
+                                        div { key: "{model}", code { "{model}" } " " {roles.join(", ")} }
+                                    }
                                 }
                             }
                         }

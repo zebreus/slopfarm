@@ -1,6 +1,6 @@
 //! Routes consumer requests to providers.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::iter;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -37,7 +37,7 @@ use crate::meter::{Asked, Ticket, Within};
 use crate::metrics::Metrics;
 use crate::prefixes::{self, Prefixes};
 use crate::quota::{Learned, Limits, Quotas};
-use crate::recommend::{Recommender, RoutingModel, Shared};
+use crate::recommend::{Recommender, Role, Shared};
 use crate::search::Searcher;
 use crate::secret::{Watched, create_key};
 use crate::signin::SignIns;
@@ -64,9 +64,9 @@ pub struct Gateway {
     /// Fetches images for providers that take them only inline.
     web: Web,
     /// Searches the web for every model; `None` where no provider searches.
-    /// Who searches the web: the providers that search, and for each private routing model
-    /// those of them that name it.
-    searchers: HashMap<Option<RoutingModel>, Searcher>,
+    /// Who searches the web: for each routing model the providers that name it to search,
+    /// for other names every provider that searches.
+    searchers: HashMap<Option<String>, Searcher>,
     /// `None` if secrets are not hidden.
     secrets: Option<Secrets>,
     budgets: Arc<Budgets>,
@@ -370,27 +370,29 @@ impl Gateway {
             }),
             None => None,
         };
+        let names: BTreeSet<_> = (config.providers.values())
+            .flat_map(|p| p.routing_models.keys())
+            .collect();
         let routers = (shared.iter())
-            .flat_map(|shared| RoutingModel::ALL.map(|model| (model, shared)))
-            .filter_map(|(model, shared)| {
+            .flat_map(|shared| names.iter().map(move |name| (*name, shared)))
+            .filter_map(|(name, shared)| {
                 let named: Vec<_> = (config.providers.iter())
-                    .filter(|(_, provider)| {
-                        provider.routing_models.contains(&model) && provider.dialect().serves_models()
+                    .filter(|(_, provider)| provider.dialect().serves_models())
+                    .filter_map(|(provider, p)| {
+                        Some((providers[provider].clone(), p.routing_models.get(name)?.clone()))
                     })
-                    .map(|(name, _)| providers[name].clone())
                     .collect();
-                (!named.is_empty()).then(|| Recommender::new(model, named, shared.clone()))
+                (!named.is_empty()).then(|| Recommender::new(name.clone(), named, shared.clone()))
             })
             .collect();
-        let scopes = iter::once(None).chain(RoutingModel::ALL.into_iter().filter(|m| m.private()).map(Some));
-        let searchers = scopes
+        let searchers = (iter::once(None).chain(names.into_iter().map(Some)))
             .filter_map(|scope| {
-                let named = (providers.iter())
-                    .filter(|(name, _)| {
-                        scope.is_none_or(|model| config.providers[*name].routing_models.contains(&model))
+                let named = (config.providers.iter())
+                    .filter(|(_, p)| {
+                        scope.is_none_or(|name| p.routing_models.get(name).is_some_and(|r| r.contains(&Role::Search)))
                     })
-                    .map(|(_, provider)| provider);
-                Some((scope, Searcher::new(named, quotas.clone(), cooldowns.clone())?))
+                    .map(|(name, _)| &providers[name]);
+                Some((scope.cloned(), Searcher::new(named, quotas.clone(), cooldowns.clone())?))
             })
             .collect();
         let secrets = match config.hide_secrets {
@@ -492,7 +494,7 @@ impl Gateway {
 
     /// The routing model of this name, if some provider names it.
     fn router(&self, model: &str) -> Option<&Recommender> {
-        self.routers.iter().find(|router| router.model().name() == model)
+        self.routers.iter().find(|router| router.name() == model)
     }
 
     /// The provider of a `<provider>/<model>`, with its model name.
@@ -547,6 +549,13 @@ fn base_client(name: &str, provider: &config::Provider) -> Result<slopfarm_upstr
         return Err(ConfigError::Invalid(format!(
             "provider name {name:?} contains '/' or is the reserved `internal` or `slopfarm`"
         )));
+    }
+    let named = provider.routing_models.keys();
+    if let Some(model) = named
+        .into_iter()
+        .find(|model| model.strip_prefix("slopfarm/").is_none_or(str::is_empty))
+    {
+        return Err(invalid(format!("routing model {model:?} is not slopfarm/<name>")));
     }
     let CostMultiplier { estimated, reported } = provider.cost_multiplier;
     if [estimated, reported].iter().any(|m| m.is_nan() || *m < 0.0) {
@@ -683,7 +692,7 @@ pub(crate) trait Serve: Wire + Deliver + Sync + Sized + 'static {
     type Out: Send;
 
     /// Whether the consumer asked for a stream.
-    fn streams(&mut self) -> bool {
+    fn streams(&self) -> bool {
         false
     }
 
@@ -743,8 +752,8 @@ impl<E: Emulate> Serve for E {
     type Produced = Produced<E>;
     type Out = Out<E>;
 
-    fn streams(&mut self) -> bool {
-        self.stream_mut().unwrap_or(false)
+    fn streams(&self) -> bool {
+        self.stream().unwrap_or(false)
     }
 
     fn choices(&self) -> u32 {
@@ -1230,25 +1239,24 @@ impl Gateway {
             if request.choices() > MAX_CHOICES {
                 return Err(Error::bad_request(format!("`n` may be at most {MAX_CHOICES}")).with_param("n"));
             }
-            // A private routing model's requests go to its providers alone: it judges its
-            // answers itself, and only those that search among them search the web for it.
-            let private = (self.router(&model).map(Recommender::model)).filter(|model| model.private());
-            let searcher = self.searchers.get(&private);
+            let router = self.router(&model);
             // Where a provider searches the web, slopfarm searches itself, the same for
-            // every model, so that no model is asked to.
+            // every model, so that no model is asked to: for a routing model the providers
+            // that name it to search, for other names every one.
+            let searcher = self.searchers.get(&router.map(|router| router.name().to_owned()));
             let search = searcher.and_then(|_| request.chat()?.web_search_options.take());
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
             // The targets are those that can serve the request; the abliterated ones, named
             // in their own order, come first once one refused it.
-            let (targets, uncensored, asked) = match self.router(&model) {
+            let (targets, uncensored, asked) = match router {
                 Some(router) => {
                     let asked = request.chat().and_then(take_reasoning);
                     let budgeted = self.budgeted(client.as_deref());
                     let effort = asked.clone().flatten();
                     let tokens = tokens::count(&sent, &self.blobs);
                     let (targets, route, uncensored) =
-                        router.route(&request, stream, tokens, &starts, effort, budgeted)?;
+                        router.route(&request, nested, tokens, &starts, effort, budgeted)?;
                     ticket.route(route);
                     (targets, uncensored, asked)
                 }
@@ -1274,9 +1282,14 @@ impl Gateway {
                     .map_err(|e| Error::internal(format!("cannot hide the secrets of the request: {e}")))?,
                 None => Hidden::default(),
             };
-            // The judge reads what the user asked, without what the search adds.
-            if let (Some(judge), Some(chat)) = (&self.judge, request.chat()) {
-                let judging = private.map_or(judge.model.clone(), |model| model.name().into());
+            // The judge reads what the user asked, without what the search adds. A routing
+            // model's answers go to its own judge, if a provider judges for it; other names'
+            // to the judge's model. A request within another is the judge's.
+            let judging = match router {
+                Some(router) => router.judged().then(|| model.clone()),
+                None => self.judge.as_ref().map(|judge| judge.model.clone()),
+            };
+            if let (Some(_), Some(judging), Some(chat)) = (&self.judge, judging, request.chat()) {
                 ticket.asks(judging, judge::question(chat));
             }
             if let (Some(searcher), Some(options), Some(chat)) = (searcher, &search, request.chat()) {
@@ -1882,7 +1895,7 @@ impl Service for Gateway {
 }
 
 fn model_not_found(model: &str) -> Error {
-    let message = match RoutingModel::ALL.iter().any(|routing| routing.name() == model) {
+    let message = match model.starts_with("slopfarm/") {
         true => format!(
             "no routing model {model:?}; one exists if a provider names it in routing_models and \
              [artificial_analysis] is configured"
@@ -2024,6 +2037,10 @@ mod tests {
             ),
             ("[providers.\"a/b\"]\nbase_url = \"http://x\"", "contains '/'"),
             ("[providers.internal]\nbase_url = \"http://x\"", "reserved"),
+            (
+                "[providers.x]\nbase_url = \"http://x\"\nrouting_models = { \"garden\" = [\"chats\"] }",
+                "is not slopfarm/<name>",
+            ),
             (
                 "[providers.x]\nbase_url = \"http://x\"\ncost_multiplier = { estimated = -1 }",
                 "cost multiplier",

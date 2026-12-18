@@ -92,12 +92,16 @@ base_url = "http://127.0.0.1:11434/v1"
 # Of Codex, whose shares are not known, the longest window holds its part of the price,
 # and slopfarm learns one share from what the window shows its requests used.
 # plan_price = 55
-# The routing models that may pick the provider's models (see [artificial_analysis]);
-# [] keeps it out, such as a provider paid by use that only aliases should reach.
-# `slopfarm/walled-garden` is the private one, for providers trusted to keep no data: its
-# requests go to them alone. It judges its answers by the decision models of its
-# providers, and only the providers that name it search the web for it.
-# routing_models = ["slopfarm/recommended-option"]  # default
+# The routing models that the provider serves (see [artificial_analysis]), each with its
+# roles there: "chats" (its chat models answer chats), "decisions" (its decision models
+# answer decisions), "judge" (they judge the routing model's answers) and "search" (it
+# searches the web for the routing model). A routing model is any name below `slopfarm/`
+# that a provider of models names, and its requests go only to the providers that name
+# it: its chats, decisions, the judge's decisions of its answers and its web searches.
+# {} keeps the provider out of all, such as one paid by use that only aliases should
+# reach. A second routing model, such as one of providers trusted to keep no data, takes
+# nothing but its name in the providers that serve it.
+# routing_models = { "slopfarm/recommended-option" = ["chats", "decisions", "judge", "search"] }  # default
 # What all its models answer that most models refuse, beyond what its dialect and their
 # names say: any of "abliterated" (their refusals were taken out), "nsfw" and "cyber",
 # each as written; a model takes it too, in `models`. When a provider refuses a request,
@@ -140,7 +144,7 @@ base_url = "http://127.0.0.1:11434/v1"
 # [providers.openlux]
 # base_url = "https://api.openlux.ai/v1"
 # api_key_file = "/run/secrets/openlux"
-# routing_models = []
+# routing_models = {}
 
 # Codex serves the models of a ChatGPT plan, such as Pro, to the account that signs in
 # on the dashboard: by a code to enter at OpenAI, or with the Codex CLI's
@@ -246,8 +250,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # needs a Pro key). Its Insights Platform gives free keys. The list is fetched at most
 # every 10 minutes and within the key's daily quota; the database keeps every model ever
 # listed, with values scaled through later changes of the index.
-# With them, the routing model `slopfarm/recommended-option` sends each request to one of
-# the models of the providers that name it in `routing_models`, of those known to take
+# With them, a routing model such as `slopfarm/recommended-option` sends each request to
+# one of the models of the providers that name it in `routing_models`, of those known to take
 # 350,000 tokens and to score at least the floor of `[recommended_option]` (below) at
 # their best setting.
 # slopfarm's README says how the models are picked and at which effort they run.
@@ -277,9 +281,9 @@ base_url = "http://127.0.0.1:11434/v1"
 # [decision_bench]
 # url = "https://www.decisionbench.lol/leaderboard.json"  # default
 
-# How `slopfarm/recommended-option` weighs the benchmarks' scores: of chats, Artificial
-# Analysis's Intelligence Index at a model's best setting; of decisions, DecisionBench's
-# score. Its candidates score at least `floor`. With `preference`, a model's chance grows
+# How the routing models weigh the benchmarks' scores: of chats, Artificial Analysis's
+# Intelligence Index at a model's best setting; of decisions and the judge's,
+# DecisionBench's score. Its candidates score at least `floor`. With `preference`, a model's chance grows
 # from 5 points below that score to 4 times at it and above, a little more near it.
 # [recommended_option]
 # chats = { floor = 29, preference = 45 }  # default: floor 29, no preference
@@ -300,9 +304,10 @@ base_url = "http://127.0.0.1:11434/v1"
 # that fit none of the options. A stream holds back the text of such an answer up to 4,000
 # characters; past them, it goes out as it comes, but from a word of `refusal_words.txt`
 # on, which waits until its paragraph ends and the judge has read the answer so far. Where the judge tells a refusal, the next target's answer follows after a blank line. The
-# decision takes the path of any request, to a model named as consumers
-# name them, or to the walled garden for its own answers, as part of the attempt whose
-# answer it judges: its cost counts against the
+# decision takes the path of any request: for a routing model's answers to a decision
+# model of its providers in the role "judge", picked as for decisions, and none without
+# one; for those of other names to `model`, named as consumers name them. It goes as part
+# of the attempt whose answer it judges: its cost counts against the
 # budgets of the request, and its attempts go with that attempt in the journal. Without
 # a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 # about 0.000003 USD a short answer; Decider costs twice as much and tells answers that

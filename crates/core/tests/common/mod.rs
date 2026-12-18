@@ -312,7 +312,7 @@ impl<M> Setup<M> {
 
     /// The routing model of this name.
     pub fn router(&self, name: &str) -> &Recommender {
-        let router = self.routers.iter().find(|router| router.model().name() == name);
+        let router = self.routers.iter().find(|router| router.name() == name);
         router.unwrap_or_else(|| panic!("no provider names {name}"))
     }
 

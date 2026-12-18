@@ -1159,7 +1159,7 @@ and an empty `tools` list, with its `tool_choice` and `parallel_tool_calls`.
   [providers.openlux]
   base_url = "https://api.openlux.ai/v1"
   api_key_file = "/run/secrets/openlux"
-  routing_models = []
+  routing_models = {}
 
   [budgets.upstream]
   "openlux/*" = { "1d" = 1 }

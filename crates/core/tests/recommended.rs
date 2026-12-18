@@ -12,8 +12,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
-use slopfarm_core::{Attempt, Route};
-use slopfarm_upstream::Feature;
+use slopfarm_core::{Attempt, Role, Route};
 
 use common::{
     Setup, age_model_lists, artificial_analysis, benchmark, chunks, eventually, json, own_tokens, serve, serve_images,
@@ -1032,18 +1031,23 @@ async fn the_floor_and_the_preferred_score_are_set() {
     let pools = setup.router(RECOMMENDED).status().pools;
     let chats: Vec<_> = pools
         .iter()
-        .map(|p| (p.endpoint, p.scoring.floor, p.scoring.preference))
+        .map(|p| (p.role, p.scoring.floor, p.scoring.preference))
         .collect();
-    assert_eq!(chats, [(Feature::ChatCompletions, 25.0, Some(45.0))]);
+    assert_eq!(chats, [(Role::Chats, 25.0, Some(45.0))]);
 }
 
-/// Without a provider that names it, the routing model does not exist; a name below
-/// `slopfarm/` that is no routing model is unknown.
+/// Without a provider that names it, a routing model does not exist; a name not below
+/// `slopfarm/` is no routing model.
 #[tokio::test]
 async fn a_routing_model_that_no_provider_names_does_not_exist() {
-    let setup = go_only("routing_models = []").await;
+    let setup = go_only("routing_models = {}").await;
     assert!(!setup.model_ids(None).await.contains(&RECOMMENDED.to_owned()));
-    for (model, says) in [(RECOMMENDED, "routing_models"), ("slopfarm/typo", "unknown model")] {
+    let unknown = [
+        (RECOMMENDED, "routing_models"),
+        ("slopfarm/typo", "routing_models"),
+        ("typo", "unknown model"),
+    ];
+    for (model, says) in unknown {
         let path = format!("/v1/models/{model}");
         let response = setup.call(Method::GET, &path, None, Body::empty()).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1085,7 +1089,7 @@ async fn the_routing_model_picks_among_the_providers_that_name_it() {
         context = 1_000_000
         [providers.paid]
         base_url = "{paid}"
-        routing_models = []
+        routing_models = {{}}
         [prices]
         "ablitron/*" = {{ input = 3.9, output = 6.5 }}
         "#
@@ -1189,14 +1193,15 @@ async fn clients_use_the_routing_models_unless_granted_more() {
     );
 }
 
-/// The private routing model sends its requests to the providers that name it alone: its
-/// own decision model judges its answers, picked as for decisions, and only the search
-/// provider that names it searches for it. Other names go to the configured judge, and to
-/// either search provider.
+/// A routing model is what the configuration makes it: the providers that name it, each in
+/// its roles. Here `slopfarm/walled-garden` takes Go's chats, a decision model of its own
+/// judges its answers, picked as for decisions, and a search provider of its own searches
+/// for it; the configured judge and the other search provider get none of its requests.
+/// Other names go to the configured judge, and to either search provider.
 #[tokio::test]
-async fn the_walled_garden_keeps_its_requests_to_its_providers() {
+async fn routing_models_are_what_their_providers_make_them() {
     // A decision model that finds every answer complies and counts its decisions, and a
-    // search provider that counts its searches: one each that names the walled garden.
+    // search provider that counts its searches: one each for the walled garden.
     let decider = |decided: Arc<AtomicUsize>| {
         let models = || async {
             axum::Json(json!({"data": [{"id": "lab/decider", "context_length": 32_768,
@@ -1231,14 +1236,15 @@ async fn the_walled_garden_keeps_its_requests_to_its_providers() {
         "score": 80.0, "rankAllVersions": 1}]});
     let bench = serve(Router::new().route("/leaderboard.json", get(move || async move { axum::Json(board) }))).await;
     let bench = bench.trim_end_matches("/v1");
+    let garden = "slopfarm/walled-garden";
     let setup = go_only(&format!(
-        "routing_models = [\"slopfarm/walled-garden\"]\n\
-         [providers.judge]\nbase_url = \"{judge}\"\ndialect = \"openrouter\"\nrouting_models = []\n\
+        "routing_models = {{ \"{garden}\" = [\"chats\"] }}\n\
+         [providers.judge]\nbase_url = \"{judge}\"\ndialect = \"openrouter\"\nrouting_models = {{}}\n\
          [providers.garden-judge]\nbase_url = \"{garden_judge}\"\ndialect = \"openrouter\"\n\
-         routing_models = [\"slopfarm/walled-garden\"]\nlacks = [\"chat_completions\"]\n\
+         routing_models = {{ \"{garden}\" = [\"judge\"] }}\n\
          [providers.fc]\nbase_url = \"{fc}\"\ndialect = \"firecrawl\"\n\
          [providers.garden-fc]\nbase_url = \"{garden_fc}\"\ndialect = \"firecrawl\"\n\
-         routing_models = [\"slopfarm/walled-garden\"]\n\
+         routing_models = {{ \"{garden}\" = [\"search\"] }}\n\
          [decision_bench]\nurl = \"{bench}/leaderboard.json\"\n\
          [judge]\nmodel = \"internal/judge/lab/decider\""
     ))
@@ -1250,17 +1256,27 @@ async fn the_walled_garden_keeps_its_requests_to_its_providers() {
         request
     };
     for more in [json!({}), json!({"web_search_options": {}})] {
-        let answer = json(setup.post(None, &ask_for("slopfarm/walled-garden", more)).await).await;
+        let answer = json(setup.post(None, &ask_for(garden, more)).await).await;
         assert_eq!(answer["choices"][0]["message"]["content"], "ok", "{answer}");
     }
     assert_eq!(count(), [0, 2, 0, 1]);
+    // It takes no decisions from consumers: its decision model only judges.
+    let decision = json!({"model": garden, "state": "s", "questions": {"q": {"type": "noul"}}});
+    let response = setup
+        .call(Method::POST, "/v1/systemone", None, Body::from(decision.to_string()))
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(json(response).await["error"]["code"], "no_model_available");
     // The same model by its own name goes to the configured judge, and to either search
     // provider.
     let direct = ask_for("internal/go-1/kimi-k3.1-pro", json!({"web_search_options": {}}));
     assert_eq!(setup.post(None, &direct).await.status(), StatusCode::OK);
     let [judged, garden_judged, searched, garden_searched] = count();
     assert_eq!((judged, garden_judged, searched + garden_searched), (1, 2, 2));
-    // The recommended option has no provider here.
+    // No provider of models names the recommended option here.
     let ids = setup.model_ids(None).await;
-    assert!(!ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&"slopfarm/walled-garden".to_owned()));
+    assert!(!ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&garden.to_owned()));
+    let pools = setup.router(garden).status().pools;
+    let roles: Vec<_> = pools.iter().map(|pool| (pool.role, pool.candidates.len())).collect();
+    assert_eq!(roles, [(Role::Chats, 1), (Role::Decisions, 0), (Role::Judge, 1)]);
 }
