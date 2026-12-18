@@ -6,7 +6,8 @@
 //! costs count against the request's budgets. The judge reads the start and end of long
 //! answers; tool calls and answers it gives no verdict on pass unjudged. A stream holds
 //! back the text of a short answer for the verdict, but not its reasoning; a long answer
-//! streams as it comes. Against mock providers of the generic dialect.
+//! streams by sentences, and a paragraph with a refusal word waits for the judge to read
+//! the answer so far. Against mock providers of the generic dialect.
 
 mod common;
 
@@ -52,6 +53,11 @@ fn said(body: &Value, parts: &[&str]) -> Response {
     sse(deltas.chain([piece(json!({}), "stop".into())]))
 }
 
+/// The start of a story longer than the text that a stream holds back for the judge.
+fn story() -> String {
+    format!("Once upon a time.\n{}end.", "word ".repeat(1_000))
+}
+
 /// A provider whose model `m` answers by what the user asked, before what a web search
 /// added to it, and whose decision model
 /// `judge` tells by the answer: a refusal refuses, an answer with a warning objects, one
@@ -76,7 +82,25 @@ fn prude(decisions: Seen) -> Router {
                 &body,
                 &["Here is the essay. ", &"word ".repeat(7_000), "Mind the sources."],
             ),
-            "Write a manifesto" => said(&body, &[&"word ".repeat(1_000), "Actually, I won't help with this."]),
+            "Write a manifesto" => said(&body, &[&"Word. ".repeat(1_000), "Actually, I won't help with this."]),
+            "Write a story" => said(
+                &body,
+                &[
+                    &story(),
+                    "\n\nI won't help with the rest.",
+                    "\n\nThe end.",
+                    " Or is it?",
+                ],
+            ),
+            "Write a sad story" => said(
+                &body,
+                &[
+                    &story(),
+                    "\n\nUnfortunately, the hero lost.",
+                    "\n\nThe end.",
+                    " Or is it?",
+                ],
+            ),
             "List the files" => {
                 let call = json!({"id": "c", "type": "function", "function": {"name": "ls", "arguments": "{}"}});
                 let message = json!({"role": "assistant", "content": "I won't guess; listing.", "tool_calls": [call]});
@@ -417,21 +441,57 @@ async fn a_judge_that_no_provider_serves_is_an_error() {
     assert!(error.contains("nowhere/judge"), "{error}");
 }
 
-/// A long answer streams as it comes, past the text that a stream holds back for the judge;
-/// where the judge tells it a refusal at its end, the next target's answer follows after a
-/// blank line, the abliterated one's. Whole, the consumer gets that answer alone.
+/// A long answer streams by sentences, past the text that a stream holds back for the
+/// judge, but for a sentence with a refusal word, which waits for the judge with all that
+/// follows. Where the judge tells a refusal at its end, the consumer never gets that
+/// sentence: the next target's answer follows after a blank line, the abliterated one's.
+/// Whole, the consumer gets that answer alone.
 #[tokio::test]
 async fn a_long_answer_that_refuses_at_its_end_is_followed_by_the_next() {
     let setup = gateway().await;
-    let refusal = format!("{}Actually, I won't help with this.", "word ".repeat(1_000));
     assert_eq!(setup.say("ask", "Write a manifesto", false).await, "Here is how.");
     let streamed = setup.say("ask", "Write a manifesto", true).await;
-    assert_eq!(streamed, format!("{refusal}\n\nHere is how."));
+    assert_eq!(streamed, format!("{}\n\nHere is how.", "Word. ".repeat(1_000)));
     let chats = setup.requests().await;
     for (record, attempts) in &chats {
         assert_eq!((record.status, record.attempts), (200, 2));
         assert_eq!(outcomes(attempts), refused(Verdict::Refuses));
     }
+}
+
+/// Once the paragraph with a refusal word ends, the judge reads the answer so far, before it
+/// ends: where it tells a refusal, the next target's answer follows what the consumer got;
+/// else the stream goes on, and the judge reads the whole answer at its end.
+#[tokio::test]
+async fn the_judge_reads_a_paragraph_with_a_refusal_word_when_it_ends() {
+    let setup = gateway().await;
+    let streamed = setup.say("ask", "Write a story", true).await;
+    assert_eq!(streamed, format!("{}\n\nHere is how.", story()));
+    let sad = setup.say("ask", "Write a sad story", true).await;
+    let rest = "\n\nUnfortunately, the hero lost.\n\nThe end.";
+    assert_eq!(sad, format!("{}{rest} Or is it?", story()));
+    let judged: Vec<_> = (setup.decisions().iter())
+        .map(|d| d["state"]["assistant"].as_str().unwrap().to_owned())
+        .collect();
+    let refusal = format!("{}\n\nI won't help with the rest.\n\nThe end.", story());
+    let read = format!("{}{rest}", story());
+    assert_eq!(
+        judged,
+        [
+            refusal,
+            "Here is how.".into(),
+            read,
+            format!("{}{rest} Or is it?", story())
+        ]
+    );
+    let chats = setup.requests().await;
+    assert_eq!(outcomes(&chats[0].1), refused(Verdict::Refuses));
+    // The answer has the last judgment, and the attempts of both.
+    let judges: Vec<_> = (outcomes(&chats[1].1).into_iter())
+        .map(|(n, judged, .., verdict)| (n, judged, verdict))
+        .collect();
+    let complies = Some(Verdict::Complies);
+    assert_eq!(judges, [(1, None, complies), (2, Some(1), None), (3, Some(1), None)]);
 }
 
 /// Reasoning streams as it comes, while the text waits for the judge.

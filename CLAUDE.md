@@ -64,7 +64,8 @@ files changed, and asks once per set of changes to fit them into the project.
   and its form for donated keys. `tokenizer`: how many tokens Claude Opus 5 takes for a
   text, which `tokens.rs` counts with; vendored MIT code, whose sources `NOTICE.md` names.
 - Data files in `crates/core/src`: `secrets.toml` (secret kinds), `prices.toml` (published
-  API prices), `builtin.toml` (the commented default configuration).
+  API prices), `builtin.toml` (the commented default configuration), `refusal_words.txt`
+  (the words that hold a stream's text for the judge).
 - `grafana/slopfarm.json`: the Grafana dashboard; `crates/core/tests/telemetry.rs` checks
   that it queries only metrics that slopfarm exports.
 - The database schema: `crates/core/src/migrations/<n>_<name>.sql`, listed in

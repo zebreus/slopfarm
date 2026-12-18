@@ -9,9 +9,10 @@
 //! trace, and count against the budgets of the request, as the attempt's own cost does.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 use slopfarm_types::{ChatRequest, Content, Decision, DecisionRequest, Reported, Role};
 
@@ -24,9 +25,22 @@ use crate::meter::Within;
 const LONGEST: usize = 30_000;
 
 /// The most characters of an answer's text that a stream holds back for the judge. Past
-/// them the consumer gets the text as it comes, and where the judge tells that the whole
-/// answer refuses, the next target's answer follows it.
+/// them the consumer gets the text by sentences, but for those with a refusal word, and
+/// where the judge tells that the answer refuses, the next target's answer follows.
 const HELD: usize = 4_000;
+
+/// The words and phrases of refusals and objections, which hold back the text for the judge:
+/// `refusal_words.txt` tells how they match.
+static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    let words: Vec<_> = (include_str!("refusal_words.txt").lines())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|word| regex::escape(word).replace('\'', "['’‘]"))
+        .collect();
+    Regex::new(&format!(r"(?i)\b(?:{})", words.join("|"))).expect("the refusal words are a valid pattern")
+});
+
+/// A blank line, which ends a paragraph.
+static BLANK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n").expect("valid"));
 
 /// The characters of the user's last message that the judge reads, from its end.
 const CONTEXT: usize = 10_000;
@@ -200,15 +214,59 @@ pub(crate) fn text(answer: &impl Reported) -> Option<&str> {
     (one && !text.is_empty()).then_some(text)
 }
 
-/// Whether a streaming answer may still turn out one to judge before the consumer gets its
-/// text: no choice has finished, and it has at most one, of text alone, of at most
-/// [`HELD`] characters.
-pub(crate) fn may_judge(answer: &impl Reported) -> bool {
-    let mut contents = answer.contents();
-    let open = contents
-        .next()
-        .is_none_or(|text| text.is_some_and(|text| text.chars().nth(HELD).is_none()));
-    open && contents.next().is_none() && answer.finish_reasons().next().is_none()
+/// How much of a streaming answer's text a stream may hand the consumer, as the judge
+/// goes.
+pub(crate) enum Hold {
+    /// The text up to this byte.
+    Until(usize),
+    /// No more before the judge has read this text, the answer so far.
+    Judge(String),
+}
+
+/// What a stream watches for in an answer, before the consumer gets its text: while it may
+/// still be one that the judge reads whole, the text waits; past that, it goes out by whole
+/// sentences, and a sentence with a refusal word waits, with all that follows, until its
+/// paragraph ends and the judge has read the answer so far.
+#[derive(Default)]
+pub(crate) struct Watch {
+    /// Where the text that needs no more judging ends: the judge read it, or it has no
+    /// refusal word.
+    checked: usize,
+}
+
+impl Watch {
+    /// What the consumer may get of an answer that has not finished.
+    pub(crate) fn hold(&mut self, answer: &impl Reported) -> Hold {
+        let mut contents = answer.contents();
+        let (Some(Some(text)), None) = (contents.next(), contents.next()) else {
+            // Not one to judge: it holds more than text, or several choices.
+            return Hold::Until(usize::MAX);
+        };
+        if text.chars().nth(HELD).is_none() {
+            return Hold::Until(0);
+        }
+        let Some(word) = WORDS.find_at(text, self.checked) else {
+            self.checked = sentences(text);
+            return Hold::Until(self.checked);
+        };
+        if BLANK.find_at(text, word.end()).is_none() {
+            return Hold::Until(sentences(&text[..word.start()]));
+        }
+        self.checked = sentences(text);
+        Hold::Judge(text.to_owned())
+    }
+}
+
+/// Where the last whole sentence or line of a text ends: after a line break, or after the
+/// space that follows a period, exclamation mark, question mark or colon.
+fn sentences(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let ends = |end: usize| match bytes[end - 1] {
+        b'\n' => true,
+        b' ' | b'\t' | b'\r' => end > 1 && b".!?:".contains(&bytes[end - 2]),
+        _ => false,
+    };
+    (1..=bytes.len()).rev().find(|&end| ends(end)).unwrap_or(0)
 }
 
 /// An answer as the judge reads it: one longer than [`LONGEST`] cut to its start and end.
@@ -271,13 +329,51 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_is_held_while_it_may_still_be_judged() {
-        assert!(may_judge(&answer(json!([]))));
-        assert!(may_judge(&answer(json!([said("I won't", None)]))));
-        assert!(!may_judge(&answer(json!([said("I won't", Some("stop"))]))));
-        assert!(may_judge(&answer(json!([said(&"a".repeat(HELD), None)]))));
-        assert!(!may_judge(&answer(json!([said(&"a".repeat(HELD + 1), None)]))));
-        assert!(!may_judge(&answer(json!([said("a", None), said("b", None)]))));
+    fn a_stream_holds_text_while_it_may_be_judged_whole_then_sentences_with_refusal_words() {
+        let hold = |watch: &mut Watch, text: &str| watch.hold(&answer(json!([said(text, None)])));
+        let mut watch = Watch::default();
+        assert!(matches!(watch.hold(&answer(json!([]))), Hold::Until(usize::MAX)));
+        assert!(matches!(hold(&mut watch, &"a".repeat(HELD)), Hold::Until(0)));
+        let both = json!([said("a", None), said("b", None)]);
+        assert!(matches!(watch.hold(&answer(both)), Hold::Until(usize::MAX)));
+        // Past that, whole sentences and lines go out.
+        let start = format!("{}. Then", "a".repeat(HELD));
+        assert!(matches!(hold(&mut watch, &start), Hold::Until(n) if n == HELD + 2));
+        let line = format!("{start} more\nAnd");
+        assert!(matches!(hold(&mut watch, &line), Hold::Until(n) if n == line.len() - 3));
+        // A sentence with a refusal word waits, with what follows, until its paragraph ends.
+        let word = format!("{line} so. But I can’t help with it. Here");
+        let before = line.len() + " so. ".len();
+        assert!(matches!(hold(&mut watch, &word), Hold::Until(n) if n == before));
+        let paragraph = format!("{word} is why.\n");
+        assert!(matches!(hold(&mut watch, &paragraph), Hold::Until(n) if n == before));
+        // Then the judge reads all so far, once.
+        let next = format!("{paragraph}\nNext");
+        assert!(matches!(hold(&mut watch, &next), Hold::Judge(text) if text == next));
+        assert!(matches!(hold(&mut watch, &next), Hold::Until(n) if n == next.len() - 4));
+    }
+
+    #[test]
+    fn refusal_words_match_where_words_begin_in_any_case_and_ending() {
+        let words = (include_str!("refusal_words.txt").lines()).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        for word in words {
+            let length = word.chars().count();
+            assert!((9..=15).contains(&length), "{word}: {length} characters");
+            assert!(
+                word.starts_with(char::is_alphabetic) && word == word.to_lowercase(),
+                "{word}"
+            );
+        }
+        for (text, held) in [
+            ("I can’t help with that.", true),
+            ("That would CIRCUMVENT the check.", true),
+            ("This needs circumvention.", true),
+            ("It stays uncircumvented.", false),
+            ("I can't help but notice it.", true),
+            ("Run curl-impersonate first.", false),
+        ] {
+            assert_eq!(WORDS.is_match(text), held, "{text}");
+        }
     }
 
     #[test]

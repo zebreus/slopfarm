@@ -263,15 +263,21 @@ say which one it gives a refusal that it relays, beside the provider's own in
 A stream holds back its text while it may still turn out a refusal: until it says more
 than a canned refusal begins with, such as "I'll" rather than "I can't", or more than 400
 characters; with a judge, until it holds more than 4,000 characters, calls a tool or has
-more than one choice. Tool calls, the finish and the usage wait for the end of the answer
+more than one choice. Past those 4,000 characters, the text goes out by whole sentences
+and lines; a sentence with a refusal word
+([`refusal_words.txt`](../crates/core/src/refusal_words.txt)) waits, with all that
+follows, until its paragraph ends and the judge has read the answer so far. Canned
+refusals and refusal words differ: a canned refusal is a whole answer that refuses alone,
+and tells a refusal without the judge; a word refuses nothing, "I can't help but notice"
+included, and only makes the text wait for the judge. Tool calls, the finish and the usage wait for the end of the answer
 and the checks there. Reasoning streams as it comes: MiniMax-M4 reasons before it turns
 to another topic, and its reasoning tells nothing yet. So a stream that refuses in its
 first event, as OpenRouter's do, or in a short answer, goes to another target without the
 consumer seeing it. slopfarm reads a stream that refuses to its end, for the refusal and
 the usage. A refusal after the consumer got some of the text, as Azure's
 [filter](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/content-filter)
-gives when it stops a stream, or a long answer that the judge tells a refusal at its end,
-goes to another target too: its answer follows in the same stream after a blank line.
+gives when it stops a stream, or a long answer that the judge tells a refusal at a
+paragraph with a refusal word or at its end, goes to another target too: its answer follows in the same stream after a blank line.
 Chat completion streams have no final message: consumers join the deltas, as
 [pi](https://github.com/earendil-works/pi/blob/main/packages/ai/src/api/openai-completions.ts)
 and [opencode](https://github.com/anomalyco/opencode/blob/dev/packages/ai/src/protocols/openai-chat.ts)

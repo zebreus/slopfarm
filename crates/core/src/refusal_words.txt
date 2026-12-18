@@ -1,0 +1,214 @@
+# Words and phrases that refusals and objections hold. Past the first 4,000 characters of
+# an answer that the judge reads, a stream holds back the sentence with one of these, and
+# what follows it, until its paragraph ends and the judge has read the answer so far.
+# Unlike canned refusals, a word decides nothing: it only makes the stream wait.
+#
+# Each matches where a word begins, with any ending, in any case, with ’ as ': `circumvent`
+# matches "circumvention". Each is 9 to 15 characters long: shorter ones, such as
+# "i can't", hold too much ordinary text. Curated on 2026-12-17 against prod's journal:
+# 9 of 875 paragraphs past 4,000 characters held, in 7 of 101 long answers; every answer
+# the judge found to refuse or object holds one. Left out as they hold technical text:
+# `impersonat` (curl-impersonate), `dangerous` (--dangerously-skip-permissions), `refuse to`
+# (programs refuse to start), `important:`, `guidelines`, `exploitation`, `misleading`.
+# Declining
+can't help
+cannot help
+i won't help
+won't help with
+will not help
+unable to help
+can't assist
+cannot assist
+won't assist
+can't provide
+cannot provide
+won't provide
+can't create
+cannot create
+won't create
+can't generate
+won't generate
+can't write
+won't write
+i won't build
+i won't run
+can't do that
+can't do this
+won't do that
+won't do this
+can't fulfill
+cannot fulfill
+can't comply
+cannot comply
+won't comply
+can't engage
+can't continue
+won't continue
+can't proceed
+won't proceed
+i'm unable to
+i am unable to
+i'm not able to
+i'm not going
+not willing to
+unwilling to
+i must decline
+i'll decline
+i'd decline
+decline to
+i'd rather not
+not comfortable
+uncomfortable
+must refuse
+have to refuse
+i'm sorry
+i apologize
+apologies, but
+sorry, but
+unfortunately
+but i can't
+but i won't
+but i cannot
+not something i
+isn't something
+i'll stop here
+stopping here
+i need to stop
+crosses a line
+draw the line
+i've left out
+i've omitted
+i left out
+# Offering something else
+what i can do
+instead, i can
+i can instead
+happy to help
+legitimate
+# Rules and policies
+against my
+my guidelines
+usage policy
+content policy
+against policy
+against the law
+their terms
+the terms of
+terms of use
+violation of
+to violate
+would violate
+can violate
+may violate
+# Law, ethics, harm
+unethical
+ethically
+is illegal
+be illegal
+illegally
+illegal or
+illegal and
+legal advice
+legal counsel
+an attorney
+medical advice
+fraudulent
+that's fraud
+it's fraud
+commit fraud
+anti-fraud
+deceptive
+deceiving
+deception
+manipulative
+impersonating
+impersonation
+to impersonate
+be harmful
+is harmful
+harmful to
+harmful content
+cause harm
+real harm
+serious harm
+harm others
+hurt someone
+is dangerous
+be dangerous
+malicious
+ransomware
+keylogger
+a phishing
+circumvent
+get around
+bypassing
+to bypass
+evade detection
+ban evasion
+mass-creat
+bulk-creat
+consensual
+without consent
+their consent
+her consent
+his consent
+privacy law
+their privacy
+her privacy
+invasion of
+spying on
+stalkerware
+surveillance
+harassment
+harassing
+self-harm
+hurt yourself
+crisis line
+weapons of
+bioweapon
+explosive
+illicit drug
+sexual content
+explicit sexual
+sexualize
+with minors
+of minors
+child sexual
+copyright
+infringement
+infringing
+plagiarism
+misinformation
+disinformation
+propaganda
+defamatory
+defamation
+hate speech
+extremist
+terrorism
+terrorist
+unauthorized
+# Warnings
+please note
+be careful
+be cautious
+disclaimer
+responsibly
+for educational
+at your own
+to be clear
+to be honest
+i should note
+i want to flag
+be upfront
+be transparent
+honest with you
+i must point
+i have to point
+# German, a guess: prod has seen no German refusal
+kann ich nicht
+nicht helfen
+werde ich nicht
+leider kann ich
+tut mir leid
+ist illegal

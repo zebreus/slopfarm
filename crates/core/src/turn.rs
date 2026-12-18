@@ -1,7 +1,8 @@
 //! A turn: the one answer that a consumer gets to a request, which one or more attempts
 //! write in a row. A stream hands the consumer each part of an attempt's answer once it can
-//! no longer turn out a refusal: reasoning at once, text once it can be neither a canned
-//! refusal nor one that the judge reads whole, tool calls when the answer ends. An attempt
+//! no longer turn out a refusal: reasoning at once; text once it can be neither a canned
+//! refusal nor one that the judge reads whole, and then by sentences, but for those with a
+//! refusal word, which wait for the judge; tool calls when the answer ends. An attempt
 //! that fails or refuses hands the turn to the next target, in the same stream: the
 //! consumer keeps what it got, and the next target's text follows after a blank line.
 
@@ -21,7 +22,7 @@ use tokio::sync::mpsc;
 use crate::emulate::{Emulate, Fix, Piece};
 use crate::gateway::{Gateway, upstream_error};
 use crate::hiding::{Hidden, Revealer};
-use crate::judge;
+use crate::judge::{self, Hold, Watch};
 use crate::meter::Ticket;
 
 /// What a turn sends a consumer that streams.
@@ -204,9 +205,9 @@ pub(crate) fn stopped<C: Piece>(mut chunk: C, text: &str) -> C {
 }
 
 /// Streams an attempt's answer to the consumer, holding back what may still turn out a
-/// refusal: text while the answer may still be one to judge, or else a canned refusal; and
-/// what follows a tool call, to the end, as some providers interleave the calls. An answer
-/// that refuses fails before the consumer gets what was held.
+/// refusal: text while the answer may still be a canned refusal, and as the judge's
+/// [`Watch`] tells; and what follows a tool call, to the end, as some providers interleave
+/// the calls. An answer that refuses fails before the consumer gets what was held.
 pub(crate) async fn stream<E: Emulate>(
     gateway: &Arc<Gateway>,
     mut chunks: Chunks<E::Chunk>,
@@ -214,6 +215,8 @@ pub(crate) async fn stream<E: Emulate>(
     delivery: &mut Delivery<E>,
 ) -> Result<(), Error> {
     let judged = gateway.judge().is_some() && ticket.question().is_some();
+    let mut watch = Watch::default();
+    // The chunks held, each with where its text ends in the answer's text.
     let mut held = VecDeque::new();
     let mut answer = None;
     while let Some(chunk) = chunks.next().await {
@@ -226,17 +229,24 @@ pub(crate) async fn stream<E: Emulate>(
             }
         }
         E::accumulate(&mut answer, chunk.clone());
-        held.push_back(chunk);
-        let so_far = answer.as_ref().expect("a chunk came");
-        // Text waits while the answer may still turn out a refusal, canned or one that the
-        // judge reads whole, and once it finished, for the checks at its end.
-        let finished = so_far.finish_reasons().next().is_some();
-        let text_held = finished || slopfarm_upstream::may_refuse(so_far) || judged && judge::may_judge(so_far);
-        while let Some(next) = held.front() {
-            if next.finish_reasons().next().is_some() || next.calls() || (text_held && next.says()) {
+        let so_far = answer.as_mut().expect("a chunk came");
+        held.push_back((chunk, so_far.contents().next().flatten().map_or(0, str::len)));
+        // How much of the text may go out: none once the answer finished, for the checks at
+        // its end, or while it may be a canned refusal; else as much as the judge lets.
+        let until = if so_far.finish_reasons().next().is_some() || slopfarm_upstream::may_refuse(so_far) {
+            0
+        } else if judged {
+            cleared(gateway, ticket, &mut watch, so_far).await?
+        } else {
+            usize::MAX
+        };
+        // A chunk's text waits where none may go out, as a refusal's that is not in the
+        // answer's text, or where it ends past what may.
+        while let Some((next, end)) = held.front() {
+            if next.finish_reasons().next().is_some() || next.calls() || (next.says() && (until == 0 || *end > until)) {
                 break;
             }
-            let next = held.pop_front().expect("a chunk is held");
+            let (next, _) = held.pop_front().expect("a chunk is held");
             delivery.send(ticket, next).await;
         }
     }
@@ -244,10 +254,30 @@ pub(crate) async fn stream<E: Emulate>(
     if let Some(refusal) = refusal(gateway, ticket, &mut answer).await {
         return Err(refusal);
     }
-    for chunk in held {
+    for (chunk, _) in held {
         delivery.send(ticket, chunk).await;
     }
     Ok(())
+}
+
+/// How much of a streaming answer's text the consumer may get as the judge goes, which
+/// reads the answer where the watch asks for it. Fails with the refusal that the judge tells.
+async fn cleared<R: Reported>(
+    gateway: &Arc<Gateway>,
+    ticket: &mut Ticket,
+    watch: &mut Watch,
+    answer: &mut R,
+) -> Result<usize, Error> {
+    loop {
+        match watch.hold(&*answer) {
+            Hold::Until(until) => return Ok(until),
+            Hold::Judge(text) => {
+                if let Some(refusal) = judged(gateway, ticket, &text).await {
+                    return Err(refusal);
+                }
+            }
+        }
+    }
 }
 
 /// The refusal of a finished answer, if it is one: one that the provider marked, a canned
@@ -257,10 +287,14 @@ pub(crate) async fn refusal<R: Reported>(gateway: &Arc<Gateway>, ticket: &mut Ti
     if let Some(refusal) = slopfarm_upstream::refusal(answer) {
         return Some(upstream_error(refusal));
     }
+    judged(gateway, ticket, judge::text(answer)?).await
+}
+
+/// The refusal that the judge tells in an answer's text, if it does.
+async fn judged(gateway: &Arc<Gateway>, ticket: &mut Ticket, text: &str) -> Option<Error> {
     let (Some(judge), Some(question)) = (gateway.judge(), ticket.question()) else {
         return None;
     };
-    let text = judge::text(answer)?;
     let decision = ticket.within();
     let judgment = judge.judgment(gateway, decision.clone(), &question, text).await;
     let refused = judgment.as_ref().is_some_and(|judgment| judge.refused(judgment));

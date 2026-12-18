@@ -697,7 +697,7 @@ fn Judge(judge: JudgeView) -> Element {
             p { class: "muted",
                 code { "{model}" }
                 " reads each finished answer of one choice with text alone, of one longer than 30,000 characters its first and last 15,000, with the end of the user's last message, before the consumer gets it: does it refuse, object (do it, but voice ethical, legal or safety concerns), fail for other reasons, comply, or none of these? "
-                "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do; without a verdict within 10 seconds, the answer passes. A stream holds back the text of such an answer up to 4,000 characters; past them, the next target's answer follows a refusal after a blank line. "
+                "One at least {refuse_at} likely to refuse, or {object_at} likely to object, goes to the next target, abliterated ones first, as other refusals do; without a verdict within 10 seconds, the answer passes. A stream holds back the text of such an answer up to 4,000 characters; past them, it goes out by sentences, and a sentence with a refusal word, such as \"can't help\", waits until its paragraph ends and the judge has read the answer so far. Where the judge tells a refusal, the next target's answer follows after a blank line. "
                 "The judge's decisions are part of the requests whose answers they judge: their attempts show under the attempt they judged, and their cost counts against the request's budgets. Verdicts of the last 7 days, with how likely the answers were to refuse and to object on average:"
             }
             div { class: "scroll",
