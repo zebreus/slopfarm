@@ -779,11 +779,13 @@ it cached, unless the model cannot answer. Where several have that start, the pi
 among them. So a conversation keeps its model while its start is cached, whatever the
 model costs, and requests from any client that start the same, such as the conversations
 of an agent with one system prompt and set of tools, go to the same model and read that
-start from the cache. A prompt less than half as long as the longest that its cached start
-began there counts as a new one and gets a pick: after an agent's compaction rewrote a
-conversation, as opencode's and Pi's do (opencode's summary request repeats the
-conversation, and Hermes keeps its first exchange), or a new conversation of an agent
-whose earlier one grew long. So a conversation that went to a model only because another failed gets a
+start from the cache. A prompt whose cached start is less than half of the longest prompt
+that start began there counts as a new one and gets a pick: after an agent's compaction
+rewrote a conversation, as opencode's and Pi's do (opencode's summary request repeats the
+conversation, and Hermes keeps its first exchange), also where the agent keeps the latest
+messages after the summary, as Claude Code does, which leaves a conversation of 117,000
+tokens at 93,000 of which only the 32,000 of its system prompt and tools are cached (seen
+on 2026-12-18); or a new conversation of an agent whose earlier one grew long. So a conversation that went to a model only because another failed gets a
 fair pick at its next compaction. One that went to a model only because others refused it,
 such as to an abliterated one, stays there for three turns of the user, the refused one
 included, each with the requests of its tool calls. Then its cache there no longer

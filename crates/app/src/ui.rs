@@ -1447,7 +1447,7 @@ fn routed_by(route: &str, grace: Option<u32>) -> Element {
         ("cache", None) => ("cache".into(), "where the longest start of it was cached".into()),
         ("compacted", _) => (
             "pick · compacted".into(),
-            "picked afresh: the start that a provider had cached began prompts more than twice as long, as before an agent compacted the conversation".into(),
+            "picked afresh: the start that a provider had cached is less than half of the prompts it began, as after an agent compacted the conversation".into(),
         ),
         ("grace_over", _) => (
             "pick · grace over".into(),

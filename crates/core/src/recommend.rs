@@ -76,8 +76,8 @@ pub enum Route {
     Cache(Option<u32>),
     /// A pick: no target had a start of it cached.
     Pick,
-    /// A pick, as the start that a target had cached began prompts more than twice as
-    /// long, as before an agent compacted the conversation.
+    /// A pick, as the start that a target had cached is less than half of the prompts it
+    /// began, as after an agent compacted the conversation.
     Compacted,
     /// A pick, as the grace after a refusal is over and no other target has a start.
     GraceOver,
