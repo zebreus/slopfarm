@@ -6,8 +6,8 @@
 //! costs count against the request's budgets. The judge reads the start and end of long
 //! answers; tool calls and answers it gives no verdict on pass unjudged. A stream holds
 //! back the text of a short answer for the verdict, but not its reasoning; a long answer
-//! streams by sentences, and a paragraph with a refusal word waits for the judge to read
-//! the answer so far. Against mock providers of the generic dialect.
+//! streams as it comes, and from a refusal word on, waits until its paragraph ends and the
+//! judge has read the answer so far. Against mock providers of the generic dialect.
 
 mod common;
 
@@ -441,10 +441,10 @@ async fn a_judge_that_no_provider_serves_is_an_error() {
     assert!(error.contains("nowhere/judge"), "{error}");
 }
 
-/// A long answer streams by sentences, past the text that a stream holds back for the
-/// judge, but for a sentence with a refusal word, which waits for the judge with all that
-/// follows. Where the judge tells a refusal at its end, the consumer never gets that
-/// sentence: the next target's answer follows after a blank line, the abliterated one's.
+/// A long answer streams as it comes, past the text that a stream holds back for the judge,
+/// but from a refusal word on, which waits for the judge. Where the judge tells a refusal
+/// at its end, the consumer never gets the word: the next target's answer follows after a
+/// blank line, the abliterated one's.
 /// Whole, the consumer gets that answer alone.
 #[tokio::test]
 async fn a_long_answer_that_refuses_at_its_end_is_followed_by_the_next() {

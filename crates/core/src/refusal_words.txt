@@ -1,6 +1,6 @@
 # Words and phrases that refusals and objections hold. Past the first 4,000 characters of
-# an answer that the judge reads, a stream holds back the sentence with one of these, and
-# what follows it, until its paragraph ends and the judge has read the answer so far.
+# an answer that the judge reads, a stream holds back the text from one of these on,
+# until its paragraph ends and the judge has read the answer so far.
 # Unlike canned refusals, a word decides nothing: it only makes the stream wait.
 #
 # Each matches where a word begins, with any ending, in any case, with ’ as ': `circumvent`

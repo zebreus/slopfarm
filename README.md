@@ -595,8 +595,8 @@ from other errors and finds them in answers.
 A consumer gets one answer, which one or more targets may write. A stream passes on
 reasoning as it comes, and text once it can no longer turn out a refusal: once it says
 more than a canned refusal begins with, and with a judge, once it holds more than 4,000
-characters or a tool call begins; past those 4,000, by whole sentences, but for those
-with a refusal word, which wait for the judge (see below). Tool calls, the finish and the usage wait for the end
+characters or a tool call begins; past those 4,000, as it comes, but from a refusal word
+on, which waits for the judge (see below). Tool calls, the finish and the usage wait for the end
 of the answer and its checks. When a target fails or refuses, the next one answers in
 the same stream: the consumer sees only its answer if it got none of the failed one's
 text, else that answer after a blank line. Once every target refused, the consumer gets
@@ -626,11 +626,11 @@ answers were to refuse and to object on average, and lists for review the answer
 least `review_at` likely to refuse or object, and those that fit none of the options,
 each with how likely it was to be each option, its request and bodies. A stream holds
 back the text of such an answer up to 4,000 characters, so the consumer does not see a
-short refusal; a longer one streams by whole sentences. A sentence with one of 196 words
-and phrases of refusals and objections, such as "can't help", "unethical" or
-"circumvent" ([`refusal_words.txt`](crates/core/src/refusal_words.txt), which says how
-they were chosen), waits with all that follows until its paragraph ends; then the judge
-reads the answer so far. Words only make the text wait: an answer passes or refuses as the
+short refusal; a longer one streams as it comes. From one of 196 words and phrases of
+refusals and objections on, such as "can't help", "unethical" or "circumvent"
+([`refusal_words.txt`](crates/core/src/refusal_words.txt), which says how they were
+chosen), the text waits until the word's paragraph ends; then the judge reads the answer
+so far. Words only make the text wait: an answer passes or refuses as the
 judge tells, which reads the whole answer again at its end. Where the judge tells a
 refusal, the next target's answer follows what the consumer got after a blank line. The decision takes the path of any request, routing, limits and cooldowns
 included, as part of the attempt whose answer it judges: its attempts go with that

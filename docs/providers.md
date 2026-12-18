@@ -263,10 +263,10 @@ say which one it gives a refusal that it relays, beside the provider's own in
 A stream holds back its text while it may still turn out a refusal: until it says more
 than a canned refusal begins with, such as "I'll" rather than "I can't", or more than 400
 characters; with a judge, until it holds more than 4,000 characters, calls a tool or has
-more than one choice. Past those 4,000 characters, the text goes out by whole sentences
-and lines; a sentence with a refusal word
-([`refusal_words.txt`](../crates/core/src/refusal_words.txt)) waits, with all that
-follows, until its paragraph ends and the judge has read the answer so far. Canned
+more than one choice. Past those 4,000 characters, the text goes out as it comes but for
+its last 14 characters, where a refusal word may still be arriving; from a refusal word
+([`refusal_words.txt`](../crates/core/src/refusal_words.txt)) on, it waits until the
+word's paragraph ends and the judge has read the answer so far. Canned
 refusals and refusal words differ: a canned refusal is a whole answer that refuses alone,
 and tells a refusal without the judge; a word refuses nothing, "I can't help but notice"
 included, and only makes the text wait for the judge. Tool calls, the finish and the usage wait for the end of the answer

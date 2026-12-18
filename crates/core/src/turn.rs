@@ -1,8 +1,8 @@
 //! A turn: the one answer that a consumer gets to a request, which one or more attempts
 //! write in a row. A stream hands the consumer each part of an attempt's answer once it can
 //! no longer turn out a refusal: reasoning at once; text once it can be neither a canned
-//! refusal nor one that the judge reads whole, and then by sentences, but for those with a
-//! refusal word, which wait for the judge; tool calls when the answer ends. An attempt
+//! refusal nor one that the judge reads whole, and then as it comes, but from a refusal
+//! word on, which waits for the judge; tool calls when the answer ends. An attempt
 //! that fails or refuses hands the turn to the next target, in the same stream: the
 //! consumer keeps what it got, and the next target's text follows after a blank line.
 

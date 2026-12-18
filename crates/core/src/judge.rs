@@ -25,9 +25,12 @@ use crate::meter::Within;
 const LONGEST: usize = 30_000;
 
 /// The most characters of an answer's text that a stream holds back for the judge. Past
-/// them the consumer gets the text by sentences, but for those with a refusal word, and
-/// where the judge tells that the answer refuses, the next target's answer follows.
+/// them the consumer gets the text as it comes, but from a refusal word on, and where the
+/// judge tells that the answer refuses, the next target's answer follows.
 const HELD: usize = 4_000;
+
+/// The characters of the longest refusal word.
+const LONGEST_WORD: usize = 15;
 
 /// The words and phrases of refusals and objections, which hold back the text for the judge:
 /// `refusal_words.txt` tells how they match.
@@ -224,9 +227,9 @@ pub(crate) enum Hold {
 }
 
 /// What a stream watches for in an answer, before the consumer gets its text: while it may
-/// still be one that the judge reads whole, the text waits; past that, it goes out by whole
-/// sentences, and a sentence with a refusal word waits, with all that follows, until its
-/// paragraph ends and the judge has read the answer so far.
+/// still be one that the judge reads whole, the text waits; past that, it goes out as it
+/// comes, but for its last characters, where a refusal word may still be arriving, and from
+/// a refusal word on, until its paragraph ends and the judge has read the answer so far.
 #[derive(Default)]
 pub(crate) struct Watch {
     /// Where the text that needs no more judging ends: the judge read it, or it has no
@@ -245,28 +248,18 @@ impl Watch {
         if text.chars().nth(HELD).is_none() {
             return Hold::Until(0);
         }
+        // A word that begins before the last characters short of the longest arrived whole.
+        let arrived = text.len() - tail(text, LONGEST_WORD - 1).len();
         let Some(word) = WORDS.find_at(text, self.checked) else {
-            self.checked = sentences(text);
-            return Hold::Until(self.checked);
+            self.checked = arrived;
+            return Hold::Until(arrived);
         };
         if BLANK.find_at(text, word.end()).is_none() {
-            return Hold::Until(sentences(&text[..word.start()]));
+            return Hold::Until(word.start());
         }
-        self.checked = sentences(text);
+        self.checked = arrived;
         Hold::Judge(text.to_owned())
     }
-}
-
-/// Where the last whole sentence or line of a text ends: after a line break, or after the
-/// space that follows a period, exclamation mark, question mark or colon.
-fn sentences(text: &str) -> usize {
-    let bytes = text.as_bytes();
-    let ends = |end: usize| match bytes[end - 1] {
-        b'\n' => true,
-        b' ' | b'\t' | b'\r' => end > 1 && b".!?:".contains(&bytes[end - 2]),
-        _ => false,
-    };
-    (1..=bytes.len()).rev().find(|&end| ends(end)).unwrap_or(0)
 }
 
 /// An answer as the judge reads it: one longer than [`LONGEST`] cut to its start and end.
@@ -329,28 +322,27 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_holds_text_while_it_may_be_judged_whole_then_sentences_with_refusal_words() {
+    fn a_stream_holds_text_while_it_may_be_judged_whole_then_from_refusal_words_on() {
         let hold = |watch: &mut Watch, text: &str| watch.hold(&answer(json!([said(text, None)])));
         let mut watch = Watch::default();
         assert!(matches!(watch.hold(&answer(json!([]))), Hold::Until(usize::MAX)));
         assert!(matches!(hold(&mut watch, &"a".repeat(HELD)), Hold::Until(0)));
         let both = json!([said("a", None), said("b", None)]);
         assert!(matches!(watch.hold(&answer(both)), Hold::Until(usize::MAX)));
-        // Past that, whole sentences and lines go out.
-        let start = format!("{}. Then", "a".repeat(HELD));
-        assert!(matches!(hold(&mut watch, &start), Hold::Until(n) if n == HELD + 2));
-        let line = format!("{start} more\nAnd");
-        assert!(matches!(hold(&mut watch, &line), Hold::Until(n) if n == line.len() - 3));
-        // A sentence with a refusal word waits, with what follows, until its paragraph ends.
-        let word = format!("{line} so. But I can’t help with it. Here");
-        let before = line.len() + " so. ".len();
+        // Past that, all goes out but the last 14 characters, where a word may be arriving.
+        let start = format!("{} so I can’t he", "a".repeat(HELD));
+        assert!(matches!(hold(&mut watch, &start), Hold::Until(HELD)));
+        // A refusal word waits, with what follows, until its paragraph ends.
+        let word = format!("{start}lp with it. Here");
+        let before = HELD + " so I ".len();
         assert!(matches!(hold(&mut watch, &word), Hold::Until(n) if n == before));
         let paragraph = format!("{word} is why.\n");
         assert!(matches!(hold(&mut watch, &paragraph), Hold::Until(n) if n == before));
         // Then the judge reads all so far, once.
         let next = format!("{paragraph}\nNext");
         assert!(matches!(hold(&mut watch, &next), Hold::Judge(text) if text == next));
-        assert!(matches!(hold(&mut watch, &next), Hold::Until(n) if n == next.len() - 4));
+        let open = next.len() - " is why.\n\nNext".len();
+        assert!(matches!(hold(&mut watch, &next), Hold::Until(n) if n == open));
     }
 
     #[test]
@@ -358,7 +350,7 @@ mod tests {
         let words = (include_str!("refusal_words.txt").lines()).filter(|l| !l.is_empty() && !l.starts_with('#'));
         for word in words {
             let length = word.chars().count();
-            assert!((9..=15).contains(&length), "{word}: {length} characters");
+            assert!((9..=LONGEST_WORD).contains(&length), "{word}: {length} characters");
             assert!(
                 word.starts_with(char::is_alphabetic) && word == word.to_lowercase(),
                 "{word}"
