@@ -79,7 +79,7 @@ pub(crate) struct Ticket {
     /// Where the attempts go of a request on behalf of another's attempt.
     within: Option<Arc<Mutex<Vec<Attempt>>>>,
     /// What the user asked, for the judge, before slopfarm added to it.
-    question: Option<String>,
+    question: Option<(String, String)>,
     /// The refusal that the consumer got as its answer, as every target refused.
     refused: Option<Error>,
 }
@@ -162,14 +162,14 @@ impl Ticket {
         self.trace.searched(started, result.map(|(provider, _)| &**provider));
     }
 
-    /// Notes what the user asked, for the judge, before slopfarm adds to it, such as the
-    /// results of a web search.
-    pub(crate) fn asks(&mut self, question: String) {
-        self.question = Some(question);
+    /// Notes what the user asked, for the judge that `judge` names, before slopfarm adds to
+    /// it, such as the results of a web search.
+    pub(crate) fn asks(&mut self, judge: String, question: String) {
+        self.question = Some((judge, question));
     }
 
-    /// What the user asked, if noted.
-    pub(crate) fn question(&self) -> Option<String> {
+    /// The model of the judge and what the user asked, if noted.
+    pub(crate) fn question(&self) -> Option<(String, String)> {
         self.question.clone()
     }
 

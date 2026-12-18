@@ -153,7 +153,8 @@ left out while one of its limits is used up, and goes last while it cools down a
 failing, tried only if it cools down soonest. When no provider can
 search, the request gets 503 with `code: "web_search_unavailable"`, and a `Retry-After`
 where slopfarm knows when one can again. Without a provider that searches, web search
-goes only to models that search on their own.
+goes only to models that search on their own. For the private routing model
+`slopfarm/walled-garden`, only the providers that name it search.
 
 slopfarm hides the secrets in requests from providers. It finds API keys, tokens,
 private keys and passwords of over 200 kinds: AWS, Azure, Google (also its OAuth codes
@@ -553,10 +554,13 @@ routing model does not exist.
 
 The routing model `slopfarm/walled-garden` is the same, of the providers that name it,
 which no provider does by default: those trusted to keep no data. Its requests go to
-them alone. The judge
-reads none of its answers, so only refusals that a provider marks or canned ones go to the
-next target, and it takes no web search, since that would send the request to the
-providers that search. slopfarm's own journal keeps its requests as it keeps others.
+them alone, the judge's and the web searches too. With a `[judge]`, it judges its answers
+itself, by the decision models of its providers, picked as it picks them for decisions
+(see below); without one of them, its answers pass. A provider of decision models alone,
+such as an OpenRouter key that may reach only endpoints that keep no data, names it with
+`lacks = ["chat_completions"]`. Only the providers that name it search the web for it;
+without one, it takes no web search. slopfarm's own journal keeps its requests as it
+keeps others.
 
 With the scores of [DecisionBench](https://www.decisionbench.lol/) under
 `[decision_bench]`, the routing model takes decisions at `/v1/systemone` too. They go to

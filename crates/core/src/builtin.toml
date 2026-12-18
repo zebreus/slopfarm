@@ -95,7 +95,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # The routing models that may pick the provider's models (see [artificial_analysis]);
 # [] keeps it out, such as a provider paid by use that only aliases should reach.
 # `slopfarm/walled-garden` is the private one, for providers trusted to keep no data: its
-# requests go to them alone, without the judge or web search.
+# requests go to them alone. It judges its answers by the decision models of its
+# providers, and only the providers that name it search the web for it.
 # routing_models = ["slopfarm/recommended-option"]  # default
 # What all its models answer that most models refuse, beyond what its dialect and their
 # names say: any of "abliterated" (their refusals were taken out), "nsfw" and "cyber",
@@ -300,7 +301,8 @@ base_url = "http://127.0.0.1:11434/v1"
 # characters; past them, it goes out as it comes, but from a word of `refusal_words.txt`
 # on, which waits until its paragraph ends and the judge has read the answer so far. Where the judge tells a refusal, the next target's answer follows after a blank line. The
 # decision takes the path of any request, to a model named as consumers
-# name them, as part of the attempt whose answer it judges: its cost counts against the
+# name them, or to the walled garden for its own answers, as part of the attempt whose
+# answer it judges: its cost counts against the
 # budgets of the request, and its attempts go with that attempt in the journal. Without
 # a verdict within 10 seconds, the answer passes. Perplexity's Decider Flash judges for
 # about 0.000003 USD a short answer; Decider costs twice as much and tells answers that

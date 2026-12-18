@@ -507,7 +507,7 @@ fn RoutingModel(view: RecommendedView) -> Element {
             h2 { "{view.name}" }
             p { class: "muted",
                 if view.private {
-                    "A private routing model: its requests go to the providers that name it alone, which the configuration trusts to keep no data. No judge reads their answers, and it takes no web search, which would send the request to the providers that search. "
+                    "A private routing model: its requests go to the providers that name it alone, which the configuration trusts to keep no data. Its own decision models judge its answers, and only the providers that name it search the web for it. "
                 }
                 "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }

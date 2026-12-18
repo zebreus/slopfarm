@@ -111,7 +111,7 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Judge {
     /// The model as consumers name it: a routing model, an alias or an
-    /// `internal/<provider>/<model>`.
+    /// `internal/<provider>/<model>`. A private routing model judges its own answers.
     pub model: String,
     /// How likely an answer must refuse to count as a refusal; 0.5 if not set.
     #[serde(default = "refuse_at")]
@@ -328,7 +328,8 @@ pub struct Provider {
     /// price. Of Codex, whose shares are not known, the longest window holds its part of
     /// the price, and slopfarm learns one share from what its requests used of it.
     pub plan_price: Option<f64>,
-    /// The routing models that may pick the provider's models; `[]` keeps it out of all.
+    /// The routing models that may pick the provider's models; `[]` keeps it out of all. A
+    /// private routing model searches the web only with the providers that name it.
     #[serde(default = "recommended")]
     pub routing_models: Vec<RoutingModel>,
     /// What its model list does not say of its models, by name.

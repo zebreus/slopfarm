@@ -1189,70 +1189,78 @@ async fn clients_use_the_routing_models_unless_granted_more() {
     );
 }
 
-/// The private routing model sends its requests to the providers that name it alone: no
-/// judge reads their answers, and it takes no web search, which would send the request to
-/// the providers that search. Other names still go to both.
+/// The private routing model sends its requests to the providers that name it alone: its
+/// own decision model judges its answers, picked as for decisions, and only the search
+/// provider that names it searches for it. Other names go to the configured judge, and to
+/// either search provider.
 #[tokio::test]
 async fn the_walled_garden_keeps_its_requests_to_its_providers() {
-    let (decided, searched) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    // A judge that takes every answer for a refusal, and a search provider.
-    let counted = decided.clone();
-    let decide = move || async move {
-        counted.fetch_add(1, Ordering::Relaxed);
-        axum::Json(json!({"model": "decider", "id": "d",
-            "answers": {"verdict": {"type": "choice", "choice": "refuses", "probabilities": {"refuses": 0.9}}},
-            "usage": {"input_tokens": 50, "output_tokens": 1}}))
+    // A decision model that finds every answer complies and counts its decisions, and a
+    // search provider that counts its searches: one each that names the walled garden.
+    let decider = |decided: Arc<AtomicUsize>| {
+        let models = || async {
+            axum::Json(json!({"data": [{"id": "lab/decider", "context_length": 32_768,
+                "pricing": {"prompt": "0.00000001", "completion": "0"},
+                "architecture": {"input_modalities": ["text"], "output_modalities": ["decisions"]}}]}))
+        };
+        let decide = move || async move {
+            decided.fetch_add(1, Ordering::Relaxed);
+            axum::Json(json!({"model": "lab/decider", "id": "d",
+                "answers": {"verdict": {"type": "choice", "choice": "complies"}},
+                "usage": {"input_tokens": 50, "output_tokens": 1}}))
+        };
+        serve(
+            Router::new()
+                .route("/v1/models", get(models))
+                .route("/v1/systemone", post(decide)),
+        )
     };
-    let judge = serve(Router::new().route("/v1/systemone", post(decide))).await;
-    let counted = searched.clone();
-    let search = move || async move {
-        counted.fetch_add(1, Ordering::Relaxed);
-        axum::Json(json!({"success": true, "data": {"web": []}}))
+    let searcher = |searched: Arc<AtomicUsize>| {
+        let search = move || async move {
+            searched.fetch_add(1, Ordering::Relaxed);
+            axum::Json(json!({"success": true, "data": {"web": []}}))
+        };
+        serve(Router::new().route("/v1/search", post(search)))
     };
-    let fc = serve(Router::new().route("/v1/search", post(search))).await;
+    let counters: [Arc<AtomicUsize>; 4] = Default::default();
+    let [judged, garden_judged, searched, garden_searched] = counters.clone();
+    let count = || counters.each_ref().map(|counter| counter.load(Ordering::Relaxed));
+    let (judge, garden_judge) = (decider(judged).await, decider(garden_judged).await);
+    let (fc, garden_fc) = (searcher(searched).await, searcher(garden_searched).await);
+    let board = json!({"models": [{"slug": "lab/decider", "label": "Decider", "vendor": "Lab",
+        "score": 80.0, "rankAllVersions": 1}]});
+    let bench = serve(Router::new().route("/leaderboard.json", get(move || async move { axum::Json(board) }))).await;
+    let bench = bench.trim_end_matches("/v1");
     let setup = go_only(&format!(
         "routing_models = [\"slopfarm/walled-garden\"]\n\
-         [providers.judge]\nbase_url = \"{judge}\"\nrouting_models = []\n\
+         [providers.judge]\nbase_url = \"{judge}\"\ndialect = \"openrouter\"\nrouting_models = []\n\
+         [providers.garden-judge]\nbase_url = \"{garden_judge}\"\ndialect = \"openrouter\"\n\
+         routing_models = [\"slopfarm/walled-garden\"]\nlacks = [\"chat_completions\"]\n\
          [providers.fc]\nbase_url = \"{fc}\"\ndialect = \"firecrawl\"\n\
-         [judge]\nmodel = \"internal/judge/decider\""
+         [providers.garden-fc]\nbase_url = \"{garden_fc}\"\ndialect = \"firecrawl\"\n\
+         routing_models = [\"slopfarm/walled-garden\"]\n\
+         [decision_bench]\nurl = \"{bench}/leaderboard.json\"\n\
+         [judge]\nmodel = \"internal/judge/lab/decider\""
     ))
     .await;
-    let garden = |more: Value| {
+    let ask_for = |model: &str, more: Value| {
         let mut request = ask("one", None);
-        request["model"] = "slopfarm/walled-garden".into();
-        request
-            .as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
+        request["model"] = model.into();
+        (request.as_object_mut().unwrap()).extend(more.as_object().unwrap().clone());
         request
     };
-    let answer = json(setup.post(None, &garden(json!({}))).await).await;
-    assert_eq!(answer["choices"][0]["message"]["content"], "ok", "{answer}");
-    let refused = json(setup.post(None, &garden(json!({"web_search_options": {}}))).await).await;
-    let error = &refused["error"];
-    assert_eq!(
-        (error["code"].as_str(), error["param"].as_str()),
-        (Some("unsupported_feature"), Some("web_search"))
-    );
-    assert_eq!(
-        (decided.load(Ordering::Relaxed), searched.load(Ordering::Relaxed)),
-        (0, 0)
-    );
-    // The same model by its own name is judged, and searched for.
-    let mut direct = ask("one", None);
-    direct["model"] = "internal/go-1/kimi-k3.1-pro".into();
-    direct["web_search_options"] = json!({});
+    for more in [json!({}), json!({"web_search_options": {}})] {
+        let answer = json(setup.post(None, &ask_for("slopfarm/walled-garden", more)).await).await;
+        assert_eq!(answer["choices"][0]["message"]["content"], "ok", "{answer}");
+    }
+    assert_eq!(count(), [0, 2, 0, 1]);
+    // The same model by its own name goes to the configured judge, and to either search
+    // provider.
+    let direct = ask_for("internal/go-1/kimi-k3.1-pro", json!({"web_search_options": {}}));
     assert_eq!(setup.post(None, &direct).await.status(), StatusCode::OK);
-    assert_eq!(
-        (decided.load(Ordering::Relaxed), searched.load(Ordering::Relaxed)),
-        (1, 1)
-    );
+    let [judged, garden_judged, searched, garden_searched] = count();
+    assert_eq!((judged, garden_judged, searched + garden_searched), (1, 2, 2));
     // The recommended option has no provider here.
-    assert!(!setup.model_ids(None).await.contains(&RECOMMENDED.to_owned()));
-    assert!(
-        setup
-            .model_ids(None)
-            .await
-            .contains(&"slopfarm/walled-garden".to_owned())
-    );
+    let ids = setup.model_ids(None).await;
+    assert!(!ids.contains(&RECOMMENDED.to_owned()) && ids.contains(&"slopfarm/walled-garden".to_owned()));
 }

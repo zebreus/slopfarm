@@ -50,13 +50,13 @@ use crate::quota::Quotas;
 
 /// A routing model: a name below `slopfarm/` that picks a provider's model for each
 /// request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 pub enum RoutingModel {
     /// The best models for the money.
     #[serde(rename = "slopfarm/recommended-option")]
     Recommended,
     /// The same, of the providers trusted to keep no data, which name it. Its requests go
-    /// to no one else.
+    /// to no one else, its judge's and its web searches too.
     #[serde(rename = "slopfarm/walled-garden")]
     WalledGarden,
 }
@@ -71,8 +71,8 @@ impl RoutingModel {
         }
     }
 
-    /// Whether its requests go to its providers alone: not to the judge, nor to the
-    /// providers that search the web.
+    /// Whether its requests go to its providers alone: its own decision models judge its
+    /// answers, and only the providers that name it search the web for it.
     pub fn private(self) -> bool {
         self == Self::WalledGarden
     }

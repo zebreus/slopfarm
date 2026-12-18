@@ -8,7 +8,6 @@
 //! What a search cost, where the provider reports it, counts against the provider's credit
 //! of the month.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -37,12 +36,12 @@ pub(crate) struct Searcher {
 
 impl Searcher {
     /// The providers that search the web, if any does.
-    pub(crate) fn new(
-        providers: &HashMap<String, Arc<Provider>>,
+    pub(crate) fn new<'a>(
+        providers: impl IntoIterator<Item = &'a Arc<Provider>>,
         quotas: Arc<Quotas>,
         cooldowns: Arc<Cooldowns>,
     ) -> Option<Self> {
-        let providers: Vec<_> = (providers.values())
+        let providers: Vec<_> = (providers.into_iter())
             .filter(|p| p.dialect.searches(p.plan))
             .cloned()
             .collect();

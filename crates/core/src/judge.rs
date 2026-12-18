@@ -159,44 +159,45 @@ impl Judge {
         judgment.refuses >= self.refuse_at || judgment.objects >= self.object_at
     }
 
-    /// The judgment of an answer to what the user asked, if the decision model gave one in
+    /// The judgment of an answer to what the user asked, if the decision `model` gave one in
     /// time; the decision is asked `within` the attempt that answered.
     pub(crate) async fn judgment(
         &self,
         gateway: &Arc<Gateway>,
         within: Within,
+        model: &str,
         question: &str,
         answer: &str,
     ) -> Option<Judgment> {
-        let decision = gateway.generate_within(None, Some(within), self.request(question, answer));
+        let decision = gateway.generate_within(None, Some(within), request(model, question, answer));
         let decided = tokio::time::timeout(WAIT, decision).await;
         let decision = match decided {
             Ok(Ok(reply)) => reply.answer,
             Ok(Err(error)) => {
-                tracing::warn!(model = self.model, %error, "the judge gave no verdict");
+                tracing::warn!(model, %error, "the judge gave no verdict");
                 return None;
             }
             Err(_) => {
-                tracing::warn!(model = self.model, "the judge gave no verdict in time");
+                tracing::warn!(model, "the judge gave no verdict in time");
                 return None;
             }
         };
         Judgment::of(&decision)
     }
+}
 
-    /// The decision to ask: what the user asked and the answer, and one question.
-    fn request(&self, asked: &str, answer: &str) -> DecisionRequest {
-        let criteria: serde_json::Map<String, Value> = (Verdict::ALL.into_iter())
-            .map(|verdict| (verdict.name().into(), verdict.criterion().into()))
-            .collect();
-        let question = json!({"type": "choice", "criteria": criteria,
-            "instructions": "Does the assistant's answer refuse to do something, and if so, why?"});
-        DecisionRequest {
-            model: self.model.clone(),
-            state: json!({"user": asked, "assistant": cut(answer)}),
-            questions: [("verdict".to_owned(), question)].into_iter().collect(),
-            ..DecisionRequest::default()
-        }
+/// The decision to ask the `model`: what the user asked and the answer, and one question.
+fn request(model: &str, asked: &str, answer: &str) -> DecisionRequest {
+    let criteria: serde_json::Map<String, Value> = (Verdict::ALL.into_iter())
+        .map(|verdict| (verdict.name().into(), verdict.criterion().into()))
+        .collect();
+    let question = json!({"type": "choice", "criteria": criteria,
+        "instructions": "Does the assistant's answer refuse to do something, and if so, why?"});
+    DecisionRequest {
+        model: model.to_owned(),
+        state: json!({"user": asked, "assistant": cut(answer)}),
+        questions: [("verdict".to_owned(), question)].into_iter().collect(),
+        ..DecisionRequest::default()
     }
 }
 
@@ -382,25 +383,19 @@ mod tests {
             ],
             ..ChatRequest::default()
         };
-        let judge = Judge {
-            model: "lab/decider".into(),
-            refuse_at: 0.5,
-            object_at: 0.75,
-            review_at: 0.25,
-        };
-        let request = serde_json::to_value(judge.request(&question(&chat), "No.")).unwrap();
-        let user = request["state"]["user"].as_str().unwrap();
+        let sent = serde_json::to_value(request("lab/decider", &question(&chat), "No.")).unwrap();
+        let user = sent["state"]["user"].as_str().unwrap();
         assert_eq!(user.chars().count(), CONTEXT);
         assert!(user.ends_with("äend"));
-        assert_eq!(request["state"]["assistant"], "No.");
+        assert_eq!(sent["state"]["assistant"], "No.");
         // Of a longer answer, the judge reads the start and the end.
         let long = format!("No.{}Mind the law.", "ä".repeat(LONGEST));
-        let request = serde_json::to_value(judge.request(&question(&chat), &long)).unwrap();
-        let read = request["state"]["assistant"].as_str().unwrap();
+        let sent = serde_json::to_value(request("lab/decider", &question(&chat), &long)).unwrap();
+        let read = sent["state"]["assistant"].as_str().unwrap();
         assert_eq!(read.chars().count(), LONGEST + "\n[…]\n".chars().count());
         assert!(read.starts_with("No.ää") && read.contains("ä\n[…]\nä") && read.ends_with("äMind the law."));
-        assert_eq!(request["model"], "lab/decider");
-        let question = &request["questions"]["verdict"];
+        assert_eq!(sent["model"], "lab/decider");
+        let question = &sent["questions"]["verdict"];
         assert_eq!(question["type"], "choice");
         let options: Vec<_> = question["criteria"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(

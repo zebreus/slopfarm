@@ -1,6 +1,7 @@
 //! Routes consumer requests to providers.
 
 use std::collections::{BTreeMap, HashMap};
+use std::iter;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -63,7 +64,9 @@ pub struct Gateway {
     /// Fetches images for providers that take them only inline.
     web: Web,
     /// Searches the web for every model; `None` where no provider searches.
-    searcher: Option<Searcher>,
+    /// Who searches the web: the providers that search, and for each private routing model
+    /// those of them that name it.
+    searchers: HashMap<Option<RoutingModel>, Searcher>,
     /// `None` if secrets are not hidden.
     secrets: Option<Secrets>,
     budgets: Arc<Budgets>,
@@ -379,6 +382,17 @@ impl Gateway {
                 (!named.is_empty()).then(|| Recommender::new(model, named, shared.clone()))
             })
             .collect();
+        let scopes = iter::once(None).chain(RoutingModel::ALL.into_iter().filter(|m| m.private()).map(Some));
+        let searchers = scopes
+            .filter_map(|scope| {
+                let named = (providers.iter())
+                    .filter(|(name, _)| {
+                        scope.is_none_or(|model| config.providers[*name].routing_models.contains(&model))
+                    })
+                    .map(|(_, provider)| provider);
+                Some((scope, Searcher::new(named, quotas.clone(), cooldowns.clone())?))
+            })
+            .collect();
         let secrets = match config.hide_secrets {
             true => Some(Secrets::load(store.clone()).await?),
             false => None,
@@ -388,7 +402,7 @@ impl Gateway {
             None => None,
         };
         let gateway = Self {
-            searcher: Searcher::new(&providers, quotas.clone(), cooldowns.clone()),
+            searchers,
             providers,
             aliases: aliases(config)?,
             clients: clients(config)?,
@@ -1216,14 +1230,13 @@ impl Gateway {
             if request.choices() > MAX_CHOICES {
                 return Err(Error::bad_request(format!("`n` may be at most {MAX_CHOICES}")).with_param("n"));
             }
-            // A private routing model's requests go to its providers alone: no judge reads
-            // them, and no one searches the web for them, so it takes no web search.
-            let private = self.router(&model).is_some_and(|router| router.model().private());
+            // A private routing model's requests go to its providers alone: it judges its
+            // answers itself, and only those that search among them search the web for it.
+            let private = (self.router(&model).map(Recommender::model)).filter(|model| model.private());
+            let searcher = self.searchers.get(&private);
             // Where a provider searches the web, slopfarm searches itself, the same for
             // every model, so that no model is asked to.
-            let search = (self.searcher.as_ref())
-                .filter(|_| !private)
-                .and_then(|_| request.chat()?.web_search_options.take());
+            let search = searcher.and_then(|_| request.chat()?.web_search_options.take());
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
             // The targets are those that can serve the request; the abliterated ones, named
@@ -1262,10 +1275,11 @@ impl Gateway {
                 None => Hidden::default(),
             };
             // The judge reads what the user asked, without what the search adds.
-            if let (Some(_), Some(chat), false) = (&self.judge, request.chat(), private) {
-                ticket.asks(judge::question(chat));
+            if let (Some(judge), Some(chat)) = (&self.judge, request.chat()) {
+                let judging = private.map_or(judge.model.clone(), |model| model.name().into());
+                ticket.asks(judging, judge::question(chat));
             }
-            if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {
+            if let (Some(searcher), Some(options), Some(chat)) = (searcher, &search, request.chat()) {
                 let started = SystemTime::now();
                 let searched = searcher.answer(chat, options).await;
                 if let Some(result) = searched.as_ref().copied().transpose() {

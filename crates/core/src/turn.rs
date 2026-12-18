@@ -292,11 +292,11 @@ pub(crate) async fn refusal<R: Reported>(gateway: &Arc<Gateway>, ticket: &mut Ti
 
 /// The refusal that the judge tells in an answer's text, if it does.
 async fn judged(gateway: &Arc<Gateway>, ticket: &mut Ticket, text: &str) -> Option<Error> {
-    let (Some(judge), Some(question)) = (gateway.judge(), ticket.question()) else {
+    let (Some(judge), Some((model, question))) = (gateway.judge(), ticket.question()) else {
         return None;
     };
     let decision = ticket.within();
-    let judgment = judge.judgment(gateway, decision.clone(), &question, text).await;
+    let judgment = judge.judgment(gateway, decision.clone(), &model, &question, text).await;
     let refused = judgment.as_ref().is_some_and(|judgment| judge.refused(judgment));
     ticket.judged(judgment, &decision);
     let refusal = ErrorBody::new("invalid_request_error", text);
