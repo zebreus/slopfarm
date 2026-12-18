@@ -1216,9 +1216,14 @@ impl Gateway {
             if request.choices() > MAX_CHOICES {
                 return Err(Error::bad_request(format!("`n` may be at most {MAX_CHOICES}")).with_param("n"));
             }
+            // A private routing model's requests go to its providers alone: no judge reads
+            // them, and no one searches the web for them, so it takes no web search.
+            let private = self.router(&model).is_some_and(|router| router.model().private());
             // Where a provider searches the web, slopfarm searches itself, the same for
             // every model, so that no model is asked to.
-            let search = (self.searcher.as_ref()).and_then(|_| request.chat()?.web_search_options.take());
+            let search = (self.searcher.as_ref())
+                .filter(|_| !private)
+                .and_then(|_| request.chat()?.web_search_options.take());
             // A routing model sends its targets an effort of its own: the consumer's, in
             // whatever spelling, or the nearest the target takes; else its best setting's.
             // The targets are those that can serve the request; the abliterated ones, named
@@ -1257,7 +1262,7 @@ impl Gateway {
                 None => Hidden::default(),
             };
             // The judge reads what the user asked, without what the search adds.
-            if let (Some(_), Some(chat)) = (&self.judge, request.chat()) {
+            if let (Some(_), Some(chat), false) = (&self.judge, request.chat(), private) {
                 ticket.asks(judge::question(chat));
             }
             if let (Some(searcher), Some(options), Some(chat)) = (&self.searcher, &search, request.chat()) {

@@ -577,6 +577,7 @@ impl State {
         let routes = self.store.routes(model.name(), day).await?;
         Ok(RecommendedView {
             name: model.name().into(),
+            private: model.private(),
             age: status.built.map(|at| secs(at, now)),
             errors: status.errors,
             usage: usage.into_iter().map(model_row).collect(),

@@ -1188,3 +1188,71 @@ async fn clients_use_the_routing_models_unless_granted_more() {
             .all(|id| id.starts_with("slopfarm/") || id.starts_with("internal/"))
     );
 }
+
+/// The private routing model sends its requests to the providers that name it alone: no
+/// judge reads their answers, and it takes no web search, which would send the request to
+/// the providers that search. Other names still go to both.
+#[tokio::test]
+async fn the_walled_garden_keeps_its_requests_to_its_providers() {
+    let (decided, searched) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    // A judge that takes every answer for a refusal, and a search provider.
+    let counted = decided.clone();
+    let decide = move || async move {
+        counted.fetch_add(1, Ordering::Relaxed);
+        axum::Json(json!({"model": "decider", "id": "d",
+            "answers": {"verdict": {"type": "choice", "choice": "refuses", "probabilities": {"refuses": 0.9}}},
+            "usage": {"input_tokens": 50, "output_tokens": 1}}))
+    };
+    let judge = serve(Router::new().route("/v1/systemone", post(decide))).await;
+    let counted = searched.clone();
+    let search = move || async move {
+        counted.fetch_add(1, Ordering::Relaxed);
+        axum::Json(json!({"success": true, "data": {"web": []}}))
+    };
+    let fc = serve(Router::new().route("/v1/search", post(search))).await;
+    let setup = go_only(&format!(
+        "routing_models = [\"slopfarm/walled-garden\"]\n\
+         [providers.judge]\nbase_url = \"{judge}\"\nrouting_models = []\n\
+         [providers.fc]\nbase_url = \"{fc}\"\ndialect = \"firecrawl\"\n\
+         [judge]\nmodel = \"internal/judge/decider\""
+    ))
+    .await;
+    let garden = |more: Value| {
+        let mut request = ask("one", None);
+        request["model"] = "slopfarm/walled-garden".into();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        request
+    };
+    let answer = json(setup.post(None, &garden(json!({}))).await).await;
+    assert_eq!(answer["choices"][0]["message"]["content"], "ok", "{answer}");
+    let refused = json(setup.post(None, &garden(json!({"web_search_options": {}}))).await).await;
+    let error = &refused["error"];
+    assert_eq!(
+        (error["code"].as_str(), error["param"].as_str()),
+        (Some("unsupported_feature"), Some("web_search"))
+    );
+    assert_eq!(
+        (decided.load(Ordering::Relaxed), searched.load(Ordering::Relaxed)),
+        (0, 0)
+    );
+    // The same model by its own name is judged, and searched for.
+    let mut direct = ask("one", None);
+    direct["model"] = "internal/go-1/kimi-k3.1-pro".into();
+    direct["web_search_options"] = json!({});
+    assert_eq!(setup.post(None, &direct).await.status(), StatusCode::OK);
+    assert_eq!(
+        (decided.load(Ordering::Relaxed), searched.load(Ordering::Relaxed)),
+        (1, 1)
+    );
+    // The recommended option has no provider here.
+    assert!(!setup.model_ids(None).await.contains(&RECOMMENDED.to_owned()));
+    assert!(
+        setup
+            .model_ids(None)
+            .await
+            .contains(&"slopfarm/walled-garden".to_owned())
+    );
+}

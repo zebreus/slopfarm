@@ -506,6 +506,9 @@ fn RoutingModel(view: RecommendedView) -> Element {
         section { class: "card",
             h2 { "{view.name}" }
             p { class: "muted",
+                if view.private {
+                    "A private routing model: its requests go to the providers that name it alone, which the configuration trusts to keep no data. No judge reads their answers, and it takes no web search, which would send the request to the providers that search. "
+                }
                 "A routing model. It routes chats to the models of the providers that name it, of those that "
                 a { href: "https://artificialanalysis.ai/", "Artificial Analysis" }
                 " scores at least {floor} and that take {count(most)} tokens of input as their model list or the configuration says, listed in the order they are tried after the pick. "

@@ -55,15 +55,26 @@ pub enum RoutingModel {
     /// The best models for the money.
     #[serde(rename = "slopfarm/recommended-option")]
     Recommended,
+    /// The same, of the providers trusted to keep no data, which name it. Its requests go
+    /// to no one else.
+    #[serde(rename = "slopfarm/walled-garden")]
+    WalledGarden,
 }
 
 impl RoutingModel {
-    pub const ALL: [Self; 1] = [Self::Recommended];
+    pub const ALL: [Self; 2] = [Self::Recommended, Self::WalledGarden];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Recommended => "slopfarm/recommended-option",
+            Self::WalledGarden => "slopfarm/walled-garden",
         }
+    }
+
+    /// Whether its requests go to its providers alone: not to the judge, nor to the
+    /// providers that search the web.
+    pub fn private(self) -> bool {
+        self == Self::WalledGarden
     }
 }
 

@@ -82,8 +82,8 @@ curl http://127.0.0.1:8484/v1/chat/completions \
   lists it, and sends the donor back to the farm's thanks. Past 100 keys in 24 hours it
   refuses more, so that no one can fill the disk.
 
-A model is the routing model `slopfarm/recommended-option`, which picks a model for each
-request (see below), an alias, or `internal/<provider>/<model>`, for example
+A model is a routing model, `slopfarm/recommended-option` or the private
+`slopfarm/walled-garden`, which picks a model for each request (see below), an alias, or `internal/<provider>/<model>`, for example
 `internal/openrouter/openai/gpt-5`, which goes straight to the provider. Consumers never
 name a provider's model without `internal/`; the configuration does, in aliases, budgets
 and prices. Without clients, the API is open and every name works. With clients, a
@@ -276,6 +276,7 @@ idle_timeout = "5m"                         # that a stream may be silent
 # lacks = ["logprobs"]                      # correct what the dialect says it supports
 # supports = ["audio_output"]
 # routing_models = []                       # default: ["slopfarm/recommended-option"]
+# routing_models = ["slopfarm/walled-garden"]  # trusted to keep no data
 # What all its models answer that most models refuse; a model in `models` takes it too:
 # uncensored = ["abliterated", "nsfw", "cyber"]
 # What a model lacks beyond the provider, and the tokens of input it takes, where the
@@ -549,6 +550,13 @@ and that take 350,000 tokens of input, as their provider's model list or the
 configuration says (`context`). `routing_models = []` keeps a provider out, such as one
 paid by use that only aliases should reach. Without a provider that names it, the
 routing model does not exist.
+
+The routing model `slopfarm/walled-garden` is the same, of the providers that name it,
+which no provider does by default: those trusted to keep no data. Its requests go to
+them alone. The judge
+reads none of its answers, so only refusals that a provider marks or canned ones go to the
+next target, and it takes no web search, since that would send the request to the
+providers that search. slopfarm's own journal keeps its requests as it keeps others.
 
 With the scores of [DecisionBench](https://www.decisionbench.lol/) under
 `[decision_bench]`, the routing model takes decisions at `/v1/systemone` too. They go to

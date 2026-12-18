@@ -183,6 +183,8 @@ pub struct BenchmarkRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecommendedView {
     pub name: String,
+    /// Whether its requests go to its providers alone.
+    pub private: bool,
     /// Seconds since the candidates were worked out.
     pub age: Option<u64>,
     /// Why the benchmarks, how long answers are or providers' lists could not be read,
